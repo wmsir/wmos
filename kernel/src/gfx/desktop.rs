@@ -4498,11 +4498,35 @@ impl DesktopState {
             self.fb.draw_glass_panel(cx, cy, card_w, card_h, 16, pal.dock_bg, 185, color::WHITE, 82, true);
             icons::draw_dock_icon(&mut self.fb, cx + card_w.saturating_sub(48) / 2, cy + 38, 48, app_idx);
             self.fb.draw_str_centered(cx + 6, cy + 98, card_w - 12, plugin::short_app_label(app_idx), pal.text_primary, None);
-            // Red close badge in top-right corner
+            // Red close badge in top-right corner with crisp analytical SDF close cross
             let rx = cx + card_w.saturating_sub(24);
             let ry = cy + 8;
-            self.fb.fill_rounded_rect(rx, ry, 18, 18, 9, color::DOT_RED);
-            self.fb.draw_str_centered(rx, ry + 5, 18, "x", color::WHITE, None);
+            let rcx = rx + 9;
+            let rcy = ry + 9;
+            self.fb.draw_circle_aa_alpha(
+                (rcx as isize) * 2,
+                ((rcy + 1) as isize) * 2,
+                19,
+                Color::rgb(0, 0, 0),
+                64,
+            );
+            self.fb.draw_circle_radial_aa(
+                (rcx as isize) * 2,
+                (rcy as isize) * 2,
+                18,
+                Color::rgb(255, 86, 76),
+                color::DOT_RED,
+                255,
+            );
+            self.fb.draw_ring_aa(
+                (rcx as isize) * 2,
+                (rcy as isize) * 2,
+                18,
+                16,
+                color::WHITE,
+                72,
+            );
+            icons::draw_close_x_aa(&mut self.fb, rcx, rcy, 4, color::WHITE);
         }
     }
 
@@ -4552,7 +4576,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large TrueType RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v70.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v71.0.0", dt.year, dt.month, dt.day);
         if ttf::info().is_some() {
             let dw = ttf::text_width_px(date_buf.as_str(), 15).min(w.saturating_sub(24));
             let dx = w.saturating_sub(dw) / 2;
@@ -5548,7 +5572,21 @@ impl DesktopState {
             24,
             if net_up { pal.accent } else { pal.surface_alt },
         );
-        icons::draw_wifi_icon(&mut self.fb, cx + pad + 14, y_row1 + tile_h / 2 - 4, true, color::WHITE);
+        self.fb.draw_ring_aa(
+            (cx + pad + 20) as isize * 2,
+            (y_row1 + tile_h / 2) as isize * 2,
+            24,
+            22,
+            color::WHITE,
+            42,
+        );
+        icons::draw_wifi_icon(
+            &mut self.fb,
+            cx + pad + 14,
+            y_row1 + tile_h / 2 - 5,
+            true,
+            color::WHITE,
+        );
         self.fb.draw_str_clipped(
             cx + pad + 38,
             y_row1 + 12,
@@ -5577,7 +5615,15 @@ impl DesktopState {
             24,
             if api_on { color::DOT_GREEN } else { pal.surface_alt },
         );
-        self.fb.draw_str(rx_t + 12, y_row1 + tile_h / 2 - 4, "80", color::WHITE, None);
+        self.fb.draw_ring_aa(
+            (rx_t + 20) as isize * 2,
+            (y_row1 + tile_h / 2) as isize * 2,
+            24,
+            22,
+            color::WHITE,
+            42,
+        );
+        draw_cc_broadcast_glyph(&mut self.fb, rx_t + 20, y_row1 + tile_h / 2, color::WHITE);
         self.fb.draw_str_clipped(
             rx_t + 38,
             y_row1 + 12,
@@ -5604,14 +5650,15 @@ impl DesktopState {
             24,
             Color::rgb(99, 102, 241),
         );
-        self.fb.draw_str_centered(
-            cx + pad + 8,
-            y_row2 + tile_h / 2 - 4,
+        self.fb.draw_ring_aa(
+            (cx + pad + 20) as isize * 2,
+            (y_row2 + tile_h / 2) as isize * 2,
             24,
-            i18n::current().short_tag(),
+            22,
             color::WHITE,
-            None,
+            42,
         );
+        draw_cc_globe_glyph(&mut self.fb, cx + pad + 20, y_row2 + tile_h / 2, color::WHITE);
         self.fb.draw_str_clipped(
             cx + pad + 38,
             y_row2 + 12,
@@ -5638,10 +5685,20 @@ impl DesktopState {
             24,
             pal.accent,
         );
-        self.fb.draw_circle_aa(
+        self.fb.draw_ring_aa(
             (rx_t + 20) as isize * 2,
             (y_row2 + tile_h / 2) as isize * 2,
-            11,
+            24,
+            22,
+            color::WHITE,
+            42,
+        );
+        draw_cc_theme_glyph(
+            &mut self.fb,
+            rx_t + 20,
+            y_row2 + tile_h / 2,
+            is_light,
+            pal.accent,
             color::WHITE,
         );
         self.fb.draw_str_clipped(
@@ -5696,10 +5753,17 @@ impl DesktopState {
         let (lmx, lmy) = self.last_mouse_pos;
         self.fb.fill_rounded_rect_alpha(cx + pad, y_vol, full_w, vol_h, 10, card_col, card_alpha);
         self.fb.draw_rounded_rect_outline_alpha(cx + pad, y_vol, full_w, vol_h, 10, color::WHITE, card_rim);
+        draw_cc_speaker_glyph(
+            &mut self.fb,
+            cx + pad + 12,
+            y_vol + vol_h / 2,
+            muted,
+            pal.text_primary,
+        );
         self.fb.draw_str_clipped(
-            cx + pad + 10,
+            cx + pad + 22,
             y_vol + 11,
-            40,
+            28,
             i18n::tr("Vol", "音量"),
             pal.text_primary,
             None,
@@ -5736,10 +5800,20 @@ impl DesktopState {
         let lum_h = 32usize;
         self.fb.fill_rounded_rect_alpha(cx + pad, y_lum, full_w, lum_h, 10, card_col, card_alpha);
         self.fb.draw_rounded_rect_outline_alpha(cx + pad, y_lum, full_w, lum_h, 10, color::WHITE, card_rim);
+        draw_cc_sun_glyph(
+            &mut self.fb,
+            cx + pad + 12,
+            y_lum + lum_h / 2,
+            if is_light {
+                Color::rgb(217, 138, 12)
+            } else {
+                Color::rgb(250, 198, 24)
+            },
+        );
         self.fb.draw_str_clipped(
-            cx + pad + 10,
+            cx + pad + 22,
             y_lum + 11,
-            40,
+            28,
             i18n::tr("Lum", "亮度"),
             pal.text_primary,
             None,
@@ -8186,29 +8260,38 @@ impl DesktopState {
                 self.fb.draw_rounded_rect_outline_alpha(cx, cy, cw, ch, 9, pal.accent_bright, 195);
             }
 
-            let icon_s = 42usize;
-            let tx = cx + cw.saturating_sub(icon_s) / 2;
-            let ty = cy + 4;
-            icons::draw_desktop_icon(&mut self.fb, tx, ty, icon_s, sc, trash_cnt);
+            let icon_sz = 42usize;
+            let ix = cx + cw.saturating_sub(icon_sz) / 2;
+            let iy = cy + 4;
+            // Subtle elliptical grounded contact shadow beneath each desktop icon
+            self.fb.fill_ellipse_aa(
+                ((ix + icon_sz / 2) as i64) * 16,
+                ((iy + icon_sz) as i64) * 16,
+                ((icon_sz * 34 / 100) as i64) * 16,
+                44,
+                Color::rgb(0, 0, 0),
+                52,
+            );
+            if sc.id == "trash" {
+                icons::draw_icon_trash_state(&mut self.fb, ix, iy, icon_sz, trash_cnt > 0);
+            } else {
+                icons::draw_desktop_icon(&mut self.fb, ix, iy, icon_sz, sc, trash_cnt);
+            }
 
-            if sc.id == "trash" && trash_cnt > 0 {
-                let badge = format!("{}", trash_cnt.min(99));
-                let bw = (badge.len() * 8 + 6).max(15);
-                let bx = tx + icon_s.saturating_sub(bw - 4);
-                let by = ty.saturating_sub(1);
-                self.fb.fill_rounded_rect(bx, by, bw, 14, 7, color::DOT_RED);
-                self.fb.draw_rounded_rect_outline_alpha(bx, by, bw, 14, 7, color::WHITE, 175);
-                self.fb.draw_str_centered(bx, by + 3, bw, &badge, color::WHITE, None);
-            } else if !sc.is_builtin {
-                self.fb.fill_rounded_rect(tx.saturating_sub(1), ty + icon_s - 11, 12, 12, 3, color::WHITE);
-                self.fb.draw_char(tx + 1, ty + icon_s - 10, '^', Color::rgb(18, 24, 38), None);
+            if !sc.is_builtin && sc.id != "trash" {
+                icons::draw_alias_arrow_aa(
+                    &mut self.fb,
+                    ix + 1,
+                    iy + icon_sz.saturating_sub(14),
+                    13,
+                );
             }
 
             let disp_label = shortcuts::display_label(sc);
             let lw = font::text_width(&disp_label).min(cw.saturating_sub(4));
             let pill_w = lw + 10;
             let px = cx + cw.saturating_sub(pill_w) / 2;
-            let py = ty + icon_s + 5;
+            let py = iy + icon_sz + 5;
             if sel {
                 self.fb.fill_rounded_rect(px, py, pill_w, 16, 6, pal.accent);
                 self.fb.draw_str_clipped(px + 5, py + 4, lw, &disp_label, color::WHITE, None);
@@ -9754,7 +9837,7 @@ impl ActivityMonitorState {
         } else {
             let _ = write!(
                 kpi,
-                "WMOS v70.0.0 {} · {}c · {}sw · {:02}:{:02}",
+                "WMOS v71.0.0 {} · {}c · {}sw · {:02}:{:02}",
                 lic.tier.code(),
                 smp_s.online_cpus,
                 pstat.total_switches,
@@ -10803,7 +10886,7 @@ fn render_terminal_prompt_only(
     draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on, pal);
 }
 
-/// Self-test for v70.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
+/// Self-test for v71.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
 /// Finder file extension associations, and SystemPrefs config round-trip.
 #[allow(dead_code)]
 pub fn desktop_v64_selftest() -> bool {
@@ -10895,7 +10978,7 @@ pub fn desktop_v64_selftest() -> bool {
     }
 }
 
-/// Self-test for v70.0.0 Desktop UX upgrades: Finder `.wapp` classification,
+/// Self-test for v71.0.0 Desktop UX upgrades: Finder `.wapp` classification,
 /// Finder keyboard navigation & live `/` filter, and signed `.wapp` Desktop shortcut pinning.
 #[allow(dead_code)]
 pub fn desktop_v66_ux_selftest() -> bool {
@@ -11116,7 +11199,7 @@ fn cycle_switcher_index(cur: usize, delta: isize, len: usize) -> usize {
     }
 }
 
-/// Self-test for v70.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
+/// Self-test for v71.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
 #[allow(dead_code)]
 pub fn desktop_apple_v67_selftest() -> bool {
     let work = (0usize, 26usize, 1024usize, 674usize);
@@ -11335,7 +11418,7 @@ fn is_ibeam_in_text_pane(win: &Window, idx: usize, mx: usize, my: usize) -> bool
     }
 }
 
-/// Self-test for WMOS v70.0.0 Apple Golden Master polish:
+/// Self-test for WMOS v71.0.0 Apple Golden Master polish:
 /// iPadOS top-center toast placement, global macOS shortcut routing, `CursorStyle::IBeam`
 /// hit detection, and shell-aware Pinyin IME floating bar bounds.
 #[allow(dead_code)]
@@ -11400,7 +11483,7 @@ pub fn desktop_v68_gm_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v70.0.0 Apple Activity Monitor Pro:
+/// Self-test for WMOS v71.0.0 Apple Activity Monitor Pro:
 /// 4-tab switching, rolling 48-sample sparkline ring buffers, merged Ring-3 + Ring-0 process/task
 /// table, and kernel-task Force Quit protection.
 #[allow(dead_code)]
@@ -11510,7 +11593,7 @@ pub fn monitor_v69_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v70.0.0 System Default Text Editor Pro desktop, keyboard, shell,
+/// Self-test for WMOS v71.0.0 System Default Text Editor Pro desktop, keyboard, shell,
 /// and chrome integration.
 #[allow(dead_code)]
 pub fn editor_v70_desktop_selftest() -> bool {
@@ -11582,6 +11665,217 @@ pub fn editor_v70_desktop_selftest() -> bool {
     if shift_keys_ok && shell_edit_ok && drag_sel_ok {
         crate::serial_println!(
             "[wmos] editor_v70_desktop selftest ok shift_keys=ok shell_edit=ok drag_sel=ok"
+        );
+        true
+    } else {
+        false
+    }
+}
+
+/// Draws Apple AirDrop / broadcast concentric 270-degree SDF arcs for the HTTP Sandbox tile.
+fn draw_cc_broadcast_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
+    let cx_q4 = (cx as i64) * 16;
+    let cy_q4 = ((cy + 1) as i64) * 16;
+    fb.draw_arc_aa(cx_q4, cy_q4, 112, 12, (-181, 181), (181, 181), true, col, 240);
+    fb.draw_arc_aa(cx_q4, cy_q4, 68, 12, (-181, 181), (181, 181), true, col, 240);
+    fb.draw_circle_aa((cx as isize) * 2, ((cy + 1) as isize) * 2, 4, col);
+}
+
+/// Draws a pure-integer Apple Globe micro-glyph for the Control Center Language tile.
+fn draw_cc_globe_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
+    let cx_q4 = (cx as i64) * 16;
+    let cy_q4 = (cy as i64) * 16;
+    fb.draw_ring_aa((cx as isize) * 2, (cy as isize) * 2, 15, 13, col, 240);
+    fb.draw_capsule_seg_aa(cx_q4 - 112, cy_q4, cx_q4 + 112, cy_q4, 8, col, 224);
+    fb.draw_capsule_seg_aa(cx_q4, cy_q4 - 112, cx_q4, cy_q4 + 112, 8, col, 212);
+    fb.draw_arc_aa(cx_q4 + 64, cy_q4, 128, 8, (-128, -224), (-128, 224), false, col, 212);
+    fb.draw_arc_aa(cx_q4 - 64, cy_q4, 128, 8, (128, -224), (128, 224), false, col, 212);
+    fb.draw_capsule_seg_aa(cx_q4 - 92, cy_q4 - 56, cx_q4 + 92, cy_q4 - 56, 7, col, 188);
+    fb.draw_capsule_seg_aa(cx_q4 - 92, cy_q4 + 56, cx_q4 + 92, cy_q4 + 56, 7, col, 188);
+}
+
+/// Draws an Apple Sun (Light mode) or Crescent Moon (Dark mode) glyph for the Theme tile.
+fn draw_cc_theme_glyph(
+    fb: &mut Framebuffer,
+    cx: usize,
+    cy: usize,
+    is_light: bool,
+    bg_col: Color,
+    col: Color,
+) {
+    if is_light {
+        let cx_q4 = (cx as i64) * 16;
+        let cy_q4 = (cy as i64) * 16;
+        fb.draw_circle_aa((cx as isize) * 2, (cy as isize) * 2, 7, col);
+        const RAYS: [(i64, i64, i64, i64); 8] = [
+            (0, -84, 0, -116),
+            (0, 84, 0, 116),
+            (-84, 0, -116, 0),
+            (84, 0, 116, 0),
+            (-59, -59, -82, -82),
+            (59, -59, 82, -82),
+            (-59, 59, -82, 82),
+            (59, 59, 82, 82),
+        ];
+        for &(x0, y0, x1, y1) in &RAYS {
+            fb.draw_capsule_seg_aa(cx_q4 + x0, cy_q4 + y0, cx_q4 + x1, cy_q4 + y1, 9, col, 232);
+        }
+    } else {
+        fb.draw_circle_aa((cx as isize) * 2, (cy as isize) * 2, 13, col);
+        fb.draw_circle_aa(((cx + 3) as isize) * 2, ((cy - 2) as isize) * 2, 11, bg_col);
+        fb.draw_circle_aa(((cx + 4) as isize) * 2, ((cy - 3) as isize) * 2, 2, col);
+    }
+}
+
+/// Draws a compact analytical SDF speaker-and-waves micro-glyph for the Volume slider row.
+fn draw_cc_speaker_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, muted: bool, col: Color) {
+    let cx_q4 = (cx as i64) * 16;
+    let cy_q4 = (cy as i64) * 16;
+    fb.fill_rounded_rect(cx.saturating_sub(6), cy.saturating_sub(2), 3, 5, 1, col);
+    fb.fill_rounded_triangle_aa(
+        (cx_q4 - 72, cy_q4),
+        (cx_q4 - 16, cy_q4 - 68),
+        (cx_q4 - 16, cy_q4 + 68),
+        6,
+        col,
+        240,
+    );
+    if muted {
+        fb.draw_capsule_seg_aa(
+            cx_q4 - 84,
+            cy_q4 - 76,
+            cx_q4 + 84,
+            cy_q4 + 76,
+            10,
+            color::DOT_RED,
+            236,
+        );
+    } else {
+        fb.draw_arc_aa(cx_q4 - 16, cy_q4, 48, 9, (181, -181), (181, 181), false, col, 224);
+        fb.draw_arc_aa(cx_q4 - 16, cy_q4, 84, 9, (181, -181), (181, 181), false, col, 188);
+    }
+}
+
+/// Draws a compact analytical SDF sun micro-glyph for the Brightness slider row.
+fn draw_cc_sun_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
+    let cx_q4 = (cx as i64) * 16;
+    let cy_q4 = (cy as i64) * 16;
+    fb.draw_circle_aa((cx as isize) * 2, (cy as isize) * 2, 5, col);
+    const RAYS: [(i64, i64, i64, i64); 8] = [
+        (0, -60, 0, -84),
+        (0, 60, 0, 84),
+        (-60, 0, -84, 0),
+        (60, 0, 84, 0),
+        (-42, -42, -60, -60),
+        (42, -42, 60, -60),
+        (-42, 42, -60, 60),
+        (42, 42, 60, 60),
+    ];
+    for &(x0, y0, x1, y1) in &RAYS {
+        fb.draw_capsule_seg_aa(cx_q4 + x0, cy_q4 + y0, cx_q4 + x1, cy_q4 + y1, 8, col, 228);
+    }
+}
+
+/// Self-test for WMOS v71.0.0 Apple-Level UI Icon Craft chrome delegations,
+/// Trash empty/full states, alias arrow badge, iOS switcher close cross, and Control Center glyphs.
+#[allow(dead_code)]
+pub fn chrome_icons_v71_selftest() -> bool {
+    let w = 224usize;
+    let h = 128usize;
+    let mut vram = alloc::vec![0u32; w * h];
+    let info = crate::boot_info::FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: w,
+        height: h,
+        pitch: w * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(info);
+    let bg = Color::rgb(18, 24, 38);
+    fb.clear(bg);
+    let bg_raw = bg.pack(&info);
+
+    // 1. All delegated plugin.rs micro-glyph helpers + Control Center micro-glyphs
+    plugin::draw_battery_icon(&mut fb, 8, 8, 96, color::WHITE);
+    plugin::draw_battery_icon(&mut fb, 40, 8, 15, color::WHITE);
+    plugin::draw_signal_bars(&mut fb, 72, 8, 4, color::WHITE);
+    plugin::draw_mini_keyboard_icon(&mut fb, 96, 8, color::WHITE);
+    plugin::draw_vector_play_tri(&mut fb, 128, 14, 5, color::WHITE);
+    plugin::draw_vector_pause_bars(&mut fb, 146, 14, 5, color::WHITE);
+    plugin::draw_vector_next_glyph(&mut fb, 166, 14, 4, color::WHITE);
+    icons::draw_wmos_emblem(&mut fb, 190, 5, color::WHITE);
+
+    draw_cc_broadcast_glyph(&mut fb, 20, 36, color::WHITE);
+    draw_cc_globe_glyph(&mut fb, 52, 36, color::WHITE);
+    draw_cc_theme_glyph(&mut fb, 84, 36, false, Color::rgb(10, 132, 255), color::WHITE);
+    draw_cc_theme_glyph(&mut fb, 116, 36, true, Color::rgb(10, 132, 255), color::WHITE);
+    draw_cc_speaker_glyph(&mut fb, 148, 36, false, color::WHITE);
+    draw_cc_speaker_glyph(&mut fb, 172, 36, true, color::WHITE);
+    draw_cc_sun_glyph(&mut fb, 196, 36, Color::rgb(250, 198, 24));
+
+    let mut micro_painted = 0usize;
+    for py in 0..48usize {
+        for px in 0..w {
+            if fb.get_pixel_raw(px, py) != bg_raw {
+                micro_painted += 1;
+            }
+        }
+    }
+    let micro_chrome_ok = micro_painted > 0;
+
+    // 2. Desktop Trash Empty/Full states + Alias arrow badge + unread count badge
+    icons::draw_icon_trash_state(&mut fb, 12, 60, 42, false);
+    icons::draw_icon_trash_state(&mut fb, 64, 60, 42, true);
+    icons::draw_alias_arrow_aa(&mut fb, 116, 60 + 42 - 14, 13);
+    icons::draw_badge_count(&mut fb, 140, 60, 42, 3);
+
+    let mut empty_painted = 0usize;
+    let mut full_painted = 0usize;
+    for py in 60..104usize {
+        for px in 12..56usize {
+            if fb.get_pixel_raw(px, py) != bg_raw {
+                empty_painted += 1;
+            }
+        }
+        for px in 64..108usize {
+            if fb.get_pixel_raw(px, py) != bg_raw {
+                full_painted += 1;
+            }
+        }
+    }
+    let trash_state_ok = empty_painted > 0 && full_painted > 0;
+
+    // 3. iOS App Switcher close pill with analytical SDF close cross
+    let rcx = 200usize;
+    let rcy = 78usize;
+    fb.draw_circle_radial_aa(
+        (rcx as isize) * 2,
+        (rcy as isize) * 2,
+        18,
+        Color::rgb(255, 86, 76),
+        color::DOT_RED,
+        255,
+    );
+    icons::draw_close_x_aa(&mut fb, rcx, rcy, 4, color::WHITE);
+    let mut switcher_painted = 0usize;
+    for py in 68..88usize {
+        for px in 190..210usize {
+            if fb.get_pixel_raw(px, py) != bg_raw {
+                switcher_painted += 1;
+            }
+        }
+    }
+    let switcher_x_ok = switcher_painted > 0 && fb.width() == w && fb.height() == h;
+
+    if micro_chrome_ok && trash_state_ok && switcher_x_ok {
+        crate::serial_println!(
+            "[wmos] chrome_icons_v71 selftest ok micro_chrome=ok trash_state=ok switcher_x=ok"
         );
         true
     } else {

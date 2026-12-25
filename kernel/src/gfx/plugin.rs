@@ -314,42 +314,17 @@ pub fn ios_app_rect(w: usize, h: usize) -> (usize, usize, usize, usize) {
     )
 }
 
-fn draw_battery_icon(fb: &mut Framebuffer, x: usize, y: usize, pct: usize, fg: Color) {
-    let bw = 24usize;
-    let bh = 11usize;
-    fb.draw_rounded_rect_outline_alpha(x, y, bw, bh, 3, fg, 210);
-    fb.fill_rect_alpha(x + bw, y + 3, 2, 5, fg, 190);
-    let inner_max = bw.saturating_sub(4);
-    let inner_w = if pct >= 100 {
-        inner_max
-    } else {
-        ((inner_max * pct) / 100).min(inner_max.saturating_sub(1)).max(2)
-    };
-    let fill_col = if pct <= 20 {
-        color::DOT_RED
-    } else {
-        Color::rgb(52, 211, 102)
-    };
-    fb.fill_rounded_rect(x + 2, y + 2, inner_w, bh - 4, 2, fill_col);
+pub(crate) fn draw_battery_icon(fb: &mut Framebuffer, x: usize, y: usize, pct: usize, fg: Color) {
+    icons::draw_battery_icon_aa(fb, x, y, pct.min(100) as u8, fg);
 }
 
 /// Draws a miniature Apple vector keyboard outline glyph (rounded 16x10 frame with keycap dots).
-fn draw_mini_keyboard_icon(fb: &mut Framebuffer, x: usize, y: usize, fg: Color) {
-    fb.draw_rounded_rect_outline_alpha(x, y, 16, 10, 2, fg, 228);
-    for col in 0..4usize {
-        fb.fill_rect_alpha(x + 3 + col * 3, y + 3, 2, 1, fg, 218);
-    }
-    for col in 0..3usize {
-        fb.fill_rect_alpha(x + 4 + col * 3, y + 5, 2, 1, fg, 206);
-    }
-    fb.fill_rect_alpha(x + 5, y + 7, 6, 1, fg, 228);
+pub(crate) fn draw_mini_keyboard_icon(fb: &mut Framebuffer, x: usize, y: usize, fg: Color) {
+    icons::draw_mini_keyboard_icon_aa(fb, x, y, fg);
 }
 
-fn draw_signal_bars(fb: &mut Framebuffer, x: usize, y: usize, fg: Color) {
-    let heights = [4usize, 6, 8, 10];
-    for (i, &bh) in heights.iter().enumerate() {
-        fb.fill_rect_alpha(x + i * 4, y + 10 - bh, 2, bh, fg, 230);
-    }
+pub(crate) fn draw_signal_bars(fb: &mut Framebuffer, x: usize, y: usize, bars: u8, fg: Color) {
+    icons::draw_signal_bars_aa(fb, x, y, bars, fg);
 }
 
 fn fit_str_px(s: &str, max_px: usize) -> StackBuf<48> {
@@ -601,7 +576,7 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
         }
         if idx == 0 {
             let em_col = if open { color::WHITE } else { text_col };
-            icons::draw_wmos_emblem(fb, mx + (mw.saturating_sub(12)) / 2, 6, em_col);
+            icons::draw_wmos_emblem(fb, mx + (mw.saturating_sub(14)) / 2, 5, em_col);
         } else {
             let is_active_app = idx == 1;
             let fg = if open {
@@ -887,7 +862,7 @@ impl UiShellPlugin for MacOsPlugin {
             ctx.pal.desktop_bottom,
         );
         if ctx.screen_w >= 640 && ctx.screen_h >= 460 {
-            let brand = "WMOS v70.0.0 Apple Unified Commercial OS // F1 Find | F2 Device | F3 Theme | F4 Desktop | F5 Apps | F6 Spaces";
+            let brand = "WMOS v71.0.0 Apple Unified Commercial OS // F1 Find | F2 Device | F3 Theme | F4 Desktop | F5 Apps | F6 Spaces";
             let bw = font::text_width(brand);
             let bx = ctx.screen_w.saturating_sub(bw) / 2;
             fb.draw_str_shadowed(bx, MACOS_MENU_BAR_H + 8, bw, brand, ctx.pal.text_muted);
@@ -1936,32 +1911,34 @@ fn ios_music_widget_buttons(
     ((bx, by, play_w, btn_h), (bx + play_w + gap, by, next_w, btn_h))
 }
 
-fn draw_vector_play_tri(fb: &mut Framebuffer, cx: usize, cy: usize, half_h: usize, col: Color) {
-    let w = (half_h * 2 * 4) / 5;
-    let x0 = cx.saturating_sub(w / 2);
-    let h = half_h.max(3);
-    for dx in 0..=w {
-        let span = (h * (w - dx)) / w.max(1);
-        if span == 0 && dx == w {
-            fb.put_pixel(x0 + dx, cy, col);
-        } else {
-            fb.fill_rect(x0 + dx, cy.saturating_sub(span), 1, span * 2 + 1, col);
-        }
-    }
+pub(crate) fn draw_vector_play_tri(
+    fb: &mut Framebuffer,
+    cx: usize,
+    cy: usize,
+    half_h: usize,
+    col: Color,
+) {
+    icons::draw_play_tri_aa(fb, cx, cy, half_h, col);
 }
 
-fn draw_vector_pause_bars(fb: &mut Framebuffer, cx: usize, cy: usize, half_h: usize, col: Color) {
-    let bh = (half_h * 2).max(6);
-    let top = cy.saturating_sub(bh / 2);
-    fb.fill_rounded_rect(cx.saturating_sub(4), top, 3, bh, 1, col);
-    fb.fill_rounded_rect(cx + 2, top, 3, bh, 1, col);
+pub(crate) fn draw_vector_pause_bars(
+    fb: &mut Framebuffer,
+    cx: usize,
+    cy: usize,
+    half_h: usize,
+    col: Color,
+) {
+    icons::draw_pause_bars_aa(fb, cx, cy, half_h, col);
 }
 
-fn draw_vector_next_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, half_h: usize, col: Color) {
-    let h = half_h.max(3);
-    draw_vector_play_tri(fb, cx.saturating_sub(3), cy, h.saturating_sub(1), col);
-    draw_vector_play_tri(fb, cx + 3, cy, h.saturating_sub(1), col);
-    fb.fill_rect(cx + 7, cy.saturating_sub(h.saturating_sub(1)), 2, h * 2 - 1, col);
+pub(crate) fn draw_vector_next_glyph(
+    fb: &mut Framebuffer,
+    cx: usize,
+    cy: usize,
+    half_h: usize,
+    col: Color,
+) {
+    icons::draw_next_glyph_aa(fb, cx, cy, half_h, col);
 }
 
 fn ios_island_rect(vx: usize, vy: usize, vw: usize, expanded: bool) -> (usize, usize, usize, usize) {
@@ -2045,7 +2022,7 @@ pub fn draw_ios_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
         let wifi_x = bat_x.saturating_sub(20);
         icons::draw_wifi_icon(fb, wifi_x, vy + 16, net::is_up() || httpd::is_enabled(), color::WHITE);
         let sig_x = wifi_x.saturating_sub(20);
-        draw_signal_bars(fb, sig_x, vy + 15, color::WHITE);
+        draw_signal_bars(fb, sig_x, vy + 15, 4, color::WHITE);
     }
 
     // Center: Authentic pitch-black #000000 Dynamic Island (ZERO grey border, ZERO permanent WMOS 18 text!)
@@ -3108,7 +3085,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v70.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
+                "WMOS v71.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
                 ctx.pal.text_muted,
                 None,
             );
@@ -3272,7 +3249,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v70.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: make / play --stream / space / backup / ca",
+            "WMOS v71.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: make / play --stream / space / backup / ca",
             ctx.pal.text_muted,
             None,
         );

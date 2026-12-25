@@ -18,6 +18,26 @@
 
 ---
 
+## [v71.0.0] - 2026-12-25 (Apple-Level UI Icon & Micro-Glyph Craft: Pure-Integer Analytical SDF Engine, All 13 App / Desktop / Package / System Icons Overhaul & Unified Zero-Alloc ARM64 Icon Engine)
+
+- **变更类型**：`feat` / `gfx` / `ui` / `arm64` / `ci` / `docs`
+- **改动文件**：
+  - `W1-FB-Apple-SDF-Primitives`：`kernel/src/gfx/fb.rs`
+  - `W2-ARM64-Apple-Icons-Unified`：新增 `kernel-aarch64/src/icons.rs`；修改 `kernel-aarch64/src/{ui,apps_ui,main}.rs`
+  - `W3-Icons-Apple-Masterpiece`：`kernel/src/gfx/icons.rs`
+  - `W4-Plugin-Desktop-Chrome-Icons`：`kernel/src/gfx/{plugin,desktop}.rs`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`tools/wmos_installer_gui.py`、`android/wmos-launcher/{AndroidManifest.xml,src/com/wmos/launcher/MainActivity.java}`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `71.0.0` / `26M7100`
+- **变更摘要**：
+  - **纯整数解析 SDF 图形原语引擎（`fb.rs`）**：新增 `isqrt_u64` 并将全系统 `draw_line_aa` 升级至 256 级解析 SDF；新增 11 项零浮点 SDF 原语（`draw_capsule_seg_aa`/`grad`、`draw_arc_aa`、`fill_ellipse_aa`、`draw_circle_shaded_aa`、`fill_triangle_aa`/`rounded`、`fill_quad_aa`、`draw_quad_bezier_aa`、`draw_squircle_shadow_aa` 与 3 层光照 `fill_squircle_apple_base`），新增 `fb_sdf_v71_selftest()`。
+  - **全套 `x86_64` 应用/桌面/套件/微图标苹果级重绘（`icons.rs`）**：基于 3 层光照超椭圆底座全面重绘 13 款应用图标——包括 Hermite S 型鼻梁访达、露纸苹果蓝 iOS 文件、拉丝铝边框终端、单遍发光 ECG 活动监视器、立体多段铅笔文本编辑器、4×4 立体球形键帽计算器、肾形调色盘+立体画笔画板、交叠投影 `'A'` 应用商店、12 齿机加工 3 辐齿轮设置、3 层半透琥珀屋顶家庭、3D 蓝球浏览器、翠绿对话气泡信息（替代旧像素企鹅）、珊瑚红粉倾斜双音符音乐（替代细圈三角）与加大加粗日历（`<30px` 零位图回退）；桌面升级 3D 透视 Macintosh HD、8 瓣叠底苹果照片花朵与满/空拟物金属网废纸篓；14 项系统微图标升级为 14×16 抗锯齿苹果徽标、3 弧圆端 Wi-Fi 与光学居中播放三角（新增 `icons_v71_selftest()`）。
+  - **全壳层与桌面图标接入（`plugin.rs`、`desktop.rs`）**：将 macOS/iPadOS/iOS 顶栏与小组件微图标全面委托至 `icons::*_aa` 并光学居中菜单栏苹果徽标；桌面废纸篓彻底移除违和红点改用满/空拟物态、快捷方式升级曲线箭头、图标加接地投影、iOS 切换器关闭升级 AA `×`、控制中心瓦片与滑块升级 SDF 矢量微图标（新增 `chrome_icons_v71_selftest()`）。
+  - **原生 ARM64 统一零堆分配苹果图标引擎（`kernel-aarch64/src/{icons,ui,apps_ui,main}.rs`）**：新建 `icons.rs` 统一 9 款参数化应用图标（24 刻度 Safari 指南针、S 型鼻梁访达、12 齿设置齿轮、8 瓣叠底照片等）与 5 项微图标，消除 `ui.rs`/`apps_ui.rs` 778 行重复实现，新增 `[wmos-arm64] icons_v71 selftest ok squircle=ok dock6=ok micro=ok`。
+  - **集成自检与 CI 覆盖（`main.rs`、`verify-qemu.sh`）**：新增 `h21_v71` 聚合自检（`fb_sdf` + `icons` + `chrome_icons`）与 ARM64 `icons_v71`，全线纳入 UEFI Boot #1、冷重启 Boot #2、Stage `[6e/6]` 与 ARM64 校验。
+- **验证结果**：
+  - 本地构建与自检：待本地编译审计、GitHub Actions 8 阶段双架构 CI 与 5 屏放大级苹果图标视觉复审后回填。
+
+---
+
 ## [v70.0.0] - 2026-12-25 (System Default Built-In Text Editor Pro: Multi-Tab, Drag/Double-Click/Shift Selection, Open Picker & Save As, 9-Lang Syntax Highlighting, POSIX `edit`/`nano`/`vi` Commands & Native ARM64 TextEditor)
 
 - **变更类型**：`feat` / `gfx` / `drivers` / `shell` / `arm64` / `ci` / `docs`

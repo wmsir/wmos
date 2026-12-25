@@ -3988,7 +3988,7 @@ impl CalendarApp {
     }
 }
 
-/// Self-test for WMOS v70.0.0 Apple Calendar, Clock & Reminders Pro overhaul.
+/// Self-test for WMOS v71.0.0 Apple Calendar, Clock & Reminders Pro overhaul.
 #[allow(dead_code)]
 pub fn calendar_v69_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;

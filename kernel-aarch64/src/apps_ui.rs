@@ -479,11 +479,6 @@ fn rounded_rect_coverage(lx: usize, ly: usize, w: usize, h: usize, r: usize) -> 
     crate::ui::rounded_rect_coverage(lx, ly, w, h, r)
 }
 
-#[inline]
-fn squircle_rect_coverage(lx: usize, ly: usize, w: usize, h: usize, r: usize) -> u8 {
-    crate::ui::squircle_rect_coverage(lx, ly, w, h, r)
-}
-
 struct Canvas<'a> {
     fb: &'a mut [u32],
     stride: usize,
@@ -622,87 +617,6 @@ impl<'a> Canvas<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn fill_squircle_vgrad(
-        &mut self,
-        x: usize,
-        y: usize,
-        w: usize,
-        h: usize,
-        r: usize,
-        top_color: u32,
-        bot_color: u32,
-    ) {
-        if w == 0 || h == 0 || x >= self.w || y >= self.h {
-            return;
-        }
-        let x1 = x.saturating_add(w).min(self.w);
-        let y1 = y.saturating_add(h).min(self.h);
-        let den = h.saturating_sub(1).max(1);
-        for py in y..y1 {
-            let ly = py - y;
-            let col = lerp_color(top_color, bot_color, ly, den);
-            let row = py * self.stride;
-            for px in x..x1 {
-                let lx = px - x;
-                let cov = squircle_rect_coverage(lx, ly, w, h, r);
-                if cov == 0 {
-                    continue;
-                }
-                let idx = row + px;
-                self.fb[idx] = blend_pixel(self.fb[idx], col, cov);
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn stroke_squircle_specular(
-        &mut self,
-        x: usize,
-        y: usize,
-        w: usize,
-        h: usize,
-        r: usize,
-        top_alpha: u8,
-        side_alpha: u8,
-    ) {
-        if w < 3 || h < 3 || x >= self.w || y >= self.h {
-            return;
-        }
-        let x1 = x.saturating_add(w).min(self.w);
-        let y1 = y.saturating_add(h).min(self.h);
-        let ir = r.saturating_sub(1);
-        for py in y..y1 {
-            let ly = py - y;
-            let row = py * self.stride;
-            let a_base = if ly <= r {
-                lerp_u8(top_alpha, side_alpha, ly, r.max(1))
-            } else if ly + 2 >= h {
-                side_alpha / 2
-            } else {
-                side_alpha
-            };
-            for px in x..x1 {
-                let lx = px - x;
-                let out_cov = squircle_rect_coverage(lx, ly, w, h, r);
-                if out_cov == 0 {
-                    continue;
-                }
-                let in_cov = if lx >= 1 && ly >= 1 && lx + 1 < w && ly + 1 < h {
-                    squircle_rect_coverage(lx - 1, ly - 1, w - 2, h - 2, ir)
-                } else {
-                    0
-                };
-                let rim = out_cov.saturating_sub(in_cov);
-                if rim > 0 {
-                    let eff = ((a_base as u32 * rim as u32 + 127) / 255) as u8;
-                    let idx = row + px;
-                    self.fb[idx] = blend_pixel(self.fb[idx], 0xFFFFFF, eff);
-                }
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn stroke_rounded_rect(
         &mut self,
         x: usize,
@@ -810,31 +724,6 @@ impl<'a> Canvas<'a> {
             cx_q4,
             cy_q4,
             r_q4,
-            color,
-            alpha,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_aa_line(
-        &mut self,
-        x0_q4: i64,
-        y0_q4: i64,
-        x1_q4: i64,
-        y1_q4: i64,
-        half_w_q4: i64,
-        color: u32,
-        alpha: u8,
-    ) {
-        crate::ui::draw_aa_line_slice(
-            self.fb,
-            self.stride,
-            self.h,
-            x0_q4,
-            y0_q4,
-            x1_q4,
-            y1_q4,
-            half_w_q4,
             color,
             alpha,
         );
@@ -1123,64 +1012,7 @@ fn draw_wallpaper(c: &mut Canvas<'_>, form: ArmFormFactor) {
     }
 }
 
-/// Draws an authentic Apple Notes / TextEdit `n=4` squircle icon with golden header band,
-/// ruled ivory paper lines, and a crisp anti-aliased stylus accent.
-fn draw_icon_editor(c: &mut Canvas<'_>, x: usize, y: usize, size: usize, rad: usize) {
-    c.fill_squircle_vgrad(x, y, size, size, rad, 0xFFFDF5, 0xE2DFD3);
-    let hdr_h = ((size * 28) / 100).max(4);
-    for ly in 0..hdr_h {
-        let col = lerp_color(0xFACC15, 0xEA9E08, ly, hdr_h.saturating_sub(1).max(1));
-        for lx in 0..size {
-            let cov = squircle_rect_coverage(lx, ly, size, size, rad);
-            if cov > 0 {
-                c.blend_px(x + lx, y + ly, col, cov);
-            }
-        }
-    }
-    // Perforated separator hairline beneath header band
-    if hdr_h + 1 < size {
-        let mut dx = 3usize;
-        while dx + 2 < size.saturating_sub(2) {
-            c.blend_rect(x + dx, y + hdr_h, 2, 1, 0xB45309, 125);
-            dx += 4;
-        }
-    }
-    // Crisp ruled paper lines
-    let body_top = y + hdr_h + 3;
-    let body_h = size.saturating_sub(hdr_h + 6);
-    let step = (body_h / 3).max(3);
-    for li in 0..3usize {
-        let ly = body_top + li * step;
-        if ly + 1 < y + size.saturating_sub(3) {
-            let line_w = if li == 2 {
-                size.saturating_sub(10) / 2
-            } else {
-                size.saturating_sub(8)
-            };
-            c.blend_rect(x + 4, ly, line_w, 1, 0x94A3B8, 138);
-        }
-    }
-    // Crisp diagonal stylus pen stroke in lower-right quadrant
-    let s_q4 = (size as i64) * 16;
-    let hw = (s_q4 / 26).max(11);
-    let px0 = (x as i64) * 16 + (s_q4 * 52) / 100;
-    let py0 = (y as i64) * 16 + (s_q4 * 78) / 100;
-    let px1 = (x as i64) * 16 + (s_q4 * 78) / 100;
-    let py1 = (y as i64) * 16 + (s_q4 * 50) / 100;
-    c.draw_aa_line(px0, py0, px1, py1, hw, 0x2563EB, 245);
-    c.draw_aa_line(
-        px0 - (s_q4 * 5) / 100,
-        py0 + (s_q4 * 5) / 100,
-        px0,
-        py0,
-        (hw * 7) / 10,
-        0x1E293B,
-        245,
-    );
-}
-
-/// Draws one of the 5 unified `n=4` squircle app icons (`Overview`, `Terminal`, `Files`,
-/// `SystemMonitor`, `TextEditor`) with soft outer drop shadows and curved top specular rim highlights.
+/// Dispatches unified Apple `n=4` squircle app icons directly to `crate::icons`.
 fn draw_app_icon(
     c: &mut Canvas<'_>,
     x: usize,
@@ -1189,188 +1021,25 @@ fn draw_app_icon(
     app: ArmActiveApp,
     active: bool,
 ) {
-    if size < 14 {
-        return;
-    }
-    let rad = ((size * 28) / 100).max(4);
-    c.draw_outer_shadow(x, y, size, size, rad, true, 3, 2, 72);
-
-    let cx_q4 = ((x as i64) * 16) + ((size as i64) * 8);
-    let cy_q4 = ((y as i64) * 16) + ((size as i64) * 8);
-    let s_q4 = (size as i64) * 16;
-
     match app {
-        ArmActiveApp::Overview => {
-            c.fill_squircle_vgrad(x, y, size, size, rad, 0x4FC3FF, 0x1A68E8);
-            c.fill_circle_aa(cx_q4, cy_q4, (s_q4 * 34) / 100, 0xE0F2FE, 240);
-            c.fill_circle_aa(cx_q4, cy_q4, (s_q4 * 26) / 100, 0x0A6CE0, 255);
-            // Smooth compass dial needle
-            let arm = (s_q4 * 18) / 100;
-            let hw = (s_q4 / 24).max(10);
-            c.draw_aa_line(cx_q4, cy_q4, cx_q4 + arm, cy_q4 - arm, hw, 0xFF3B30, 255);
-            c.draw_aa_line(cx_q4, cy_q4, cx_q4 - arm, cy_q4 + arm, hw, 0xFFFFFF, 255);
-            c.fill_circle_aa(cx_q4, cy_q4, (s_q4 * 6) / 100, 0xFFFFFF, 255);
-        }
-        ArmActiveApp::Terminal => {
-            c.fill_squircle_vgrad(x, y, size, size, rad, 0xCBD5E1, 0x64748B);
-            let inset = if size >= 24 { 2 } else { 1 };
-            c.fill_squircle_vgrad(
-                x + inset,
-                y + inset,
-                size.saturating_sub(inset * 2),
-                size.saturating_sub(inset * 2),
-                rad.saturating_sub(inset),
-                0x1E2534,
-                0x0A0E17,
-            );
-            let hw = (s_q4 / 36).max(10);
-            let lx0 = (x as i64) * 16 + (s_q4 * 26) / 100;
-            let lx1 = (x as i64) * 16 + (s_q4 * 44) / 100;
-            let ly0 = (y as i64) * 16 + (s_q4 * 35) / 100;
-            let ly_mid = (y as i64) * 16 + (s_q4 * 50) / 100;
-            let ly1 = (y as i64) * 16 + (s_q4 * 65) / 100;
-            c.draw_aa_line(lx0, ly0, lx1, ly_mid, hw, 0x4ADE80, 255);
-            c.draw_aa_line(lx1, ly_mid, lx0, ly1, hw, 0x4ADE80, 255);
-            let ux0 = (x as i64) * 16 + (s_q4 * 52) / 100;
-            let ux1 = (x as i64) * 16 + (s_q4 * 74) / 100;
-            c.draw_aa_line(ux0, ly1, ux1, ly1, hw, 0xE2E8F0, 245);
-        }
-        ArmActiveApp::Files => {
-            c.fill_squircle_vgrad(x, y, size, size, rad, 0x60A5FA, 0x2563EB);
-            let fx = x + (size * 19) / 100;
-            let fy = y + (size * 31) / 100;
-            let fw = (size * 62) / 100;
-            let fh = (size * 44) / 100;
-            let tab_h = (size / 9).max(3);
-            c.fill_rounded_rect(fx, fy.saturating_sub(tab_h), (fw * 45) / 100, tab_h + 2, 2, 0xBAE6FD, 245);
-            c.fill_rounded_rect(fx, fy, fw, fh, 3, 0xEFF6FF, 248);
-            c.blend_rect(fx + 2, fy + 3, fw.saturating_sub(4), 1, 0x93C5FD, 150);
-        }
-        ArmActiveApp::SystemMonitor => {
-            c.fill_squircle_vgrad(x, y, size, size, rad, 0x1E293B, 0x0A101E);
-            c.blend_rect(x + 4, y + size / 3, size.saturating_sub(8), 1, 0x10B981, 34);
-            c.blend_rect(x + 4, y + (size * 2) / 3, size.saturating_sub(8), 1, 0x10B981, 34);
-            let hw = (s_q4 / 38).max(9);
-            let pts: [(i64, i64); 6] = [
-                ((x as i64) * 16 + (s_q4 * 16) / 100, (y as i64) * 16 + (s_q4 * 54) / 100),
-                ((x as i64) * 16 + (s_q4 * 32) / 100, (y as i64) * 16 + (s_q4 * 54) / 100),
-                ((x as i64) * 16 + (s_q4 * 42) / 100, (y as i64) * 16 + (s_q4 * 26) / 100),
-                ((x as i64) * 16 + (s_q4 * 54) / 100, (y as i64) * 16 + (s_q4 * 72) / 100),
-                ((x as i64) * 16 + (s_q4 * 66) / 100, (y as i64) * 16 + (s_q4 * 44) / 100),
-                ((x as i64) * 16 + (s_q4 * 84) / 100, (y as i64) * 16 + (s_q4 * 54) / 100),
-            ];
-            for seg in pts.windows(2) {
-                c.draw_aa_line(seg[0].0, seg[0].1, seg[1].0, seg[1].1, hw + 8, 0x10B981, 78);
-            }
-            for seg in pts.windows(2) {
-                c.draw_aa_line(seg[0].0, seg[0].1, seg[1].0, seg[1].1, hw, 0x34D399, 255);
-            }
-        }
-        ArmActiveApp::TextEditor => {
-            draw_icon_editor(c, x, y, size, rad);
-        }
+        ArmActiveApp::Overview => crate::icons::draw_icon_safari(c.fb, c.stride, c.h, x, y, size),
+        ArmActiveApp::Terminal => crate::icons::draw_icon_terminal(c.fb, c.stride, c.h, x, y, size),
+        ArmActiveApp::Files => crate::icons::draw_icon_files(c.fb, c.stride, c.h, x, y, size),
+        ArmActiveApp::SystemMonitor => crate::icons::draw_icon_activity(c.fb, c.stride, c.h, x, y, size),
+        ArmActiveApp::TextEditor => crate::icons::draw_icon_editor(c.fb, c.stride, c.h, x, y, size),
     }
-
-    c.stroke_squircle_specular(x, y, size, size, rad, if active { 128 } else { 96 }, if active { 48 } else { 26 });
+    if active {
+        crate::icons::stroke_squircle_apple_rim_slice(c.fb, c.stride, c.h, x, y, size, 165, 56);
+    }
 }
 
-/// Draws sleek Apple iOS SpringBoard consumer icons (Photos, Safari, Activity, Settings) for Phone home grid.
+/// Dispatches iOS SpringBoard consumer icons (Photos, Clock, Notes, Settings) to `crate::icons`.
 fn draw_springboard_icon(c: &mut Canvas<'_>, x: usize, y: usize, size: usize, kind: usize) {
-    if size < 14 {
-        return;
-    }
-    let rad = ((size * 28) / 100).max(4);
-    c.draw_outer_shadow(x, y, size, size, rad, true, 3, 2, 68);
-    let cx_q4 = ((x as i64) * 16) + ((size as i64) * 8);
-    let cy_q4 = ((y as i64) * 16) + ((size as i64) * 8);
-    let s_q4 = (size as i64) * 16;
-
     match kind {
-        0 => {
-            // Photos pearlescent squircle + colorful rosette
-            c.fill_squircle_vgrad(x, y, size, size, rad, 0xFFFFFF, 0xE8EEF6);
-            let r_out = (s_q4 * 26) / 100;
-            let r_in = (s_q4 * 10) / 100;
-            let d_out = (r_out * 71) / 100;
-            let d_in = (r_in * 71) / 100;
-            let pw = (s_q4 * 8) / 100;
-            let petals: [(i64, i64, i64, i64, u32); 8] = [
-                (0, -r_out, 0, -r_in, 0xFF9500),
-                (d_out, -d_out, d_in, -d_in, 0xFFCC00),
-                (r_out, 0, r_in, 0, 0x34C759),
-                (d_out, d_out, d_in, d_in, 0x32ADE6),
-                (0, r_out, 0, r_in, 0x007AFF),
-                (-d_out, d_out, -d_in, d_in, 0x5856D6),
-                (-r_out, 0, -r_in, 0, 0xAF52DE),
-                (-d_out, -d_out, -d_in, -d_in, 0xFF3B30),
-            ];
-            for &(ox0, oy0, ox1, oy1, col) in &petals {
-                c.draw_aa_line(cx_q4 + ox0, cy_q4 + oy0, cx_q4 + ox1, cy_q4 + oy1, pw.max(10), col, 210);
-            }
-            c.fill_circle_aa(cx_q4, cy_q4, (s_q4 * 7) / 100, 0xFFFFFF, 245);
-        }
-        1 => {
-            // Clock minimalist dark squircle with crisp hands
-            c.fill_squircle_vgrad(x, y, size, size, rad, 0x1E293B, 0x090D18);
-            c.fill_circle_aa(cx_q4, cy_q4, (s_q4 * 38) / 100, 0xF8FAFC, 245);
-            let hw = (s_q4 / 40).max(8);
-            c.draw_aa_line(cx_q4, cy_q4, cx_q4 - (s_q4 * 16) / 100, cy_q4 - (s_q4 * 12) / 100, hw, 0x0F172A, 255);
-            c.draw_aa_line(cx_q4, cy_q4, cx_q4 + (s_q4 * 22) / 100, cy_q4 - (s_q4 * 18) / 100, hw, 0x0F172A, 255);
-            c.draw_aa_line(cx_q4, cy_q4, cx_q4, cy_q4 + (s_q4 * 24) / 100, (hw * 7) / 10, 0xFF9500, 255);
-            c.fill_circle_aa(cx_q4, cy_q4, (s_q4 * 5) / 100, 0xFF9500, 255);
-        }
-        2 => {
-            // Notes warm yellow-top paper squircle
-            c.fill_squircle_vgrad(x, y, size, size, rad, 0xF8FAFC, 0xE2E8F0);
-            let hdr_h = (size * 28) / 100;
-            for ly in 0..hdr_h {
-                let col = lerp_color(0xFACC15, 0xEAB308, ly, hdr_h.max(1));
-                for lx in 0..size {
-                    let cov = squircle_rect_coverage(lx, ly, size, size, rad);
-                    if cov > 0 {
-                        c.blend_px(x + lx, y + ly, col, cov);
-                    }
-                }
-            }
-            for line_i in 0..3usize {
-                let ly = y + hdr_h + 4 + line_i * ((size - hdr_h) / 4).max(3);
-                if ly + 1 < y + size - 3 {
-                    c.blend_rect(x + 4, ly, size.saturating_sub(8), 1, 0x94A3B8, 125);
-                }
-            }
-        }
-        _ => {
-            // Settings brushed graphite squircle with precision gear
-            c.fill_squircle_vgrad(x, y, size, size, rad, 0x7A8799, 0x3D4859);
-            c.fill_circle_aa(cx_q4, cy_q4, (s_q4 * 34) / 100, 0x242D3B, 220);
-            let r_t = (s_q4 * 31) / 100;
-            let d_t = (r_t * 71) / 100;
-            let tw = (s_q4 * 5) / 100;
-            for &(tx, ty) in &[
-                (0, -r_t), (d_t, -d_t), (r_t, 0), (d_t, d_t),
-                (0, r_t), (-d_t, d_t), (-r_t, 0), (-d_t, -d_t),
-            ] {
-                c.draw_aa_line(cx_q4, cy_q4, cx_q4 + tx, cy_q4 + ty, tw.max(9), 0xCBD5E1, 255);
-            }
-            c.fill_circle_aa(cx_q4, cy_q4, (s_q4 * 24) / 100, 0xD8E1EC, 255);
-            c.fill_circle_aa(cx_q4, cy_q4, (s_q4 * 12) / 100, 0x1E293B, 255);
-        }
-    }
-
-    c.stroke_squircle_specular(x, y, size, size, rad, 102, 26);
-}
-
-fn draw_battery_icon(c: &mut Canvas<'_>, x: usize, y: usize) {
-    c.stroke_rounded_rect(x, y, 16, 8, 2, 0xE2E8F0, 200);
-    c.fill_rounded_rect(x + 2, y + 2, 11, 4, 1, 0x4ADE80, 255);
-    c.fill_rect(x + 16, y + 2, 2, 4, 0xCBD5E1);
-}
-
-fn draw_signal_bars(c: &mut Canvas<'_>, x: usize, y: usize, connected: bool) {
-    let col = if connected { 0x4ADE80 } else { 0x94A3B8 };
-    for i in 0..4usize {
-        let bh = 2 + i * 2;
-        c.fill_rounded_rect(x + i * 3, y + 8usize.saturating_sub(bh), 2, bh, 1, col, 240);
+        0 => crate::icons::draw_icon_photos(c.fb, c.stride, c.h, x, y, size),
+        1 => crate::icons::draw_icon_clock(c.fb, c.stride, c.h, x, y, size),
+        2 => crate::icons::draw_icon_editor(c.fb, c.stride, c.h, x, y, size),
+        _ => crate::icons::draw_icon_settings(c.fb, c.stride, c.h, x, y, size),
     }
 }
 
@@ -2229,7 +1898,7 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     c.blend_rect(0, bar_h.saturating_sub(1), w, 1, 0xFFFFFF, 28);
 
     if bar_h >= 20 {
-        crate::ui::draw_apple_glyph_slice(c.fb, c.stride, c.h, 10, bar_h.saturating_sub(10) / 2, 0xF8FAFC);
+        crate::icons::draw_apple_logo_slice(c.fb, c.stride, c.h, 9, bar_h.saturating_sub(14) / 2, 0xF8FAFC);
     } else {
         c.fill_circle_aa(11 * 16 + 8, (bar_h as i64) * 8, 48, 0xF8FAFC, 240);
     }
@@ -2237,8 +1906,8 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let mut left_txt = FixedBuf::<40>::new();
     let _ = write!(left_txt, "WMOS {}", view.version);
     let left_y = bar_h.saturating_sub(8) / 2;
-    c.draw_text_semibold_clipped(24, left_y, w / 2, left_txt.as_str(), 0xFFFFFF);
-    let app_x = 24 + text_width(left_txt.as_str()) + 14;
+    c.draw_text_semibold_clipped(25, left_y, w / 2, left_txt.as_str(), 0xFFFFFF);
+    let app_x = 25 + text_width(left_txt.as_str()) + 14;
     if app_x + 48 < w / 2 + 40 {
         c.draw_text_clipped(app_x, left_y, w / 2, app_name(view.active_app), 0xCBD5E1, 1);
     }
@@ -2248,10 +1917,23 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let mut right_txt = FixedBuf::<32>::new();
     let _ = write!(right_txt, "EL{} {}MHz \u{00B7} {}", view.el, view.timer_mhz, up_s.as_str());
     let rw = text_width(right_txt.as_str());
-    if w > rw + 40 {
+    if w > rw + 62 {
+        let rx = w - rw - 52;
+        c.draw_text_clipped(rx, left_y, rw + 4, right_txt.as_str(), 0xE2E8F0, 1);
+        crate::icons::draw_wifi_icon_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            w - 44,
+            bar_h.saturating_sub(10) / 2,
+            0xF8FAFC,
+            view.virtio_net_mac.is_some(),
+        );
+        crate::icons::draw_battery_icon_slice(c.fb, c.stride, c.h, w - 25, bar_h.saturating_sub(9) / 2, 86);
+    } else if w > rw + 40 {
         let rx = w - rw - 32;
         c.draw_text_clipped(rx, left_y, rw + 4, right_txt.as_str(), 0xE2E8F0, 1);
-        draw_battery_icon(c, w - 24, left_y);
+        crate::icons::draw_battery_icon_slice(c.fb, c.stride, c.h, w - 25, bar_h.saturating_sub(9) / 2, 86);
     }
 
     // 2. Floating Dock Geometry (reserve space at bottom)
@@ -2461,9 +2143,37 @@ fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let _ = write!(left_s, "{} \u{00B7} iPadOS {}", up_s.as_str(), view.version);
     c.draw_text_semibold_clipped(12, bar_h.saturating_sub(8) / 2, w / 2, left_s.as_str(), 0xF8FAFC);
 
-    if w > 120 {
-        draw_signal_bars(c, w - 44, bar_h.saturating_sub(8) / 2, view.virtio_net_mac.is_some());
-        draw_battery_icon(c, w - 26, bar_h.saturating_sub(8) / 2);
+    if w > 140 {
+        let net_up = view.virtio_net_mac.is_some();
+        crate::icons::draw_signal_bars_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            w - 60,
+            bar_h.saturating_sub(9) / 2,
+            if net_up { 4 } else { 1 },
+        );
+        crate::icons::draw_wifi_icon_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            w - 43,
+            bar_h.saturating_sub(10) / 2,
+            0xF8FAFC,
+            net_up,
+        );
+        crate::icons::draw_battery_icon_slice(c.fb, c.stride, c.h, w - 26, bar_h.saturating_sub(9) / 2, 86);
+    } else if w > 120 {
+        let net_up = view.virtio_net_mac.is_some();
+        crate::icons::draw_signal_bars_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            w - 44,
+            bar_h.saturating_sub(9) / 2,
+            if net_up { 4 } else { 1 },
+        );
+        crate::icons::draw_battery_icon_slice(c.fb, c.stride, c.h, w - 26, bar_h.saturating_sub(9) / 2, 86);
     }
 
     // 2. iPadOS Split View Workspace: borderless concentric frosted panes + multitasking pills
@@ -2712,7 +2422,14 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         );
     }
     if sx + sw > island_x + island_w + pad + 20 {
-        draw_battery_icon(c, sx + sw - pad - 18, status_y + island_h.saturating_sub(8) / 2);
+        crate::icons::draw_battery_icon_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            sx + sw - pad - 18,
+            status_y + island_h.saturating_sub(9) / 2,
+            86,
+        );
     }
 
     // 2. Reserve bottom 4-icon Frosted iOS Dock + Home Indicator
@@ -3046,13 +2763,13 @@ pub fn apps_ui_selftest() -> bool {
     EDITOR_SELFTEST_RENDER_OK.store(false, Ordering::Relaxed);
 
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v70.0.0)",
+        "[wmos-arm64] boot ok (v71.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v70.0.0",
+        version: "v71.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,

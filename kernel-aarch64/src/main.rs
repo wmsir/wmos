@@ -1,4 +1,4 @@
-//! WMOS v70.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
+//! WMOS v71.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
 //!
 //! Targets QEMU `virt` (`-M virt -cpu cortex-a72`), Android 13–15 AVF/pKVM virtual machines,
 //! and ARM64 SBCs/Apple Silicon guests with real PL011 UART I/O, ARM64 system register
@@ -18,6 +18,7 @@ mod el0_user;
 mod exc;
 mod gic;
 mod gpu;
+mod icons;
 mod mmu;
 mod mmu_live;
 mod sha256;
@@ -243,12 +244,12 @@ fn render_arm_ui(
     let g = gpu::info()?;
     let hst = alloc_heap::stats();
     let term_lines: [&str; 3] = [
-        "WMOS v70.0.0 ARM64 Unified Shell",
+        "WMOS v71.0.0 ARM64 Unified Shell",
         "GICv2 + 4MiB Heap + VFS + VirtIO-Blk/Net",
         "Multi-Form Desktop/Tablet/Phone Engine",
     ];
     let view = apps_ui::ArmShellView {
-        version: "v70.0.0",
+        version: "v71.0.0",
         form_factor: form,
         active_app,
         el: current_el(),
@@ -330,7 +331,7 @@ fn exec_cmd(line: &str) {
             uprintln!("WMOS ARM64 Shell commands: help | uname | cpuinfo | timer | irq | heap | ls [dir] | cat <path> | edit [path] | edit write <path> <text> | blk | net | mmu | mmulive | el0 | el0live | dtb | soc | coretest | virtio | gui | ui <desktop|tablet|phone|editor> | sha256 <text> | poweroff");
         }
         "uname" => {
-            uprintln!("WMOS aarch64 v70.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)", current_el());
+            uprintln!("WMOS aarch64 v71.0.0 Native ARM64-EL{} (AVF/pKVM + QEMU virt)", current_el());
         }
         "mmulive" => {
             let ok = mmu_live::mmu_live_selftest();
@@ -605,7 +606,7 @@ fn exec_cmd(line: &str) {
 
 #[no_mangle]
 pub extern "C" fn kmain_aarch64() -> ! {
-    uprintln!("[wmos-arm64] boot ok (v70.0.0)");
+    uprintln!("[wmos-arm64] boot ok (v71.0.0)");
     let el = current_el();
     let midr = midr_el1();
     let part = (midr >> 4) & 0xFFF;
@@ -651,6 +652,14 @@ pub extern "C" fn kmain_aarch64() -> ! {
         if ed_vfs_ok && ed_render_ok { "ok" } else { "err" },
         if ed_vfs_ok { "ok" } else { "err" },
         if ed_render_ok { "ok" } else { "err" }
+    );
+    let icons_ok = icons::icons_v71_selftest();
+    uprintln!(
+        "[wmos-arm64] icons_v71 selftest {} squircle={} dock6={} micro={}",
+        if icons_ok { "ok" } else { "fail" },
+        if icons_ok { "ok" } else { "fail" },
+        if icons_ok { "ok" } else { "fail" },
+        if icons_ok { "ok" } else { "fail" }
     );
     let core_ok = wmos_core::wmos_core_selftest();
     let mmu_ok = mmu::mmu_selftest();

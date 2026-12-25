@@ -1984,7 +1984,8 @@ impl Framebuffer {
         h
     }
 
-    /// Draws a pure-integer anti-aliased capsule line segment (`half_thick_q4` in 1/16 px units).
+    /// Draws a pure-integer analytical SDF anti-aliased capsule line segment
+    /// (`thickness_q4` is half-thickness in 1/16 px units; 256-level AA ramp over `+-0.75 px`).
     #[allow(clippy::too_many_arguments)]
     pub fn draw_line_aa(
         &mut self,
@@ -1992,56 +1993,1123 @@ impl Framebuffer {
         y0: i64,
         x1: i64,
         y1: i64,
+        thickness_q4: i64,
+        color: Color,
+        alpha: u8,
+    ) {
+        self.draw_capsule_seg_aa(
+            x0.saturating_mul(16),
+            y0.saturating_mul(16),
+            x1.saturating_mul(16),
+            y1.saturating_mul(16),
+            thickness_q4,
+            color,
+            alpha,
+        );
+    }
+
+    /// Draws an analytical SDF rounded capsule segment with Q4 (`1/16` px) endpoints and radius,
+    /// using a 256-level anti-aliasing edge ramp across `+-0.75 px` (`+-12` Q4 units).
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_capsule_seg_aa(
+        &mut self,
+        x0_q4: i64,
+        y0_q4: i64,
+        x1_q4: i64,
+        y1_q4: i64,
+        radius_q4: i64,
+        color: Color,
+        alpha: u8,
+    ) {
+        if alpha == 0 || radius_q4 <= 0 || self.info.width == 0 || self.info.height == 0 {
+            return;
+        }
+        let pad_q4 = radius_q4.saturating_add(20);
+        let Some((min_x, max_x, min_y, max_y)) = q4_bbox_pixels(
+            x0_q4.min(x1_q4),
+            x0_q4.max(x1_q4),
+            y0_q4.min(y1_q4),
+            y0_q4.max(y1_q4),
+            pad_q4,
+            self.info.width,
+            self.info.height,
+        ) else {
+            return;
+        };
+
+        let abx = x1_q4 - x0_q4;
+        let aby = y1_q4 - y0_q4;
+        let (len_sq, len_q8) = seg_len_q8(abx, aby);
+        let radius_q8 = radius_q4.saturating_mul(16);
+        let outer_q4 = radius_q4.saturating_add(13) as u128;
+        let outer_q4_sq = outer_q4 * outer_q4;
+        let inner_q4_sq = if radius_q4 > 12 {
+            let inner = (radius_q4 - 12) as u128;
+            inner * inner
+        } else {
+            0
+        };
+
+        for py in min_y..=max_y {
+            let py_q4 = (py as i64) * 16 + 8;
+            for px in min_x..=max_x {
+                let px_q4 = (px as i64) * 16 + 8;
+                let apx = (px_q4 - x0_q4) as i128;
+                let apy = (py_q4 - y0_q4) as i128;
+                let cov = if len_sq == 0 || len_q8 == 0 {
+                    let d2 = (apx * apx + apy * apy) as u128;
+                    if d2 >= outer_q4_sq {
+                        0
+                    } else if inner_q4_sq > 0 && d2 <= inner_q4_sq {
+                        255
+                    } else {
+                        sdf_cov_q8(dist_q8_from_d2_q4(d2) - radius_q8)
+                    }
+                } else {
+                    let dot = apx * (abx as i128) + apy * (aby as i128);
+                    if dot <= 0 {
+                        let d2 = (apx * apx + apy * apy) as u128;
+                        if d2 >= outer_q4_sq {
+                            0
+                        } else if inner_q4_sq > 0 && d2 <= inner_q4_sq {
+                            255
+                        } else {
+                            sdf_cov_q8(dist_q8_from_d2_q4(d2) - radius_q8)
+                        }
+                    } else if dot >= len_sq {
+                        let bpx = (px_q4 - x1_q4) as i128;
+                        let bpy = (py_q4 - y1_q4) as i128;
+                        let d2 = (bpx * bpx + bpy * bpy) as u128;
+                        if d2 >= outer_q4_sq {
+                            0
+                        } else if inner_q4_sq > 0 && d2 <= inner_q4_sq {
+                            255
+                        } else {
+                            sdf_cov_q8(dist_q8_from_d2_q4(d2) - radius_q8)
+                        }
+                    } else {
+                        let cross = (apx * (aby as i128) - apy * (abx as i128)).unsigned_abs();
+                        let dist_q8 = div_u128_by_u64(
+                            cross.saturating_mul(256).saturating_add((len_q8 >> 1) as u128),
+                            len_q8,
+                        )
+                        .min(i64::MAX as u64) as i64;
+                        sdf_cov_q8(dist_q8 - radius_q8)
+                    }
+                };
+                let eff = mul_alpha(cov, alpha);
+                if eff > 0 {
+                    self.blend_pixel(px, py, color, eff);
+                }
+            }
+        }
+    }
+
+    /// Draws an analytical SDF rounded capsule segment with a smooth vertical gradient
+    /// from `top_col` at the top extent to `bot_col` at the bottom extent.
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_capsule_seg_grad_aa(
+        &mut self,
+        x0_q4: i64,
+        y0_q4: i64,
+        x1_q4: i64,
+        y1_q4: i64,
+        radius_q4: i64,
+        top_col: Color,
+        bot_col: Color,
+        alpha: u8,
+    ) {
+        if alpha == 0 || radius_q4 <= 0 || self.info.width == 0 || self.info.height == 0 {
+            return;
+        }
+        let pad_q4 = radius_q4.saturating_add(20);
+        let Some((min_x, max_x, min_y, max_y)) = q4_bbox_pixels(
+            x0_q4.min(x1_q4),
+            x0_q4.max(x1_q4),
+            y0_q4.min(y1_q4),
+            y0_q4.max(y1_q4),
+            pad_q4,
+            self.info.width,
+            self.info.height,
+        ) else {
+            return;
+        };
+
+        let abx = x1_q4 - x0_q4;
+        let aby = y1_q4 - y0_q4;
+        let (len_sq, len_q8) = seg_len_q8(abx, aby);
+        let radius_q8 = radius_q4.saturating_mul(16);
+        let outer_q4 = radius_q4.saturating_add(13) as u128;
+        let outer_q4_sq = outer_q4 * outer_q4;
+        let inner_q4_sq = if radius_q4 > 12 {
+            let inner = (radius_q4 - 12) as u128;
+            inner * inner
+        } else {
+            0
+        };
+        let y_top_q4 = y0_q4.min(y1_q4).saturating_sub(radius_q4);
+        let y_bot_q4 = y0_q4.max(y1_q4).saturating_add(radius_q4);
+        let y_span = (y_bot_q4 - y_top_q4).max(1);
+
+        for py in min_y..=max_y {
+            let py_q4 = (py as i64) * 16 + 8;
+            let t = (((py_q4 - y_top_q4) * 255) / y_span).clamp(0, 255) as usize;
+            let row_col = Color::rgb(
+                lerp_u8(top_col.r, bot_col.r, t, 255),
+                lerp_u8(top_col.g, bot_col.g, t, 255),
+                lerp_u8(top_col.b, bot_col.b, t, 255),
+            );
+            for px in min_x..=max_x {
+                let px_q4 = (px as i64) * 16 + 8;
+                let apx = (px_q4 - x0_q4) as i128;
+                let apy = (py_q4 - y0_q4) as i128;
+                let cov = if len_sq == 0 || len_q8 == 0 {
+                    let d2 = (apx * apx + apy * apy) as u128;
+                    if d2 >= outer_q4_sq {
+                        0
+                    } else if inner_q4_sq > 0 && d2 <= inner_q4_sq {
+                        255
+                    } else {
+                        sdf_cov_q8(dist_q8_from_d2_q4(d2) - radius_q8)
+                    }
+                } else {
+                    let dot = apx * (abx as i128) + apy * (aby as i128);
+                    if dot <= 0 {
+                        let d2 = (apx * apx + apy * apy) as u128;
+                        if d2 >= outer_q4_sq {
+                            0
+                        } else if inner_q4_sq > 0 && d2 <= inner_q4_sq {
+                            255
+                        } else {
+                            sdf_cov_q8(dist_q8_from_d2_q4(d2) - radius_q8)
+                        }
+                    } else if dot >= len_sq {
+                        let bpx = (px_q4 - x1_q4) as i128;
+                        let bpy = (py_q4 - y1_q4) as i128;
+                        let d2 = (bpx * bpx + bpy * bpy) as u128;
+                        if d2 >= outer_q4_sq {
+                            0
+                        } else if inner_q4_sq > 0 && d2 <= inner_q4_sq {
+                            255
+                        } else {
+                            sdf_cov_q8(dist_q8_from_d2_q4(d2) - radius_q8)
+                        }
+                    } else {
+                        let cross = (apx * (aby as i128) - apy * (abx as i128)).unsigned_abs();
+                        let dist_q8 = div_u128_by_u64(
+                            cross.saturating_mul(256).saturating_add((len_q8 >> 1) as u128),
+                            len_q8,
+                        )
+                        .min(i64::MAX as u64) as i64;
+                        sdf_cov_q8(dist_q8 - radius_q8)
+                    }
+                };
+                let eff = mul_alpha(cov, alpha);
+                if eff > 0 {
+                    self.blend_pixel(px, py, row_col, eff);
+                }
+            }
+        }
+    }
+
+    /// Draws an analytical SDF circular arc with smooth rounded endcaps.
+    ///
+    /// Sweep convention in screen coordinates (`+x` right, `+y` down):
+    /// - `start_dir_q8` and `end_dir_q8` are direction vectors (typically unit vectors scaled by 256,
+    ///   e.g. `(-181, -181)` to `(181, -181)` for a 90-degree top Wi-Fi arc).
+    /// - When `large_arc == false`: sweeps clockwise across the minor sector (`<= 180` deg; exact
+    ///   180-degree opposite vectors sweep clockwise from `start_dir_q8` to `end_dir_q8`).
+    /// - When `large_arc == true`: sweeps clockwise across the major sector (`> 180` deg, e.g.
+    ///   `(-222, 128)` to `(222, 128)` for a 240-degree gauge; identical directions draw a full 360-degree ring).
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_arc_aa(
+        &mut self,
+        cx_q4: i64,
+        cy_q4: i64,
+        radius_q4: i64,
         half_thick_q4: i64,
+        start_dir_q8: (i64, i64),
+        end_dir_q8: (i64, i64),
+        large_arc: bool,
+        color: Color,
+        alpha: u8,
+    ) {
+        if alpha == 0
+            || radius_q4 <= 0
+            || half_thick_q4 <= 0
+            || self.info.width == 0
+            || self.info.height == 0
+        {
+            return;
+        }
+        let (mut sx, mut sy) = start_dir_q8;
+        let (mut ex, mut ey) = end_dir_q8;
+        if (sx == 0 && sy == 0) || (ex == 0 && ey == 0) {
+            return;
+        }
+        while sx.abs().max(sy.abs()) > 65_536 {
+            sx >>= 1;
+            sy >>= 1;
+        }
+        while ex.abs().max(ey.abs()) > 65_536 {
+            ex >>= 1;
+            ey >>= 1;
+        }
+        let s_len = isqrt_u64((sx * sx + sy * sy) as u64).max(1) as i64;
+        let e_len = isqrt_u64((ex * ex + ey * ey) as u64).max(1) as i64;
+
+        let pad_q4 = radius_q4.saturating_add(half_thick_q4).saturating_add(20);
+        let Some((min_x, max_x, min_y, max_y)) = q4_bbox_pixels(
+            cx_q4,
+            cx_q4,
+            cy_q4,
+            cy_q4,
+            pad_q4,
+            self.info.width,
+            self.info.height,
+        ) else {
+            return;
+        };
+
+        let r_q8 = radius_q4.saturating_mul(16);
+        let ht_q8 = half_thick_q4.saturating_mul(16);
+        let esx_q8 = (r_q8 * sx) / s_len;
+        let esy_q8 = (r_q8 * sy) / s_len;
+        let eex_q8 = (r_q8 * ex) / e_len;
+        let eey_q8 = (r_q8 * ey) / e_len;
+
+        let outer_r_q4 = radius_q4.saturating_add(half_thick_q4).saturating_add(13) as u128;
+        let outer_r_sq = outer_r_q4 * outer_r_q4;
+        let inner_r_sq = if radius_q4 > half_thick_q4.saturating_add(13) {
+            let ir = (radius_q4 - half_thick_q4 - 13) as u128;
+            ir * ir
+        } else {
+            0
+        };
+
+        let cross_se = cross_q4(sx, sy, ex, ey);
+        let dot_se = (sx as i128) * (ex as i128) + (sy as i128) * (ey as i128);
+        let mode: u8;
+        let (ax, ay, bx, by) = if cross_se == 0 && dot_se > 0 {
+            mode = if large_arc { 0 } else { 1 }; // 0 = full 360, 1 = zero-sweep dot
+            (sx, sy, ex, ey)
+        } else if cross_se == 0 {
+            mode = 2; // exact 180-deg CW from start_dir to end_dir
+            (sx, sy, ex, ey)
+        } else if !large_arc {
+            mode = 3; // minor arc (<= 180 deg)
+            if cross_se > 0 {
+                (sx, sy, ex, ey)
+            } else {
+                (ex, ey, sx, sy)
+            }
+        } else {
+            mode = 4; // major arc (> 180 deg)
+            if cross_se < 0 {
+                (sx, sy, ex, ey)
+            } else {
+                (ex, ey, sx, sy)
+            }
+        };
+
+        for py in min_y..=max_y {
+            let py_q4 = (py as i64) * 16 + 8;
+            let vy_q4 = py_q4 - cy_q4;
+            let vy_q8 = vy_q4.saturating_mul(16) as i128;
+            for px in min_x..=max_x {
+                let px_q4 = (px as i64) * 16 + 8;
+                let vx_q4 = px_q4 - cx_q4;
+                let d2_q4 = ((vx_q4 as i128) * (vx_q4 as i128) + (vy_q4 as i128) * (vy_q4 as i128)) as u128;
+                if d2_q4 >= outer_r_sq || (inner_r_sq > 0 && d2_q4 <= inner_r_sq) {
+                    continue;
+                }
+                let in_sector = match mode {
+                    0 => true,
+                    1 => false,
+                    2 => cross_q4(ax, ay, vx_q4, vy_q4) >= 0,
+                    3 => cross_q4(ax, ay, vx_q4, vy_q4) >= 0 && cross_q4(vx_q4, vy_q4, bx, by) >= 0,
+                    _ => cross_q4(ax, ay, vx_q4, vy_q4) >= 0 || cross_q4(vx_q4, vy_q4, bx, by) >= 0,
+                };
+                let dist_q8 = if in_sector {
+                    (dist_q8_from_d2_q4(d2_q4) - r_q8).abs()
+                } else {
+                    let vx_q8 = vx_q4.saturating_mul(16) as i128;
+                    let dxs = vx_q8 - (esx_q8 as i128);
+                    let dys = vy_q8 - (esy_q8 as i128);
+                    let dxe = vx_q8 - (eex_q8 as i128);
+                    let dye = vy_q8 - (eey_q8 as i128);
+                    let d2_s = (dxs * dxs + dys * dys) as u128;
+                    let d2_e = (dxe * dxe + dye * dye) as u128;
+                    isqrt_u128_fast(d2_s.min(d2_e)) as i64
+                };
+                let cov = sdf_cov_q8(dist_q8 - ht_q8);
+                let eff = mul_alpha(cov, alpha);
+                if eff > 0 {
+                    self.blend_pixel(px, py, color, eff);
+                }
+            }
+        }
+    }
+
+    /// Fills an axis-aligned ellipse with pure-integer gradient-normalized analytical SDF
+    /// anti-aliasing (`256` levels across `+-0.75 px`).
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_ellipse_aa(
+        &mut self,
+        cx_q4: i64,
+        cy_q4: i64,
+        rx_q4: i64,
+        ry_q4: i64,
+        color: Color,
+        alpha: u8,
+    ) {
+        if alpha == 0 || rx_q4 <= 0 || ry_q4 <= 0 || self.info.width == 0 || self.info.height == 0 {
+            return;
+        }
+        let rx = rx_q4.min(1_048_576);
+        let ry = ry_q4.min(1_048_576);
+        let Some((min_x, max_x, min_y, max_y)) = q4_bbox_pixels(
+            cx_q4.saturating_sub(rx),
+            cx_q4.saturating_add(rx),
+            cy_q4.saturating_sub(ry),
+            cy_q4.saturating_add(ry),
+            20,
+            self.info.width,
+            self.info.height,
+        ) else {
+            return;
+        };
+
+        let a = rx as u128;
+        let b = ry as u128;
+        let ab_16 = a * b * 16;
+        let min_r_q8 = rx.min(ry).saturating_mul(16);
+
+        for py in min_y..=max_y {
+            let py_q4 = (py as i64) * 16 + 8;
+            let y = (py_q4 - cy_q4).unsigned_abs() as u128;
+            let ya = y * a;
+            let ya_sq = ya * ya;
+            let yaa = ya * a;
+            let yaa_sq = yaa * yaa;
+            for px in min_x..=max_x {
+                let px_q4 = (px as i64) * 16 + 8;
+                let x = (px_q4 - cx_q4).unsigned_abs() as u128;
+                let sdf_q8 = if x == 0 && y == 0 {
+                    -min_r_q8
+                } else {
+                    let xb = x * b;
+                    let n0_sq = xb * xb + ya_sq;
+                    let n0_16 = isqrt_u128_fast(n0_sq << 8) as u128;
+                    let xbb = xb * b;
+                    let n1_sq = xbb * xbb + yaa_sq;
+                    let n1_16 = isqrt_u128_fast(n1_sq << 8).max(1);
+                    if n0_16 >= ab_16 {
+                        let diff = n0_16 - ab_16;
+                        div_u128_by_u64(n0_16.saturating_mul(diff), n1_16).min(i64::MAX as u64)
+                            as i64
+                    } else {
+                        let diff = ab_16 - n0_16;
+                        let q = div_u128_by_u64(n0_16.saturating_mul(diff), n1_16)
+                            .min(i64::MAX as u64) as i64;
+                        (-q).max(-min_r_q8)
+                    }
+                };
+                let cov = sdf_cov_q8(sdf_q8);
+                let eff = mul_alpha(cov, alpha);
+                if eff > 0 {
+                    self.blend_pixel(px, py, color, eff);
+                }
+            }
+        }
+    }
+
+    /// Draws an analytical SDF circle with authentic Apple 3D off-center top-left `(-r/3, -r/3)`
+    /// radial spherical shading (`light_col -> mid_col -> rim_col`) in half-pixel coordinates.
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_circle_shaded_aa(
+        &mut self,
+        cx_2: isize,
+        cy_2: isize,
+        r_2: isize,
+        light_col: Color,
+        mid_col: Color,
+        rim_col: Color,
+        alpha: u8,
+    ) {
+        if r_2 <= 0 || alpha == 0 || self.info.width == 0 || self.info.height == 0 {
+            return;
+        }
+        let cx_q4 = (cx_2 as i64).saturating_mul(8);
+        let cy_q4 = (cy_2 as i64).saturating_mul(8);
+        let r_q4 = (r_2 as i64).saturating_mul(8);
+        let r_q8 = r_q4.saturating_mul(16);
+        let Some((min_x, max_x, min_y, max_y)) = q4_bbox_pixels(
+            cx_q4,
+            cx_q4,
+            cy_q4,
+            cy_q4,
+            r_q4.saturating_add(20),
+            self.info.width,
+            self.info.height,
+        ) else {
+            return;
+        };
+
+        let outer_q4 = r_q4.saturating_add(13) as u128;
+        let outer_sq = outer_q4 * outer_q4;
+        let inner_sq = if r_q4 > 12 {
+            let ir = (r_q4 - 12) as u128;
+            ir * ir
+        } else {
+            0
+        };
+        let lx_q4 = cx_q4 - r_q4 / 3;
+        let ly_q4 = cy_q4 - r_q4 / 3;
+        let max_ldist = ((r_q4 * 147) / 100).max(1);
+
+        for py in min_y..=max_y {
+            let py_q4 = (py as i64) * 16 + 8;
+            let dy = (py_q4 - cy_q4) as i128;
+            let dy_sq = dy * dy;
+            let ldy = (py_q4 - ly_q4) as i128;
+            let ldy_sq = ldy * ldy;
+            for px in min_x..=max_x {
+                let px_q4 = (px as i64) * 16 + 8;
+                let dx = (px_q4 - cx_q4) as i128;
+                let d2 = (dx * dx + dy_sq) as u128;
+                if d2 >= outer_sq {
+                    continue;
+                }
+                let cov = if inner_sq > 0 && d2 <= inner_sq {
+                    255
+                } else {
+                    sdf_cov_q8(dist_q8_from_d2_q4(d2) - r_q8)
+                };
+                let eff = mul_alpha(cov, alpha);
+                if eff == 0 {
+                    continue;
+                }
+                let ldx = (px_q4 - lx_q4) as i128;
+                let ldist = isqrt_u128_fast((ldx * ldx + ldy_sq) as u128) as i64;
+                let u = ((ldist * 255) / max_ldist).clamp(0, 255) as usize;
+                let col = if u <= 127 {
+                    let t = u * 2;
+                    Color::rgb(
+                        lerp_u8(light_col.r, mid_col.r, t, 254),
+                        lerp_u8(light_col.g, mid_col.g, t, 254),
+                        lerp_u8(light_col.b, mid_col.b, t, 254),
+                    )
+                } else {
+                    let t = (u - 128) * 2;
+                    Color::rgb(
+                        lerp_u8(mid_col.r, rim_col.r, t, 254),
+                        lerp_u8(mid_col.g, rim_col.g, t, 254),
+                        lerp_u8(mid_col.b, rim_col.b, t, 254),
+                    )
+                };
+                self.blend_pixel(px, py, col, eff);
+            }
+        }
+    }
+
+    /// Fills a winding-independent analytical SDF triangle in Q4 (`1/16` px) coordinates.
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_triangle_aa(
+        &mut self,
+        p0_q4: (i64, i64),
+        p1_q4: (i64, i64),
+        p2_q4: (i64, i64),
+        color: Color,
+        alpha: u8,
+    ) {
+        self.fill_rounded_triangle_aa(p0_q4, p1_q4, p2_q4, 0, color, alpha);
+    }
+
+    /// Fills a winding-independent exact analytical SDF rounded triangle (`dist = triangle_sdf - corner_r_q4`)
+    /// in Q4 (`1/16` px) coordinates.
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_rounded_triangle_aa(
+        &mut self,
+        p0_q4: (i64, i64),
+        p1_q4: (i64, i64),
+        p2_q4: (i64, i64),
+        corner_r_q4: i64,
         color: Color,
         alpha: u8,
     ) {
         if alpha == 0 || self.info.width == 0 || self.info.height == 0 {
             return;
         }
-        let dx = x1 - x0;
-        let dy = y1 - y0;
-        let len_sq = dx * dx + dy * dy;
-        let pad = ((half_thick_q4 + 15) / 16) + 2;
-        let min_x = (x0.min(x1) - pad).max(0) as usize;
-        let max_x = ((x0.max(x1) + pad).min(self.info.width as i64 - 1)).max(0) as usize;
-        let min_y = (y0.min(y1) - pad).max(0) as usize;
-        let max_y = ((y0.max(y1) + pad).min(self.info.height as i64 - 1)).max(0) as usize;
-        let r4 = half_thick_q4;
-        let r4_sq = (r4 * r4).max(1);
+        let cr_q4 = corner_r_q4.max(0);
+        let area2 = cross_q4(
+            p1_q4.0 - p0_q4.0,
+            p1_q4.1 - p0_q4.1,
+            p2_q4.0 - p0_q4.0,
+            p2_q4.1 - p0_q4.1,
+        );
+        if area2 == 0 && cr_q4 == 0 {
+            return;
+        }
+        let (a, b, c) = if area2 < 0 {
+            (p0_q4, p2_q4, p1_q4)
+        } else {
+            (p0_q4, p1_q4, p2_q4)
+        };
+
+        let min_xq = a.0.min(b.0).min(c.0);
+        let max_xq = a.0.max(b.0).max(c.0);
+        let min_yq = a.1.min(b.1).min(c.1);
+        let max_yq = a.1.max(b.1).max(c.1);
+        let Some((min_x, max_x, min_y, max_y)) = q4_bbox_pixels(
+            min_xq,
+            max_xq,
+            min_yq,
+            max_yq,
+            cr_q4.saturating_add(20),
+            self.info.width,
+            self.info.height,
+        ) else {
+            return;
+        };
+
+        let e0 = (b.0 - a.0, b.1 - a.1);
+        let e1 = (c.0 - b.0, c.1 - b.1);
+        let e2 = (a.0 - c.0, a.1 - c.1);
+        let (l0_sq, l0_q8) = seg_len_q8(e0.0, e0.1);
+        let (l1_sq, l1_q8) = seg_len_q8(e1.0, e1.1);
+        let (l2_sq, l2_q8) = seg_len_q8(e2.0, e2.1);
+        let cr_q8 = cr_q4.saturating_mul(16);
+
         for py in min_y..=max_y {
-            let py4 = (py as i64) * 16 + 8;
+            let py_q4 = (py as i64) * 16 + 8;
             for px in min_x..=max_x {
-                let px4 = (px as i64) * 16 + 8;
-                let mut hits = 0u16;
-                for sy in 0..2i64 {
-                    let qy = py4 - 4 + sy * 8;
-                    for sx in 0..2i64 {
-                        let qx = px4 - 4 + sx * 8;
-                        let sx_diff = qx - x0 * 16;
-                        let sy_diff = qy - y0 * 16;
-                        let (cx_q, cy_q) = if len_sq == 0 {
-                            (x0 * 16, y0 * 16)
-                        } else {
-                            let num = sx_diff * dx + sy_diff * dy;
-                            let t_num = num.clamp(0, len_sq * 16);
-                            (
-                                x0 * 16 + (dx * t_num) / len_sq,
-                                y0 * 16 + (dy * t_num) / len_sq,
+                let px_q4 = (px as i64) * 16 + 8;
+                let tri_sdf_q8 = if area2 == 0 {
+                    let d0 = seg_dist_q8(px_q4, py_q4, a.0, a.1, b.0, b.1, e0.0, e0.1, l0_sq, l0_q8);
+                    let d1 = seg_dist_q8(px_q4, py_q4, b.0, b.1, c.0, c.1, e1.0, e1.1, l1_sq, l1_q8);
+                    let d2 = seg_dist_q8(px_q4, py_q4, c.0, c.1, a.0, a.1, e2.0, e2.1, l2_sq, l2_q8);
+                    d0.min(d1).min(d2)
+                } else {
+                    let c0 = cross_q4(e0.0, e0.1, px_q4 - a.0, py_q4 - a.1);
+                    let c1 = cross_q4(e1.0, e1.1, px_q4 - b.0, py_q4 - b.1);
+                    let c2 = cross_q4(e2.0, e2.1, px_q4 - c.0, py_q4 - c.1);
+                    if c0 >= 0 && c1 >= 0 && c2 >= 0 {
+                        let mut min_in = i64::MAX;
+                        if l0_q8 > 0 {
+                            let d = div_u128_by_u64(
+                                (c0 as u128).saturating_mul(256).saturating_add((l0_q8 >> 1) as u128),
+                                l0_q8,
                             )
-                        };
-                        let ddx = qx - cx_q;
-                        let ddy = qy - cy_q;
-                        if ddx * ddx + ddy * ddy <= r4_sq {
-                            hits += 1;
+                            .min(i64::MAX as u64) as i64;
+                            min_in = min_in.min(d);
+                        }
+                        if l1_q8 > 0 {
+                            let d = div_u128_by_u64(
+                                (c1 as u128).saturating_mul(256).saturating_add((l1_q8 >> 1) as u128),
+                                l1_q8,
+                            )
+                            .min(i64::MAX as u64) as i64;
+                            min_in = min_in.min(d);
+                        }
+                        if l2_q8 > 0 {
+                            let d = div_u128_by_u64(
+                                (c2 as u128).saturating_mul(256).saturating_add((l2_q8 >> 1) as u128),
+                                l2_q8,
+                            )
+                            .min(i64::MAX as u64) as i64;
+                            min_in = min_in.min(d);
+                        }
+                        -min_in
+                    } else {
+                        let mut min_out = i64::MAX;
+                        if c0 < 0 {
+                            min_out = min_out.min(seg_dist_q8(
+                                px_q4, py_q4, a.0, a.1, b.0, b.1, e0.0, e0.1, l0_sq, l0_q8,
+                            ));
+                        }
+                        if c1 < 0 {
+                            min_out = min_out.min(seg_dist_q8(
+                                px_q4, py_q4, b.0, b.1, c.0, c.1, e1.0, e1.1, l1_sq, l1_q8,
+                            ));
+                        }
+                        if c2 < 0 {
+                            min_out = min_out.min(seg_dist_q8(
+                                px_q4, py_q4, c.0, c.1, a.0, a.1, e2.0, e2.1, l2_sq, l2_q8,
+                            ));
+                        }
+                        min_out
+                    }
+                };
+                let cov = sdf_cov_q8(tri_sdf_q8 - cr_q8);
+                let eff = mul_alpha(cov, alpha);
+                if eff > 0 {
+                    self.blend_pixel(px, py, color, eff);
+                }
+            }
+        }
+    }
+
+    /// Fills a winding-independent analytical SDF convex quadrilateral in Q4 (`1/16` px)
+    /// coordinates with a smooth vertical gradient from `top_col` to `bot_col`.
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_quad_aa(
+        &mut self,
+        pts_q4: [(i64, i64); 4],
+        top_col: Color,
+        bot_col: Color,
+        alpha: u8,
+    ) {
+        if alpha == 0 || self.info.width == 0 || self.info.height == 0 {
+            return;
+        }
+        let area2 = cross_q4(
+            pts_q4[1].0 - pts_q4[0].0,
+            pts_q4[1].1 - pts_q4[0].1,
+            pts_q4[2].0 - pts_q4[0].0,
+            pts_q4[2].1 - pts_q4[0].1,
+        ) + cross_q4(
+            pts_q4[2].0 - pts_q4[0].0,
+            pts_q4[2].1 - pts_q4[0].1,
+            pts_q4[3].0 - pts_q4[0].0,
+            pts_q4[3].1 - pts_q4[0].1,
+        );
+        if area2 == 0 {
+            return;
+        }
+        let v = if area2 < 0 {
+            [pts_q4[0], pts_q4[3], pts_q4[2], pts_q4[1]]
+        } else {
+            pts_q4
+        };
+
+        let min_xq = v[0].0.min(v[1].0).min(v[2].0).min(v[3].0);
+        let max_xq = v[0].0.max(v[1].0).max(v[2].0).max(v[3].0);
+        let min_yq = v[0].1.min(v[1].1).min(v[2].1).min(v[3].1);
+        let max_yq = v[0].1.max(v[1].1).max(v[2].1).max(v[3].1);
+        let Some((min_x, max_x, min_y, max_y)) = q4_bbox_pixels(
+            min_xq,
+            max_xq,
+            min_yq,
+            max_yq,
+            20,
+            self.info.width,
+            self.info.height,
+        ) else {
+            return;
+        };
+
+        let mut edges = [(0i64, 0i64, 0i128, 0u64); 4];
+        for i in 0..4 {
+            let nxt = (i + 1) & 3;
+            let ex = v[nxt].0 - v[i].0;
+            let ey = v[nxt].1 - v[i].1;
+            let (lsq, lq8) = seg_len_q8(ex, ey);
+            edges[i] = (ex, ey, lsq, lq8);
+        }
+        let y_span = (max_yq - min_yq).max(1);
+
+        for py in min_y..=max_y {
+            let py_q4 = (py as i64) * 16 + 8;
+            let t = (((py_q4 - min_yq) * 255) / y_span).clamp(0, 255) as usize;
+            let row_col = Color::rgb(
+                lerp_u8(top_col.r, bot_col.r, t, 255),
+                lerp_u8(top_col.g, bot_col.g, t, 255),
+                lerp_u8(top_col.b, bot_col.b, t, 255),
+            );
+            for px in min_x..=max_x {
+                let px_q4 = (px as i64) * 16 + 8;
+                let mut cs = [0i128; 4];
+                let mut all_in = true;
+                for i in 0..4 {
+                    let c = cross_q4(edges[i].0, edges[i].1, px_q4 - v[i].0, py_q4 - v[i].1);
+                    cs[i] = c;
+                    if c < 0 {
+                        all_in = false;
+                    }
+                }
+                let sdf_q8 = if all_in {
+                    let mut min_in = i64::MAX;
+                    for i in 0..4 {
+                        let lq8 = edges[i].3;
+                        if lq8 > 0 {
+                            let d = div_u128_by_u64(
+                                (cs[i] as u128).saturating_mul(256).saturating_add((lq8 >> 1) as u128),
+                                lq8,
+                            )
+                            .min(i64::MAX as u64) as i64;
+                            min_in = min_in.min(d);
+                        }
+                    }
+                    -min_in
+                } else {
+                    let mut min_out = i64::MAX;
+                    for i in 0..4 {
+                        if cs[i] < 0 {
+                            let nxt = (i + 1) & 3;
+                            let d = seg_dist_q8(
+                                px_q4, py_q4, v[i].0, v[i].1, v[nxt].0, v[nxt].1, edges[i].0,
+                                edges[i].1, edges[i].2, edges[i].3,
+                            );
+                            min_out = min_out.min(d);
+                        }
+                    }
+                    min_out
+                };
+                let cov = sdf_cov_q8(sdf_q8);
+                let eff = mul_alpha(cov, alpha);
+                if eff > 0 {
+                    self.blend_pixel(px, py, row_col, eff);
+                }
+            }
+        }
+    }
+
+    /// Draws a smooth quadratic Bezier curve subdivided into 12 pure-integer segments and
+    /// rasterized via single-pass analytical SDF minimum distance (zero double-blending at joints).
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_quad_bezier_aa(
+        &mut self,
+        p0_q4: (i64, i64),
+        p1_q4: (i64, i64),
+        p2_q4: (i64, i64),
+        radius_q4: i64,
+        color: Color,
+        alpha: u8,
+    ) {
+        if alpha == 0 || radius_q4 <= 0 || self.info.width == 0 || self.info.height == 0 {
+            return;
+        }
+        const SEGS: usize = 12;
+        let mut pts = [(0i64, 0i64); SEGS + 1];
+        let mut min_xq = i64::MAX;
+        let mut max_xq = i64::MIN;
+        let mut min_yq = i64::MAX;
+        let mut max_yq = i64::MIN;
+
+        for (k, pt) in pts.iter_mut().enumerate() {
+            let u = (SEGS - k) as i64;
+            let v = k as i64;
+            let w0 = u * u;
+            let w1 = 2 * u * v;
+            let w2 = v * v;
+            let nx = w0 * p0_q4.0 + w1 * p1_q4.0 + w2 * p2_q4.0;
+            let ny = w0 * p0_q4.1 + w1 * p1_q4.1 + w2 * p2_q4.1;
+            let bx = (nx + if nx >= 0 { 72 } else { -72 }) / 144;
+            let by = (ny + if ny >= 0 { 72 } else { -72 }) / 144;
+            *pt = (bx, by);
+            min_xq = min_xq.min(bx);
+            max_xq = max_xq.max(bx);
+            min_yq = min_yq.min(by);
+            max_yq = max_yq.max(by);
+        }
+
+        let pad_q4 = radius_q4.saturating_add(20);
+        let Some((min_x, max_x, min_y, max_y)) = q4_bbox_pixels(
+            min_xq,
+            max_xq,
+            min_yq,
+            max_yq,
+            pad_q4,
+            self.info.width,
+            self.info.height,
+        ) else {
+            return;
+        };
+
+        #[derive(Clone, Copy)]
+        struct BezSeg {
+            x0: i64,
+            y0: i64,
+            x1: i64,
+            y1: i64,
+            abx: i64,
+            aby: i64,
+            len_sq: i128,
+            len_q8: u64,
+            min_x: i64,
+            max_x: i64,
+            min_y: i64,
+            max_y: i64,
+        }
+
+        let mut segs = [BezSeg {
+            x0: 0,
+            y0: 0,
+            x1: 0,
+            y1: 0,
+            abx: 0,
+            aby: 0,
+            len_sq: 0,
+            len_q8: 0,
+            min_x: 0,
+            max_x: 0,
+            min_y: 0,
+            max_y: 0,
+        }; SEGS];
+        for i in 0..SEGS {
+            let a = pts[i];
+            let b = pts[i + 1];
+            let abx = b.0 - a.0;
+            let aby = b.1 - a.1;
+            let (len_sq, len_q8) = seg_len_q8(abx, aby);
+            segs[i] = BezSeg {
+                x0: a.0,
+                y0: a.1,
+                x1: b.0,
+                y1: b.1,
+                abx,
+                aby,
+                len_sq,
+                len_q8,
+                min_x: a.0.min(b.0),
+                max_x: a.0.max(b.0),
+                min_y: a.1.min(b.1),
+                max_y: a.1.max(b.1),
+            };
+        }
+
+        let radius_q8 = radius_q4.saturating_mul(16);
+        let inner_q8 = radius_q8 - 192;
+        let outer_q8 = radius_q8 + 192;
+        let seg_pad_q4 = radius_q4.saturating_add(16);
+
+        for py in min_y..=max_y {
+            let py_q4 = (py as i64) * 16 + 8;
+            for px in min_x..=max_x {
+                let px_q4 = (px as i64) * 16 + 8;
+                let mut min_dist_q8 = i64::MAX;
+                for s in &segs {
+                    if px_q4 < s.min_x - seg_pad_q4
+                        || px_q4 > s.max_x + seg_pad_q4
+                        || py_q4 < s.min_y - seg_pad_q4
+                        || py_q4 > s.max_y + seg_pad_q4
+                    {
+                        continue;
+                    }
+                    let d = seg_dist_q8(
+                        px_q4, py_q4, s.x0, s.y0, s.x1, s.y1, s.abx, s.aby, s.len_sq, s.len_q8,
+                    );
+                    if d < min_dist_q8 {
+                        min_dist_q8 = d;
+                        if min_dist_q8 <= inner_q8 {
+                            break;
                         }
                     }
                 }
-                if hits > 0 {
-                    let eff = (((hits as u32) * (alpha as u32) + 2) / 4) as u8;
+                if min_dist_q8 < outer_q8 {
+                    let cov = sdf_cov_q8(min_dist_q8 - radius_q8);
+                    let eff = mul_alpha(cov, alpha);
                     if eff > 0 {
                         self.blend_pixel(px, py, color, eff);
                     }
+                }
+            }
+        }
+    }
+
+    /// Draws a soft multi-layer grounded squircle drop shadow (tight contact shadow + soft
+    /// downward ambient falloff) beneath an `n=4` superellipse squircle `(x, y, w, h, r)`.
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_squircle_shadow_aa(
+        &mut self,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        r: usize,
+        dy: usize,
+        spread: usize,
+        max_alpha: u8,
+    ) {
+        if w == 0 || h == 0 || max_alpha == 0 {
+            return;
+        }
+        let black = Color::rgb(0, 0, 0);
+        let draw_layer = |fb: &mut Self, exp: usize, oy: usize, extra_h: usize, a: u8| {
+            if a == 0 {
+                return;
+            }
+            let left_trim = exp.saturating_sub(x);
+            let sx = x.saturating_sub(exp);
+            let sw = w.saturating_add(exp * 2).saturating_sub(left_trim);
+            let sy = y.saturating_add(oy);
+            let sh = h.saturating_add(extra_h);
+            let sr = r.saturating_add(exp / 2).min(sw / 2).min(sh / 2).max(1);
+            fb.fill_squircle_alpha(sx, sy, sw, sh, sr, black, a);
+        };
+
+        // 1. Wide ambient plume
+        if spread >= 2 {
+            draw_layer(self, spread, dy.saturating_add(spread / 2), spread, max_alpha / 6);
+        }
+        // 2. Mid downward ambient falloff
+        if spread >= 1 {
+            let mid_exp = ((spread * 2) / 3).max(1);
+            draw_layer(self, mid_exp, dy, spread / 2, max_alpha / 4);
+        }
+        // 3. Inner soft body shadow
+        let inner_oy = if dy > 0 { ((dy * 2) / 3).max(1) } else { 0 };
+        draw_layer(self, spread / 3, inner_oy, 0, ((max_alpha as u16 * 3) / 8) as u8);
+        // 4. Tight grounded contact shadow directly under the squircle base
+        let contact_oy = dy.min(1);
+        draw_layer(self, 0, contact_oy, 0, ((max_alpha as u16 * 5) / 8) as u8);
+    }
+
+    /// Renders an Apple macOS Sequoia / iOS 18 3-layer depth & lighting stack inside an `n=4`
+    /// continuous squircle (`r = (size * 24 / 100).max(5)`):
+    /// 1. Grounded downward soft squircle drop shadow (`draw_squircle_shadow_aa`).
+    /// 2. Smooth vertical gradient fill clipped cleanly by `squircle_corner_cov_4x4`.
+    /// 3. Subtle top glass dome radial sheen (`y < size * 45 / 100`) clipped inside the squircle.
+    /// 4. Directional curved 1px inner specular rim (white `rim_alpha` across top & upper sides,
+    ///    tapering smoothly into a subtle dark bottom inner bevel).
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_squircle_apple_base(
+        &mut self,
+        x: usize,
+        y: usize,
+        size: usize,
+        top_col: Color,
+        bot_col: Color,
+        rim_alpha: u8,
+        gloss_alpha: u8,
+    ) {
+        if size == 0 || self.info.width == 0 || self.info.height == 0 {
+            return;
+        }
+        let r = (size * 24 / 100).max(5).min(size / 2).max(1);
+        let inner_r = r.saturating_sub(1);
+
+        // Layer 1: Grounded downward soft squircle drop shadow
+        let shadow_dy = (size / 18).clamp(1, 3);
+        let shadow_spread = (size / 14).clamp(1, 4);
+        self.draw_squircle_shadow_aa(x, y, size, size, r, shadow_dy, shadow_spread, 84);
+
+        // Layers 2 + 3 + 4 composited in a single exact squircle-clipped pass
+        let denom = size.saturating_sub(1);
+        let gloss_h = (size * 45 / 100).max(1);
+        let gloss_h_sq = (gloss_h * gloss_h) as u32;
+        let cx2 = size as i64 - 1;
+        let cx2_sq = (cx2 * cx2).max(1);
+        let rim_top_end = (size * 68 / 100).max(1);
+        let bot_start = (size * 72 / 100).min(denom);
+        let bot_span = denom.saturating_sub(bot_start).max(1);
+        let white = Color::rgb(255, 255, 255);
+        let black = Color::rgb(0, 0, 0);
+
+        for ry in 0..size {
+            let py = y.saturating_add(ry);
+            if py >= self.info.height {
+                break;
+            }
+            let base_row = if denom == 0 {
+                top_col
+            } else {
+                Color::rgb(
+                    lerp_u8(top_col.r, bot_col.r, ry, denom),
+                    lerp_u8(top_col.g, bot_col.g, ry, denom),
+                    lerp_u8(top_col.b, bot_col.b, ry, denom),
+                )
+            };
+            let in_top = ry < r;
+            let in_bot = ry + r >= size;
+            let ly = if in_top {
+                ry
+            } else if in_bot {
+                size - 1 - ry
+            } else {
+                r
+            };
+            let v_factor = if gloss_alpha > 0 && ry < gloss_h {
+                let v_rem = (gloss_h - ry) as u32;
+                (v_rem * v_rem * 255) / gloss_h_sq
+            } else {
+                0
+            };
+
+            for rx in 0..size {
+                let px = x.saturating_add(rx);
+                if px >= self.info.width {
+                    break;
+                }
+                let in_left = rx < r;
+                let in_right = rx + r >= size;
+                let in_corner = (in_top || in_bot) && (in_left || in_right);
+                let (cov, rim_weight) = if in_corner {
+                    let lx = if in_left { rx } else { size - 1 - rx };
+                    let c_out = squircle_corner_cov_4x4(r, lx, ly);
+                    if c_out == 0 {
+                        continue;
+                    }
+                    let c_in = if inner_r > 0 && lx >= 1 && ly >= 1 {
+                        squircle_corner_cov_4x4(inner_r, lx - 1, ly - 1)
+                    } else {
+                        0
+                    };
+                    let rw = if c_out > c_in {
+                        ((((c_out - c_in) as u32) * 255) / (c_out as u32)).min(255) as u8
+                    } else {
+                        0
+                    };
+                    (c_out, rw)
+                } else {
+                    let on_edge = ry == 0 || ry == denom || rx == 0 || rx == denom;
+                    (255u8, if on_edge { 255u8 } else { 0u8 })
+                };
+
+                let mut col = base_row;
+
+                // Layer 3: Subtle top glass dome radial sheen clipped strictly inside squircle
+                if v_factor > 0 {
+                    let dx2 = ((rx as i64) * 2 - cx2).abs();
+                    let h_sq = ((dx2 * dx2 * 255) / cx2_sq) as u32;
+                    let h_factor = 255u32.saturating_sub((h_sq * 128) / 255);
+                    let ga = (((gloss_alpha as u32) * v_factor * h_factor + 32_512) / (255 * 255))
+                        as u8;
+                    if ga > 0 {
+                        col = white.blend(col, ga);
+                    }
+                }
+
+                // Layer 4: Directional curved 1px inner specular rim + dark bottom inner bevel
+                if rim_weight > 0 {
+                    if rim_alpha > 0 && ry < rim_top_end {
+                        let spec_a = (((rim_alpha as u32) * ((rim_top_end - ry) as u32))
+                            / (rim_top_end as u32)) as u8;
+                        let eff_rim = mul_alpha(spec_a, rim_weight);
+                        if eff_rim > 0 {
+                            col = white.blend(col, eff_rim);
+                        }
+                    }
+                    if ry >= bot_start && size >= 6 {
+                        let bevel_a = ((36u32 * ((ry - bot_start) as u32)) / (bot_span as u32)) as u8;
+                        let eff_bevel = mul_alpha(bevel_a, rim_weight);
+                        if eff_bevel > 0 {
+                            col = black.blend(col, eff_bevel);
+                        }
+                    }
+                } else if rim_alpha > 0 && ry == 1 && !in_left && !in_right {
+                    let sub_lip = rim_alpha / 3;
+                    if sub_lip > 0 {
+                        col = white.blend(col, sub_lip);
+                    }
+                }
+
+                if cov == 255 {
+                    self.put_pixel(px, py, col);
+                } else {
+                    self.blend_pixel(px, py, col, cov);
                 }
             }
         }
@@ -3024,4 +4092,364 @@ fn lerp_u8(a: u8, b: u8, num: usize, denom: usize) -> u8 {
     let b64 = b as i64;
     let v = a64 + ((b64 - a64) * (num as i64)) / (denom as i64);
     v.clamp(0, 255) as u8
+}
+
+/// Pure-integer exact floor square root across the entire `u64` range
+/// (`r * r <= n < (r + 1) * (r + 1)`), overflow-safe up to `u64::MAX`.
+#[inline]
+pub fn isqrt_u64(n: u64) -> u64 {
+    if n < 2 {
+        return n;
+    }
+    let shift = (64 - n.leading_zeros() + 1) >> 1;
+    let mut x = 1u64 << shift;
+    loop {
+        let next = (x + n / x) >> 1;
+        if next >= x {
+            return x;
+        }
+        x = next;
+    }
+}
+
+/// Fast pure-integer square root for `u128` values using `isqrt_u64` (zero `u128` division).
+#[allow(dead_code)]
+#[inline]
+fn isqrt_u128_fast(n: u128) -> u64 {
+    if n <= u64::MAX as u128 {
+        return isqrt_u64(n as u64);
+    }
+    let bits = 128 - n.leading_zeros();
+    let half_shift = (bits - 64 + 1) >> 1;
+    let scaled = (n >> (half_shift * 2)) as u64;
+    isqrt_u64(scaled) << half_shift
+}
+
+/// Hardware `u64`-backed division of a `u128` numerator by a `u64` denominator.
+#[inline]
+fn div_u128_by_u64(mut num: u128, mut den: u64) -> u64 {
+    if den == 0 {
+        return u64::MAX;
+    }
+    if num <= u64::MAX as u128 {
+        return (num as u64) / den;
+    }
+    while num > u64::MAX as u128 && den > 1 {
+        num >>= 1;
+        den >>= 1;
+    }
+    if num <= u64::MAX as u128 {
+        (num as u64) / den.max(1)
+    } else {
+        u64::MAX
+    }
+}
+
+/// Maps Q8 signed distance (`1/256` px, negative inside, positive outside) to 256-level
+/// analytical anti-aliasing coverage across `+-0.75 px` (`+-12` Q4 = `+-192` Q8).
+#[inline]
+fn sdf_cov_q8(sdf_q8: i64) -> u8 {
+    const AA_HALF_Q8: i64 = 192;
+    const AA_SPAN_Q8: i64 = 384;
+    if sdf_q8 <= -AA_HALF_Q8 {
+        255
+    } else if sdf_q8 >= AA_HALF_Q8 {
+        0
+    } else {
+        (((AA_HALF_Q8 - sdf_q8) * 255 + AA_HALF_Q8) / AA_SPAN_Q8) as u8
+    }
+}
+
+#[inline]
+fn mul_alpha(cov: u8, alpha: u8) -> u8 {
+    if cov == 0 || alpha == 0 {
+        0
+    } else if cov == 255 {
+        alpha
+    } else if alpha == 255 {
+        cov
+    } else {
+        (((cov as u16) * (alpha as u16) + 127) / 255) as u8
+    }
+}
+
+#[inline]
+fn q4_bbox_pixels(
+    min_x_q4: i64,
+    max_x_q4: i64,
+    min_y_q4: i64,
+    max_y_q4: i64,
+    pad_q4: i64,
+    fb_w: usize,
+    fb_h: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    if fb_w == 0 || fb_h == 0 {
+        return None;
+    }
+    let x0 = min_x_q4.saturating_sub(pad_q4).div_euclid(16).max(0);
+    let x1 = max_x_q4
+        .saturating_add(pad_q4)
+        .div_euclid(16)
+        .min(fb_w as i64 - 1);
+    let y0 = min_y_q4.saturating_sub(pad_q4).div_euclid(16).max(0);
+    let y1 = max_y_q4
+        .saturating_add(pad_q4)
+        .div_euclid(16)
+        .min(fb_h as i64 - 1);
+    if x0 > x1 || y0 > y1 {
+        return None;
+    }
+    Some((x0 as usize, x1 as usize, y0 as usize, y1 as usize))
+}
+
+#[inline]
+fn dist_q8_from_d2_q4(d2_q4: u128) -> i64 {
+    if d2_q4 <= (u64::MAX as u128 >> 8) {
+        isqrt_u64((d2_q4 as u64) << 8) as i64
+    } else if d2_q4 <= u64::MAX as u128 {
+        (isqrt_u64(d2_q4 as u64) as i64).saturating_mul(16)
+    } else {
+        i64::MAX / 4
+    }
+}
+
+#[inline]
+fn seg_len_q8(dx: i64, dy: i64) -> (i128, u64) {
+    let len_sq = (dx as i128) * (dx as i128) + (dy as i128) * (dy as i128);
+    let len_q8 = dist_q8_from_d2_q4(len_sq as u128).max(0) as u64;
+    (len_sq, len_q8)
+}
+
+#[allow(dead_code)]
+#[inline]
+fn cross_q4(ax: i64, ay: i64, bx: i64, by: i64) -> i128 {
+    (ax as i128) * (by as i128) - (ay as i128) * (bx as i128)
+}
+
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn seg_dist_q8(
+    px_q4: i64,
+    py_q4: i64,
+    x0_q4: i64,
+    y0_q4: i64,
+    x1_q4: i64,
+    y1_q4: i64,
+    abx: i64,
+    aby: i64,
+    len_sq: i128,
+    len_q8: u64,
+) -> i64 {
+    let apx = (px_q4 - x0_q4) as i128;
+    let apy = (py_q4 - y0_q4) as i128;
+    if len_sq == 0 || len_q8 == 0 {
+        let d2 = (apx * apx + apy * apy) as u128;
+        return dist_q8_from_d2_q4(d2);
+    }
+    let dot = apx * (abx as i128) + apy * (aby as i128);
+    if dot <= 0 {
+        let d2 = (apx * apx + apy * apy) as u128;
+        return dist_q8_from_d2_q4(d2);
+    }
+    if dot >= len_sq {
+        let bpx = (px_q4 - x1_q4) as i128;
+        let bpy = (py_q4 - y1_q4) as i128;
+        let d2 = (bpx * bpx + bpy * bpy) as u128;
+        return dist_q8_from_d2_q4(d2);
+    }
+    let cross = (apx * (aby as i128) - apy * (abx as i128)).unsigned_abs();
+    div_u128_by_u64(
+        cross.saturating_mul(256).saturating_add((len_q8 >> 1) as u128),
+        len_q8,
+    )
+    .min(i64::MAX as u64) as i64
+}
+
+/// Self-test verifying `isqrt_u64` exactness and all v71 pure-integer analytical SDF primitives.
+#[allow(dead_code)]
+pub fn fb_sdf_v71_selftest() -> bool {
+    // 1. Exact integer square root verification across edge cases and full u64 range
+    let isqrt_cases: [(u64, u64); 10] = [
+        (0, 0),
+        (1, 1),
+        (2, 1),
+        (15, 3),
+        (16, 4),
+        (65_535, 255),
+        (65_536, 256),
+        (1_000_000_000_000, 1_000_000),
+        ((u32::MAX as u64) * (u32::MAX as u64) - 1, u32::MAX as u64 - 1),
+        (u64::MAX, u32::MAX as u64),
+    ];
+    for &(input, expected) in &isqrt_cases {
+        if isqrt_u64(input) != expected {
+            return false;
+        }
+    }
+
+    let w = 96usize;
+    let h = 96usize;
+    let mut vram = alloc::vec![0u32; w * h];
+    let info = FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: w,
+        height: h,
+        pitch: w * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(info);
+    let black = Color::rgb(0, 0, 0);
+    let white = Color::rgb(255, 255, 255);
+
+    // 2. Analytical SDF capsule AA ramp verification (solid core + smooth intermediate ramp)
+    fb.clear(black);
+    fb.draw_capsule_seg_aa(12 * 16, 14 * 16, 78 * 16, 52 * 16, 28, white, 255);
+    let mut solid_hits = 0usize;
+    let mut seen_levels = [false; 256];
+    for py in 8..60 {
+        for px in 8..86 {
+            let r = fb.get_pixel(px, py).r;
+            if r == 255 {
+                solid_hits += 1;
+            } else if r > 0 {
+                seen_levels[r as usize] = true;
+            }
+        }
+    }
+    let distinct_aa_levels = seen_levels.iter().filter(|&&v| v).count();
+    if solid_hits < 20 || distinct_aa_levels < 8 {
+        return false;
+    }
+
+    // Smoke-test gradient capsule
+    fb.clear(black);
+    fb.draw_capsule_seg_grad_aa(
+        48 * 16,
+        16 * 16,
+        48 * 16,
+        80 * 16,
+        40,
+        Color::rgb(255, 40, 40),
+        Color::rgb(40, 60, 255),
+        255,
+    );
+    let cap_top = fb.get_pixel(48, 20);
+    let cap_bot = fb.get_pixel(48, 76);
+    if cap_top.r <= cap_top.b || cap_bot.b <= cap_bot.r {
+        return false;
+    }
+
+    // 3. Arc (90-deg Wi-Fi minor arc & 240-deg large gauge), rounded triangle, quad, bezier,
+    //    ellipse, and 3D shaded sphere smoke tests
+    fb.clear(black);
+    fb.draw_arc_aa(48 * 16, 48 * 16, 20 * 16, 24, (-181, -181), (181, -181), false, white, 255);
+    if fb.get_pixel(48, 28).r < 200 || fb.get_pixel(48, 68).r != 0 {
+        return false;
+    }
+    fb.clear(black);
+    fb.draw_arc_aa(48 * 16, 48 * 16, 20 * 16, 24, (-222, 128), (222, 128), true, white, 255);
+    if fb.get_pixel(48, 28).r < 200
+        || fb.get_pixel(28, 48).r < 200
+        || fb.get_pixel(68, 48).r < 200
+        || fb.get_pixel(48, 68).r != 0
+    {
+        return false;
+    }
+
+    fb.clear(black);
+    fb.fill_rounded_triangle_aa((48 * 16, 22 * 16), (72 * 16, 68 * 16), (24 * 16, 68 * 16), 32, white, 255);
+    if fb.get_pixel(48, 52).r != 255 || fb.get_pixel(48, 20).r < 180 || fb.get_pixel(4, 4).r != 0 {
+        return false;
+    }
+    fb.clear(black);
+    // Reverse winding verification for fill_triangle_aa
+    fb.fill_triangle_aa((48 * 16, 22 * 16), (24 * 16, 68 * 16), (72 * 16, 68 * 16), white, 255);
+    if fb.get_pixel(48, 52).r != 255 || fb.get_pixel(4, 4).r != 0 {
+        return false;
+    }
+
+    fb.clear(black);
+    fb.fill_quad_aa(
+        [(28 * 16, 20 * 16), (68 * 16, 20 * 16), (76 * 16, 76 * 16), (20 * 16, 76 * 16)],
+        Color::rgb(240, 40, 40),
+        Color::rgb(40, 80, 240),
+        255,
+    );
+    let q_top = fb.get_pixel(48, 26);
+    let q_bot = fb.get_pixel(48, 70);
+    if q_top.r <= q_top.b || q_bot.b <= q_bot.r || fb.get_pixel(4, 4).r != 0 {
+        return false;
+    }
+
+    // Bezier single-pass non-double-blending verification (alpha = 180 -> midpoint stays ~180)
+    fb.clear(black);
+    fb.draw_quad_bezier_aa((18 * 16, 36 * 16), (48 * 16, 76 * 16), (78 * 16, 36 * 16), 24, white, 180);
+    let bz_mid = fb.get_pixel(48, 56).r;
+    if bz_mid < 165 || bz_mid > 195 {
+        return false;
+    }
+
+    // Axis-aligned analytical SDF ellipse
+    fb.clear(black);
+    fb.fill_ellipse_aa(48 * 16, 48 * 16, 24 * 16, 12 * 16, white, 255);
+    if fb.get_pixel(48, 48).r != 255 || fb.get_pixel(66, 48).r < 200 || fb.get_pixel(48, 66).r != 0 {
+        return false;
+    }
+
+    // 3D off-center spherical shading verification (top-left brighter than bottom-right)
+    fb.clear(black);
+    fb.draw_circle_shaded_aa(
+        48 * 2,
+        48 * 2,
+        20 * 2,
+        Color::rgb(255, 255, 255),
+        Color::rgb(140, 140, 140),
+        Color::rgb(36, 36, 36),
+        255,
+    );
+    let sph_tl = fb.get_pixel(42, 42).r;
+    let sph_br = fb.get_pixel(56, 56).r;
+    if sph_tl <= sph_br || sph_tl < 180 || fb.get_pixel(4, 4).r != 0 {
+        return false;
+    }
+
+    // 4. Apple 3-layer squircle base: corner transparency + top specular > bottom bevel + shadow
+    let bg = Color::rgb(24, 48, 88);
+    fb.clear(bg);
+    fb.fill_squircle_apple_base(
+        24,
+        24,
+        48,
+        Color::rgb(100, 100, 100),
+        Color::rgb(100, 100, 100),
+        64,
+        44,
+    );
+    let corner_tl = fb.get_pixel(24, 24);
+    let corner_tr = fb.get_pixel(24 + 47, 24);
+    let top_spec = fb.get_pixel(24 + 24, 24);
+    let mid_body = fb.get_pixel(24 + 24, 24 + 30);
+    let bot_bevel = fb.get_pixel(24 + 24, 24 + 47);
+    let under_shadow = fb.get_pixel(24 + 24, 24 + 49);
+    if corner_tl != bg || corner_tr != bg {
+        return false;
+    }
+    if top_spec.r <= mid_body.r || mid_body.r <= bot_bevel.r {
+        return false;
+    }
+    if under_shadow.b >= bg.b {
+        return false;
+    }
+
+    crate::serial_println!(
+        "[wmos] fb_sdf_v71 selftest ok isqrt=ok capsule=ok arc_tri=ok squircle_apple=ok"
+    );
+    true
 }

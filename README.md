@@ -1,6 +1,6 @@
-# WMOS (`v70.0.0` — System Default Built-In Text Editor Pro: Multi-Tab + Drag/Shift Selection + Open Picker/Save As + 9-Lang Syntax Highlighting + POSIX `edit`/`nano`/`vi` + Native ARM64 TextEditor) — Dual-Arch Universal Commercial OS
+# WMOS (`v71.0.0` — Apple-Level UI Icon & Micro-Glyph Craft: Pure-Integer Analytical SDF Engine + All 13 App/Desktop/Package/System Icons Overhaul + Unified Zero-Alloc ARM64 Icon Engine) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + `.bss` 零分配真毛玻璃桌面与原生内置文本编辑器**）多核微内核**全形态融合商用操作系统**（全面升级**双架构系统默认内置文本编辑器 Pro**：支持 6 标签多文档、鼠标拖拽/双击/`Shift+方向键` 局部选区、`Ctrl+O` 文件选择器与 `SaveAs` 另存为、9 类语言纯整数语法高亮、`Ctrl+G` 跳转行、自动换行与字号缩放，并打通终端 **`edit`/`nano`/`vi`/`textedit`/`notepad`** 顶层直达命令与原生 ARM64 零分配编辑器；完整保留全套 12 款 Apple 对标内置应用 Pro、Liquid Glass 视觉体系、MicroVM 实时 NAT、100% CC0/NASA 4K/FHD 光学摄影壁纸、Ed25519 签名 `.wapp` 应用商店、`WMOS-Launcher.apk v70.0.0`、开箱自动联网与 TLS 1.2 回退，`291` 条 Shell 命令）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**ARM64 实机开启硬件 Stage-1 MMU `SCTLR_EL1.M=1` + 物理 DTB 解析 + EL0 实时执行运行时 + `.bss` 零分配真毛玻璃桌面、原生内置文本编辑器与统一苹果级 SDF 图标引擎**）多核微内核**全形态融合商用操作系统**（以纯整数 256 级解析 SDF 引擎全面重绘 **macOS Sequoia / iPadOS 18 / iOS 18 / ARM64 全套 13 款系统应用图标、3D 透视磁盘、8 瓣叠底照片花朵、满/空拟物金属网废纸篓、14×16 抗锯齿苹果徽标、3 弧圆端 Wi-Fi 与控制中心微图标**，彻底消除锯齿、平直分割与低质感占位图标；完整保留双架构系统默认文本编辑器 Pro、12 款 Apple 对标内置应用、MicroVM 实时 NAT、100% CC0/NASA 4K/FHD 光学摄影壁纸、Ed25519 签名 `.wapp` 应用商店、`WMOS-Launcher.apk v71.0.0`、开箱自动联网与 TLS 1.2 回退，`291` 条 Shell 命令）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v70.0.0`：双架构系统默认自带文本编辑器 Pro 与 POSIX `edit`/`nano`/`vi` 直达）
+## 核心特性（`v71.0.0`：Apple 级纯整数解析 SDF 图标引擎与双架构全图标像素精修）
 
-- **双架构系统默认内置文本编辑器 Pro（`v70.0.0` 新增，`apps.rs`、`keyboard.rs`、`shell.rs`、`desktop.rs`、`plugin.rs`、`kernel-aarch64/src/{apps_ui,main}.rs`）**：
+- **纯整数解析 SDF 图标管线与双架构全套苹果图标重绘（`v71.0.0` 新增，`fb.rs`、`icons.rs`、`plugin.rs`、`desktop.rs`、`kernel-aarch64/src/{icons,ui,apps_ui,main}.rs`）**：
+  - **256 级解析 SDF 与 Apple 3 层光照底座（`fb.rs`）**：`draw_line_aa` 全面升级为 256 级解析 SDF，新增胶囊段、圆弧、椭圆、偏心 3D 球、圆角三角、透视四边形、单遍二次贝塞尔与 `fill_squircle_apple_base()`（4 层接地投影 + 顶部玻璃圆穹高光 + 方向性弧形 1px 亮环与底边暗倒角），深色图标在深色 Dock 玻璃上轮廓锐利。
+  - **13 款系统应用与桌面/套件图标全面苹果化（`icons.rs`）**：重绘 Hermite S 型鼻梁访达与露纸 iOS 文件、拉丝铝外框终端、发光 ECG 监视器、立体多段铅笔文本编辑器、4×4 立体球形键帽计算器、肾形调色盘+立体画笔画板、交叠投影 `'A'` 应用商店、12 齿 3 辐机加工齿轮设置、3 层半透琥珀屋顶家庭、3D 蓝球浏览器、翠绿对话气泡信息、珊瑚红粉倾斜双音符音乐与加大加粗日历；桌面升级 3D 透视 Macintosh HD、8 瓣叠底照片花朵与无红点满/空拟物金属网废纸篓，微图标升级 14×16 抗锯齿苹果徽标、3 弧圆端 Wi-Fi、光学居中播放三角与控制中心矢量图腾。
+  - **ARM64 统一零堆分配苹果图标引擎（`kernel-aarch64/src/icons.rs`）**：统一 `ui.rs` 与 `apps_ui.rs` 全部 9 款参数化应用图标（含 24 刻度 Safari 指南针与 12 齿设置齿轮）及 5 项微图标，删除 778 行冗余代码（新增 `h21_v71` 与 `[wmos-arm64] icons_v71` 聚合自检）。
+
+- **双架构系统默认内置文本编辑器 Pro（`v70.0.0`，`apps.rs`、`keyboard.rs`、`shell.rs`、`desktop.rs`、`plugin.rs`、`kernel-aarch64/src/{apps_ui,main}.rs`）**：
   - **多标签、真选区与完整文件流（`apps.rs`）**：内置默认文本编辑器（`TextEdit` / `文本编辑器`）升级为最多 6 标签多文档工作区（`Ctrl+T`/`Ctrl+W`、脏标点、单标签关闭）；支持鼠标左键拖拽框选、双击选词与 `Shift+方向键/Home/End` 局部选区（完整接入复制/剪切/粘贴/替换与 `B`/`` ` `` 格式包裹）；新增真正的文件选择器浮层（`Ctrl+O` / `[Open]` 浏览 RAMFS 与 `/disk/`）及内联 `SaveAs` 另存为路径输入条。
   - **9 类语言语法高亮与专业编辑增强（`apps.rs`）**：纯整数自动识别并着色 `Plain` / `Markdown` / `Rust` / `C` / `JavaScript` / `Python` / `Config` / `Html` / `Shell`（适配浅/深双主题），补齐 `Ctrl+G` 跳转行、`Wrap` 自动换行切换、`Ctrl+/` 注释切换、`Dup` 复制当前行与 3 档字号缩放，状态栏实时显示行列、字数、选区与编码/语言。
   - **终端直达命令与原生 ARM64 编辑器（`keyboard.rs`、`shell.rs`、`desktop.rs`、`kernel-aarch64/src/{apps_ui,main}.rs`）**：PS/2 与 USB HID 完整解码 6 项 `Shift+导航` 选区键；终端新增 **`edit` / `nano` / `vi` / `textedit` / `notepad`** 顶层命令并支持 19 类文本/代码/配置扩展名（含 `.ts`）一键用文本编辑器打开；ARM64 同步新增零分配 `.bss` 缓冲的 `ArmActiveApp::TextEditor` 与 `edit`/`nano`/`editor`/`ui editor` 实时 VFS 读写命令（新增 `h20_v70` 与 `[wmos-arm64] editor_v70` 聚合自检）。

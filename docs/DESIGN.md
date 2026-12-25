@@ -1410,6 +1410,22 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `kernel-aarch64/src/main.rs` 新增 ARM64 Shell 命令 **`edit` / `nano` / `editor`**（支持 `edit`、`edit <path>`、`edit write <path> <text>` 实时读写 VFS 并渲染至 VirtIO-GPU）与 `ui editor` 视图切换，开机执行 `editor_vfs_roundtrip_selftest()` 输出 **`[wmos-arm64] editor_v70 selftest ok vfs_edit=ok render=ok`**。
 - **集成自检与 CI 覆盖（[kernel/src/main.rs](../kernel/src/main.rs)、[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：新增 **`[wmos] h20_v70 selftest ok text_editor=ok desktop_editor=ok`** 及 ARM64 `editor_v70` 标记，全线纳入 UEFI Boot #1、Boot #2 冷重启、Stage `[6e/6]` 与 ARM64 校验；全栈版本升至 **`70.0.0` / `26M7000`**。
 
+### 5.73 Apple 级纯整数解析 SDF 图标与双架构微图标像素精修（`v71.0.0`）
+
+- **纯整数解析 SDF 图形原语引擎（[kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs)）**：
+  - 新增 `isqrt_u64()`，将全系统 `draw_line_aa()` 从 2×2（5 级灰度）升级为 256 级解析 SDF（`±0.75px` Q4 平滑坡度），保持原有签名零破坏，同步保留 `squircle_corner_cov_4x4`（`visual_v61`）与 `draw_glass_panel`（`glass_cache_selftest`）不变量。
+  - 新增 11 项纯整数解析 SDF 原语：`draw_capsule_seg_aa()`、`draw_capsule_seg_grad_aa()`、`draw_arc_aa()`（支持 `large_arc` 与圆角端点）、`fill_ellipse_aa()`、`draw_circle_shaded_aa()`（偏心左上立体高光球）、`fill_triangle_aa()`、`fill_rounded_triangle_aa()`、`fill_quad_aa()`、`draw_quad_bezier_aa()`（12 段单遍最小距离 SDF 零重叠加深）、`draw_squircle_shadow_aa()` 与 **`fill_squircle_apple_base()`**（4 层接地投影 + 垂直渐变 + 顶部 45% 玻璃圆穹高光 + 方向性弧形 1px 内镜面高光环与底边暗倒角）；新增 `fb_sdf_v71_selftest()`（输出 `[wmos] fb_sdf_v71 selftest ok isqrt=ok capsule=ok arc_tri=ok squircle_apple=ok`）。
+- **全套 `x86_64` 13 款应用图标、桌面/套件图标与 14 项系统微图标重绘（[kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs)）**：
+  - **`draw_squircle_base()`** 全线切至 `fill_squircle_apple_base()`（深色底自适应 `rim_alpha=68` 在深色 Dock 玻璃上边界清晰）。
+  - **13 款系统应用图标全面对标 macOS Sequoia / iOS 18**：`0` 监视器（亮环暗绿玻璃 + 单遍发光无缝顶角 ECG 波形）、`1` 终端（3–4px 拉丝铝外框 + 内凹黑曜石屏 + SDF `>_`）、`2` 访达（Hermite S 型鼻梁+软投影+圆润竖眼+二次贝塞尔微笑）与 iOS `文件`（折角纸张露头 + 柔弧标签肩 + 亮顶唇）、`3` 文本编辑器（金琥珀顶带阴影缝 + 多段 SDF 立体铅笔与纸面投影）、`4` 计算器（暗玻璃屏 + 4×4 立体球形键帽含银/炭/橙分区与宽胶囊 `0` 键）、`5` 画板（肾形象牙调色盘 + 5 枚 3D 高光颜料珠 + 带投影立体画笔）、`6` 应用商店（3 根独立交叠 SDF 圆棒 `'A'` 带交叉阴影与断口）、`7` 设置（暗圆凹槽 + 单遍 12 齿梯形机加工金属齿轮与 3 辐镂空）、`8` 家庭/物联（暖象牙珠光底 + 3 层半透琥珀/金橙叠加屋顶与烟囱）、`9` 浏览器（珠光底 + 切线暗缝 4×4 SSAA 色环 + 3D 蓝球）、`10` 信息（翠绿渐变 + 雕塑感 SDF 白色圆润对话气泡替代旧像素企鹅）、`11` 影音/音乐（珊瑚红粉渐变 + 雕塑感倾斜双八分音符 `♫`）、`12` 日历（红顶带阴影缝 + 加大加粗日期数字，`<30px` 启用 Q4 SDF 矢量数字告别 8×8 位图）。
+  - **桌面、访达与套件图标**：`系统磁盘` 升级为 3D 透视拉丝铝 Macintosh HD；`图片壁纸` 升级为 8 瓣半透正片叠底苹果照片花朵；`废纸篓` 升级为 AA 金属丝网锥桶（新增 `draw_icon_trash_state()` 区分空桶与微露白纸的满桶态）；文档升级为 45° AA 折角；8 款 `draw_pkg_icon`（12 刻度世界时钟、240° 仪表盘跑分、多层次磨砂云天气等）全线解析 SDF 化。
+  - **14 项系统微图标**：`draw_wmos_emblem` 升级为 14×16 8-bit 抗锯齿苹果徽标、`draw_wifi_icon` 升级为 3 弧圆端 Wi-Fi，新增并导出 `draw_battery_icon_aa`、`draw_signal_bars_aa`、`draw_mini_keyboard_icon_aa`、`draw_play_tri_aa`（光学右偏 `+1px` 居中圆角三角）、`draw_pause_bars_aa`、`draw_next_glyph_aa`、`draw_alias_arrow_aa`、`draw_close_x_aa` 与 `icons_v71_selftest()`（输出 `[wmos] icons_v71 selftest ok apps13=ok desktop=ok micro=ok sizes=ok`）。
+- **壳层、桌面与控制中心微图标接入（[kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs)、[kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs)）**：
+  - `plugin.rs` 将 6 项顶栏/状态栏/iOS 音乐小组件微图标全面委托至 `icons::*_aa` 并在 `26px` 菜单栏光学居中 `14×16` 苹果徽标；`desktop.rs` 移除桌面废纸篓违和红点改用 `draw_icon_trash_state()` 满/空拟物态、快捷方式改用 `draw_alias_arrow_aa()`、桌面图标新增椭圆接地投影、iOS 切换器关闭按钮升级为 AA `draw_close_x_aa()`、控制中心 4 瓦片与音量/亮度行升级为 SDF 广播弧/地球/日月/喇叭/太阳微图标，新增 `chrome_icons_v71_selftest()`（输出 `[wmos] chrome_icons_v71 selftest ok micro_chrome=ok trash_state=ok switcher_x=ok`）。
+- **原生 ARM64 零堆分配统一苹果图标引擎（[kernel-aarch64/src/icons.rs](../kernel-aarch64/src/icons.rs)、[kernel-aarch64/src/ui.rs](../kernel-aarch64/src/ui.rs)、[kernel-aarch64/src/apps_ui.rs](../kernel-aarch64/src/apps_ui.rs)、[kernel-aarch64/src/main.rs](../kernel-aarch64/src/main.rs)）**：
+  - 新建零堆分配共享模块 `kernel-aarch64/src/icons.rs` 统一 `ui.rs` 与 `apps_ui.rs` 全部 9 款参数化应用图标（含 24 刻度 Safari 指南针、Hermite S 型鼻梁访达、拉丝铝终端、8 瓣叠底照片、12 齿机加工设置齿轮、立体铅笔编辑器等）与 5 项微图标（12×14 抗锯齿苹果徽标、3 弧 Wi-Fi、电池、信号、芯片），删除 778 行重复图标代码，开机运行 `icons::icons_v71_selftest()` 输出 **`[wmos-arm64] icons_v71 selftest ok squircle=ok dock6=ok micro=ok`**。
+- **集成自检与 CI 覆盖（[kernel/src/main.rs](../kernel/src/main.rs)、[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：新增 **`[wmos] h21_v71 selftest ok fb_sdf=ok icons=ok chrome_icons=ok`** 与 ARM64 `icons_v71` 标记，纳入 UEFI Boot #1、冷重启 Boot #2、Stage `[6e/6]` 与 ARM64 校验；全栈版本升至 **`71.0.0` / `26M7100`**。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
