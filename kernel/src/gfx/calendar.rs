@@ -5378,7 +5378,7 @@ END:VCALENDAR\r\n";
         || rt[0].duration_min != 75
         || rt[0].rrule != ev1.rrule
         || rt[0].alarm_trigger_mins != Some(-15)
-        || rt[1].start_min.is_none()
+        || rt[1].start_min.is_some()
         || !rt[1].done
         || rt[1].rrule
             != Some(IcsRrule {
