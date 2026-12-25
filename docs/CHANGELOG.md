@@ -33,7 +33,8 @@
   - **真机笔记本 DSDT AML 动态求值、S3 显存防花屏恢复与移动 ARM64 SoC 外设栈（`aml.rs`、`acpi_ec.rs`、`kernel-aarch64/src/{dtb,gpu,virtio_blk,soc}.rs`）**：动态求值笔记本 DSDT `_BST`/`_PSR`/`_TMP`/`_LID`/`_PTS`/`_WAK`，联动 256 字节 EC 空间、5 档迟滞风扇曲线、`_Qxx` 热键与 S3 RLE+CRC-32 显存恢复；原生 ARM64 新增 Snapdragon/Dimensity/RK3588 FDT 发现、MIPI-DSI DCS、Goodix/FocalTech 10 点电容触控、SDHCI ADMA2 + UFS UPIU 闪存、PMIC USB-PD 电量计与 5G QMI 基带；新增 `h28_v79` 与 `[wmos-arm64] mobile_soc_v79` 聚合自检。
 - **验证结果**：
   - 本地门禁：`V79_X64_RC=0 V79_X64_WARN=0`、`V79_ARM64_CORE_RC=0 V79_ARM64_ALL_RC=0`、`WMOS_LINUX_FW_PACK_SELFTEST_PASS`、`SH_CR_TOTAL=0`、`wmos_redteam_audit.py` **OVERALL VERDICT: PASS**（235 Rust 文件 / 379,216 行、`f32/f64=0`、`15/15 PASS`）。
-  - 8 阶段双架构 CI 与 6 屏视觉终审：待本轮 CI 与视觉终审完成后回填精确数据与运行链接。
+  - 8 阶段双架构 CI：[Run #51843960236](https://github.com/wmsir/wmos/actions/runs/51843960236)（`6acd40c`，耗时 `21m44s`，**`success`**，零回归）：`[wmos] h28_v79 selftest ok gpu_vsync_hpd=ok wifi_bt_dma=ok acpi_dsdt_s3=ok`、`lockstats acq=23239 cont=0 viol=0`、`[wmos-arm64] boot ok (v79.0.0)` + `[wmos-arm64] mobile_soc_v79 selftest ok fdt_dsi=ok mt10_touch=ok sdhci_ufs=ok pmic_qmi=ok`。
+  - 六屏 Chrome + Apple 视觉终审：Chrome `9.5/10` / macOS `10/10` / iPadOS `10/10` / iOS `10/10` / Kiosk `10/10` / ARM64 `10/10`（**6/6 PASS，`VERDICT: SHIP`**）。
 
 ---
 
