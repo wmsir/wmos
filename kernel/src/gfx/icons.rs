@@ -1859,9 +1859,9 @@ fn draw_icon_calculator(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
 
     // Dark recessed glass top readout bar
     let disp_x = x + (size * 12) / 100;
-    let disp_y = y + (size * 11) / 100;
+    let disp_y = y + (size * 10) / 100;
     let disp_w = size.saturating_sub((size * 24) / 100);
-    let disp_h = ((size * 18) / 100).max(4);
+    let disp_h = ((size * 21) / 100).max(5);
     let disp_r = (disp_h / 3).max(2);
     fb.fill_rounded_gradient_v(
         disp_x,
@@ -1882,34 +1882,25 @@ fn draw_icon_calculator(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         28,
     );
 
-    // Crisp subtle right-aligned `0` numeral inside readout bar
-    let has_ttf = crate::gfx::ttf::info().is_some() || crate::gfx::ttf::has_cjk_ttf();
-    if size >= 40 && has_ttf && disp_h >= 7 {
-        let px_s = ((disp_h * 90) / 100).clamp(7, 13) as u16;
-        let tw = crate::gfx::ttf::text_width_px("0", px_s);
-        let tx = disp_x + disp_w.saturating_sub(tw + 3);
-        let ty = disp_y + disp_h.saturating_sub(px_s as usize) / 2;
-        crate::gfx::ttf::draw_str(fb, tx, ty, "0", px_s, Color::rgb(236, 242, 250), disp_w);
-    } else {
-        // Subpixel analytical SDF oval `0` right-aligned inside readout bar
-        let z_cx = ((disp_x + disp_w) as i64) * 16 - pm_len_q4(85, size).max(28);
-        let z_cy = (disp_y as i64) * 16 + ((disp_h as i64) * 8);
-        let z_ry = ((disp_h as i64) * 5).max(16);
-        let z_rx = ((z_ry * 68) / 100).max(12);
-        fb.fill_ellipse_aa(z_cx, z_cy, z_rx, z_ry, Color::rgb(236, 242, 250), 235);
-        fb.fill_ellipse_aa(
-            z_cx,
-            z_cy,
-            (z_rx * 46) / 100,
-            (z_ry * 52) / 100,
-            Color::rgb(16, 19, 25),
-            255,
-        );
-    }
+    // Crisp subpixel analytical SDF oval `0` right-aligned with clean >=2px vertical margin inside LCD
+    let z_cx = ((disp_x + disp_w) as i64) * 16 - pm_len_q4(88, size).max(32);
+    let z_cy = (disp_y as i64) * 16 + ((disp_h as i64) * 8);
+    let inner_half_q4 = ((disp_h as i64).saturating_sub(4).max(2)) * 8;
+    let z_ry = ((inner_half_q4 * 92) / 100).min((disp_h as i64) * 5).max(14);
+    let z_rx = ((z_ry * 66) / 100).max(10);
+    fb.fill_ellipse_aa(z_cx, z_cy, z_rx, z_ry, Color::rgb(236, 242, 250), 238);
+    fb.fill_ellipse_aa(
+        z_cx,
+        z_cy,
+        (z_rx * 48) / 100,
+        (z_ry * 56) / 100,
+        Color::rgb(16, 19, 25),
+        255,
+    );
 
     // Authentic Apple 4x4 tactile keycap grid with generous bottom margin inside the squircle
     let col_pm: [i64; 4] = [215, 405, 595, 785];
-    let row_pm: [i64; 4] = [398, 542, 686, 830];
+    let row_pm: [i64; 4] = [410, 550, 690, 830];
     let key_r_q4 = pm_len_q4(62, size).max(12);
     let key_r2 = q4_to_half(key_r_q4).max(2);
     let sh_off_q4 = pm_len_q4(14, size).max(6);
@@ -2040,10 +2031,10 @@ fn draw_icon_paint(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
     let bite_x = pm_q4(x, 765, size);
     let bite_y = pm_q4(y, 690, size);
     let bite_r = pm_len_q4(148, size);
-    let hole_x = pm_q4(x, 612, size);
-    let hole_y = pm_q4(y, 636, size);
-    let hole_rx = pm_len_q4(70, size).max(12);
-    let hole_ry = pm_len_q4(56, size).max(10);
+    let hole_x = pm_q4(x, 628, size);
+    let hole_y = pm_q4(y, 670, size);
+    let hole_rx = pm_len_q4(60, size).max(11);
+    let hole_ry = pm_len_q4(48, size).max(9);
 
     let min_x = x.saturating_add(1).min(fb.width());
     let max_x = x.saturating_add(size.saturating_sub(1)).min(fb.width());
@@ -2143,10 +2134,10 @@ fn draw_icon_paint(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
     }
 
     // Sculpted diagonal studio paintbrush casting soft shadow onto palette
-    let br_tip = (pm_q4(x, 472, size), pm_q4(y, 738, size));
-    let br_fer0 = (pm_q4(x, 548, size), pm_q4(y, 636, size));
-    let br_fer1 = (pm_q4(x, 602, size), pm_q4(y, 562, size));
-    let br_end = (pm_q4(x, 848, size), pm_q4(y, 224, size));
+    let br_tip = (pm_q4(x, 438, size), pm_q4(y, 692, size));
+    let br_fer0 = (pm_q4(x, 514, size), pm_q4(y, 590, size));
+    let br_fer1 = (pm_q4(x, 572, size), pm_q4(y, 514, size));
+    let br_end = (pm_q4(x, 834, size), pm_q4(y, 198, size));
     let br_r = pm_len_q4(36, size).max(9);
     let br_shx = pm_len_q4(20, size).max(6);
     let br_shy = pm_len_q4(36, size).max(10);
