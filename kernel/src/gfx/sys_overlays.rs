@@ -206,6 +206,10 @@ pub fn synthesize_ui_chime_pcm(chime_id: u8) -> Vec<i16> {
 /// Plays a pure-integer harmonic UI chime (`0=Glass`, `1=Pop`, `2=Camera Shutter`, `3=AirDrop Ping`)
 /// safely routed through `coreaudio` limiter and `drivers::audio` mixer/DMA backend.
 pub fn play_ui_chime(chime_id: u8) {
+    // Guard against pre-PIT early-boot selftests (PIT IRQ0 is initialized after kernel selftests).
+    if crate::arch::pit::ticks() == 0 {
+        return;
+    }
     let pcm = synthesize_ui_chime_pcm(chime_id);
     if pcm.is_empty() {
         return;
@@ -781,7 +785,7 @@ impl SysOverlayManager {
         };
         let _encoded_bundle = softbus::encode_handoff_bundle(&bundle);
 
-        if peer.is_live_lan && crate::net::is_up() {
+        if peer.is_live_lan && crate::net::is_up() && crate::arch::pit::ticks() > 0 {
             if superdev::drop_send_file(peer.ip, peer.tcp_port, &self.airdrop_path).is_err() {
                 let _ = superdev::send_handoff(peer.ip, "file", &self.airdrop_path);
             }
@@ -793,7 +797,7 @@ impl SysOverlayManager {
         play_ui_chime(3);
         SysOverlayAction::Toast(
             String::from("Sent via AirDrop"),
-            format!("{} -> {}", leaf, peer.name),
+            format!("{} \u{2192} {}", leaf, peer.name),
         )
     }
 
