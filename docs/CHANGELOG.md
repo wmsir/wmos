@@ -34,7 +34,8 @@
   - **UEFI Secure Boot Authenticode 签名、生产高可用云与 NTFS 双系统无损缩容 / 200 轮掉电 JBD2 烤机（`wmos_uefi_authenticode.py`、`build-images.sh`、`wmos_prod_cloud_ha.py`、`docker-compose.prod.yml`、`wmos_ntfs_powerloss_burnin.py`、`installer.rs`、`fsck.rs`）**：构建镜像时自动对 `BOOTX64.EFI` 嵌入标准 PE32+ Authenticode PKCS#7 签名并输出 `PK/KEK/db.esl` MOK 套件；配套 SQLite-WAL 商店 `206 Range` CDN + `WMDELTA2` 灰度熔断 OTA + `WMOS-SYNC2:` 乐观锁零知识库 + `WMOSDUMP1` 自动崩溃符号化，以及 NTFS `$Boot`/`$Bitmap` 无损缩容、`WMBCDKP1` GPT+BCD 一键回滚胶囊与突发掉电 JBD2 零损坏自测；新增 `h29_v80` 聚合自检。
 - **验证结果**：
   - 本地门禁：`V80_X64_RC=0 V80_X64_WARN=0`、`V80_ARM64_CORE_RC=0 V80_ARM64_ALL_RC=0`、`WMOS_UEFI_AUTHENTICODE_SELFTEST_PASS`、`WMOS_PROD_CLOUD_HA_SELFTEST_PASS`、`WMOS_NTFS_POWERLOSS_SELFTEST_PASS`、`SH_CR_TOTAL=0`、`wmos_redteam_audit.py` **OVERALL VERDICT: PASS**（236 Rust 文件 / 393,329 行、`f32/f64=0`、`verify_user_=72`、`15/15 PASS`）。
-  - 8 阶段双架构 CI 与 6 屏视觉终审：待本轮 CI 与视觉终审完成后回填精确数据与运行链接。
+  - 8 阶段双架构 CI：[Run #51851005631](https://github.com/wmsir/wmos/actions/runs/51851005631)（`1a87a38`，耗时 `23m13s`，**`success`**，零回归）：`BOOTX64.EFI` PE32+ Authenticode 实机 OVMF 引导通过、`[wmos] h29_v80 selftest ok linux_abi=ok pe_apk_vm=ok live_net_apps=ok ntfs_jbd2=ok`、`lockstats acq=23044 cont=0 viol=0`、`[wmos-arm64] boot ok (v80.0.0)` + `mobile_soc_v79 ok`。
+  - 六屏 Chrome + Apple 视觉终审：Chrome `9.5/10` / macOS `10/10` / iPadOS `10/10` / iOS `10/10` / Kiosk `10/10` / ARM64 `10/10`（**6/6 PASS，`VERDICT: SHIP`**）。
 
 ---
 
