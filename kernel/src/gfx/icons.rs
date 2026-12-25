@@ -2026,15 +2026,15 @@ fn draw_icon_paint(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
     // main oval minus gentle kidney indent bite at lower-right minus thumb hole cutout)
     let pcx = pm_q4(x, 485, size);
     let pcy = pm_q4(y, 535, size);
-    let prx = pm_len_q4(356, size).max(32);
-    let pry = pm_len_q4(298, size).max(28);
-    let bite_x = pm_q4(x, 765, size);
-    let bite_y = pm_q4(y, 690, size);
-    let bite_r = pm_len_q4(148, size);
-    let hole_x = pm_q4(x, 628, size);
-    let hole_y = pm_q4(y, 670, size);
-    let hole_rx = pm_len_q4(60, size).max(11);
-    let hole_ry = pm_len_q4(48, size).max(9);
+    let prx = pm_len_q4(362, size).max(32);
+    let pry = pm_len_q4(304, size).max(28);
+    let bite_x = pm_q4(x, 852, size);
+    let bite_y = pm_q4(y, 706, size);
+    let bite_r = pm_len_q4(132, size);
+    let hole_x = pm_q4(x, 606, size);
+    let hole_y = pm_q4(y, 686, size);
+    let hole_rx = pm_len_q4(52, size).max(10);
+    let hole_ry = pm_len_q4(42, size).max(8);
 
     let min_x = x.saturating_add(1).min(fb.width());
     let max_x = x.saturating_add(size.saturating_sub(1)).min(fb.width());
@@ -2088,39 +2088,39 @@ fn draw_icon_paint(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
     }
 
     // 5 glossy 3D shaded paint domes (`draw_circle_shaded_aa`): crimson, marigold, emerald, azure, violet
-    let dot_r2 = q4_to_half(pm_len_q4(64, size)).max(2);
+    let dot_r2 = q4_to_half(pm_len_q4(56, size)).max(2);
     let domes: [(i64, i64, Color, Color, Color); 5] = [
         (
-            278,
-            515,
+            236,
+            538,
             Color::rgb(255, 146, 152),
             Color::rgb(238, 42, 58),
             Color::rgb(154, 18, 34),
         ),
         (
-            352,
-            365,
+            278,
+            396,
             Color::rgb(255, 238, 128),
             Color::rgb(255, 174, 0),
             Color::rgb(186, 108, 0),
         ),
         (
-            518,
-            325,
+            402,
+            326,
             Color::rgb(134, 245, 176),
             Color::rgb(34, 197, 94),
             Color::rgb(16, 120, 56),
         ),
         (
-            672,
-            408,
+            548,
+            336,
             Color::rgb(132, 218, 255),
             Color::rgb(14, 165, 233),
             Color::rgb(8, 92, 154),
         ),
         (
-            365,
-            665,
+            336,
+            686,
             Color::rgb(220, 182, 255),
             Color::rgb(139, 92, 246),
             Color::rgb(82, 40, 176),
@@ -2133,14 +2133,14 @@ fn draw_icon_paint(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         fb.draw_circle_shaded_aa(cx2, cy2, dot_r2, l_c, m_c, r_c, 255);
     }
 
-    // Sculpted diagonal studio paintbrush casting soft shadow onto palette
-    let br_tip = (pm_q4(x, 438, size), pm_q4(y, 692, size));
-    let br_fer0 = (pm_q4(x, 514, size), pm_q4(y, 590, size));
-    let br_fer1 = (pm_q4(x, 572, size), pm_q4(y, 514, size));
-    let br_end = (pm_q4(x, 834, size), pm_q4(y, 198, size));
-    let br_r = pm_len_q4(36, size).max(9);
-    let br_shx = pm_len_q4(20, size).max(6);
-    let br_shy = pm_len_q4(36, size).max(10);
+    // Sculpted diagonal studio paintbrush casting soft shadow onto open center-right ivory bay
+    let br_tip = (pm_q4(x, 476, size), pm_q4(y, 558, size));
+    let br_fer0 = (pm_q4(x, 580, size), pm_q4(y, 494, size));
+    let br_fer1 = (pm_q4(x, 656, size), pm_q4(y, 446, size));
+    let br_end = (pm_q4(x, 884, size), pm_q4(y, 304, size));
+    let br_r = pm_len_q4(34, size).max(9);
+    let br_shx = pm_len_q4(18, size).max(5);
+    let br_shy = pm_len_q4(32, size).max(9);
 
     // 1. Soft brush shadow on palette
     fb.draw_capsule_seg_aa(
@@ -2174,9 +2174,9 @@ fn draw_icon_paint(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
         Color::rgb(138, 150, 168),
         255,
     );
-    // 4. Tapered cyan-dipped bristle tip (`fill_triangle_aa` + rounded belly)
-    let p_dx = (br_r * 82) / 100;
-    let p_dy = (br_r * 58) / 100;
+    // 4. Tapered cyan-dipped bristle tip (`fill_triangle_aa` + rounded belly, normal `(0.52, 0.85)`)
+    let p_dx = (br_r * 52) / 100;
+    let p_dy = (br_r * 85) / 100;
     fb.fill_ellipse_aa(
         (br_tip.0 + br_fer0.0 * 2) / 3,
         (br_tip.1 + br_fer0.1 * 2) / 3,
