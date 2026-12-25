@@ -61,7 +61,7 @@ static DEFAULTS_STORE: TicketSpinLock<Option<BTreeMap<String, BTreeMap<String, S
 static CAFFEINATE_FLAGS: AtomicU32 = AtomicU32::new(0);
 static CAFFEINATE_COUNT: AtomicU64 = AtomicU64::new(0);
 
-fn seed_default_domains() -> BTreeMap<String, BTreeMap<String, String>> {
+fn seed_default_domains_with(p: prefs::SystemPrefs) -> BTreeMap<String, BTreeMap<String, String>> {
     let mut root = BTreeMap::new();
 
     let mut global = BTreeMap::new();
@@ -91,7 +91,6 @@ fn seed_default_domains() -> BTreeMap<String, BTreeMap<String, String>> {
     term.insert(String::from("Shell"), String::from("/bin/wsh"));
     root.insert(String::from("com.apple.Terminal"), term);
 
-    let p = prefs::get();
     let mut desktop = BTreeMap::new();
     desktop.insert(String::from("theme"), p.theme);
     desktop.insert(String::from("ui"), p.ui_plugin);
@@ -101,6 +100,27 @@ fn seed_default_domains() -> BTreeMap<String, BTreeMap<String, String>> {
     root.insert(String::from("com.wmos.desktop"), desktop);
 
     root
+}
+
+/// Seeds `DEFAULTS_STORE` without nesting `prefs::get()` inside `DEFAULTS_STORE.lock()`
+/// so strict lock-hierarchy ordering (`LOCK_LEVEL_SUBSYSTEM`) remains zero-violation.
+fn ensure_defaults_seeded() {
+    let needs_seed = {
+        let g = DEFAULTS_STORE.lock();
+        g.is_none()
+    };
+    if needs_seed {
+        let p = prefs::get();
+        let seeded = seed_default_domains_with(p);
+        let mut g = DEFAULTS_STORE.lock();
+        if g.is_none() {
+            *g = Some(seeded);
+        }
+    }
+}
+
+fn seed_default_domains() -> BTreeMap<String, BTreeMap<String, String>> {
+    BTreeMap::new()
 }
 
 fn normalize_domain(raw: &str) -> String {
@@ -1582,6 +1602,7 @@ fn cmd_launchctl(args: &[String]) -> CompatResult {
 }
 
 fn cmd_defaults(args: &[String], ctx: &ShellContext<'_>) -> CompatResult {
+    ensure_defaults_seeded();
     let sub = args.first().map(|s| s.as_str()).unwrap_or("read");
     match sub {
         "domains" => {

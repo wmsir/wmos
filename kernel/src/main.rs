@@ -28,7 +28,7 @@ use core::panic::PanicInfo;
 
 use limine::request::{
     FramebufferRequest, HhdmRequest, MemoryMapRequest, ModuleRequest, MpRequest,
-    RequestsEndMarker, RequestsStartMarker, RsdpRequest,
+    RequestsEndMarker, RequestsStartMarker, RsdpRequest, StackSizeRequest,
 };
 use limine::BaseRevision;
 
@@ -65,6 +65,10 @@ static MP_REQUEST: MpRequest = MpRequest::new();
 #[used]
 #[link_section = ".requests"]
 static MODULE_REQUEST: ModuleRequest = ModuleRequest::new();
+
+#[used]
+#[link_section = ".requests"]
+static STACK_SIZE_REQUEST: StackSizeRequest = StackSizeRequest::new().with_size(256 * 1024);
 
 #[used]
 #[link_section = ".requests_end_marker"]
