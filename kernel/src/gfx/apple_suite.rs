@@ -1,4 +1,4 @@
-//! Wave 1 (`v79.0.0`) Apple Daily-Driver Suite: Mail, Contacts, Weather, and Maps.
+//! Wave 1 (`v80.0.0`) Apple Daily-Driver Suite: Mail, Contacts, Weather, and Maps.
 //!
 //! Pure-integer `#![no_std]` Apple Liquid Glass Unified Workspace Window hosting four
 //! deeply interactive desktop apps with zero floating-point arithmetic:
@@ -765,7 +765,7 @@ Ready for final QEMU verification.";
 
         let seed5 = "From: User <user@wmos.dev>\r\n\
 To: Team <team@wmos.dev>\r\n\
-Subject: Release Notes Draft (v79.0.0)\r\n\
+Subject: Release Notes Draft (v80.0.0)\r\n\
 Date: Draft\r\n\
 Message-ID: <wmos-draft-005@wmos.dev>\r\n\
 \r\n\
@@ -3689,6 +3689,7 @@ struct MapsState {
     search_focused: bool,
     route: RoutePlan,
     pulse_phase: u8,
+    osm_cache: OsmRasterTileCache,
 }
 
 impl MapsState {
@@ -3760,6 +3761,7 @@ impl MapsState {
                 waypoints: Vec::new(),
             },
             pulse_phase: 0,
+            osm_cache: OsmRasterTileCache::new(),
         };
         st.recompute_route();
         st
@@ -4118,6 +4120,14 @@ fn draw_maps(
     };
 
     fb.fill_rounded_rect(vp.x, vp.y, vp.w, vp.h, 14, land_col);
+
+    // Optional XYZ/OSM cached raster backdrop (with crisp vector fallback below when offline)
+    let osm_z = (10 + ms.zoom).clamp(1, 18);
+    let (osm_tx, osm_ty) =
+        latlon_e4_to_osm_tile(ms.center_lat_e6 / 100, ms.center_lon_e6 / 100, osm_z);
+    if let Some(tile_img) = ms.osm_cache.get(osm_z, osm_tx, osm_ty) {
+        blit_rgba_tile_clipped(fb, tile_img, vp);
+    }
 
     // 2a. Water / San Francisco Bay Polygon (northeast shore)
     let bay_geo = [
@@ -5145,4 +5155,1941 @@ pub fn apple_suite_v74_selftest() -> bool {
         "[wmos] apple_suite_v74 selftest ok mail=ok contacts=ok weather=ok maps=ok"
     );
     true
+}
+
+// ============================================================================
+// Wave 3 (`v80.0.0`): Real Internet Protocols for Built-In Apps
+// 1. Mail: RFC 5321 SMTP + RFC 3501 IMAP4rev1 Wire Protocol Engine
+// 2. Weather: Live Open-Meteo HTTPS JSON Client + VFS Cache Fallback
+// 3. Maps: Pure-Integer Slippy-Map XYZ / OpenStreetMap Tile Resolver & 16-Tile LRU Cache
+// ============================================================================
+
+/// Encodes arbitrary bytes into standard RFC 4648 Base64 ASCII text.
+pub fn smtp_base64_encode(input: &[u8]) -> String {
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    let mut i = 0usize;
+    while i + 3 <= input.len() {
+        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8) | (input[i + 2] as u32);
+        out.push(B64[((n >> 18) & 0x3F) as usize] as char);
+        out.push(B64[((n >> 12) & 0x3F) as usize] as char);
+        out.push(B64[((n >> 6) & 0x3F) as usize] as char);
+        out.push(B64[(n & 0x3F) as usize] as char);
+        i += 3;
+    }
+    let rem = input.len() - i;
+    if rem == 1 {
+        let n = (input[i] as u32) << 16;
+        out.push(B64[((n >> 18) & 0x3F) as usize] as char);
+        out.push(B64[((n >> 12) & 0x3F) as usize] as char);
+        out.push('=');
+        out.push('=');
+    } else if rem == 2 {
+        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8);
+        out.push(B64[((n >> 18) & 0x3F) as usize] as char);
+        out.push(B64[((n >> 12) & 0x3F) as usize] as char);
+        out.push(B64[((n >> 6) & 0x3F) as usize] as char);
+        out.push('=');
+    }
+    out
+}
+
+/// Builds the SASL `AUTH PLAIN` Base64 payload (`base64("\0" + user + "\0" + pass)`).
+pub fn build_sasl_plain_base64(user: &str, pass: &str) -> String {
+    let mut raw = Vec::with_capacity(2 + user.len() + pass.len());
+    raw.push(0);
+    raw.extend_from_slice(user.as_bytes());
+    raw.push(0);
+    raw.extend_from_slice(pass.as_bytes());
+    smtp_base64_encode(&raw)
+}
+
+/// Applies RFC 5321 §4.5.2 transparent leading-dot stuffing (`"."` -> `".."`) and appends `\r\n.\r\n`.
+pub fn smtp_dot_stuff_message(rfc5322_headers: &str, body: &str) -> String {
+    let mut out = String::with_capacity(rfc5322_headers.len() + body.len() + 32);
+    for raw_hdr in rfc5322_headers.split('\n') {
+        let h = raw_hdr.trim_end_matches('\r');
+        if h.is_empty() {
+            continue;
+        }
+        out.push_str(h);
+        out.push_str("\r\n");
+    }
+    out.push_str("\r\n");
+
+    for (idx, raw_line) in body.split('\n').enumerate() {
+        if idx > 0 {
+            out.push_str("\r\n");
+        }
+        let line = raw_line.trim_end_matches('\r');
+        if line.starts_with('.') {
+            out.push('.');
+        }
+        out.push_str(line);
+    }
+    out.push_str("\r\n.\r\n");
+    out
+}
+
+/// Negotiated ESMTP `EHLO` server capabilities.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SmtpEhloCaps {
+    pub banner: String,
+    pub starttls: bool,
+    pub auth_plain: bool,
+    pub auth_login: bool,
+    pub eight_bit_mime: bool,
+}
+
+/// RFC 5321 SMTP client protocol states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmtpSessionState {
+    AwaitGreeting,
+    AwaitEhlo,
+    AwaitStartTlsReady,
+    AwaitAuthPlain,
+    AwaitAuthLoginUser,
+    AwaitAuthLoginPass,
+    AwaitMailFrom,
+    AwaitRcptTo,
+    AwaitData354,
+    AwaitData250,
+    AwaitQuit221,
+    Completed,
+    Failed(&'static str),
+}
+
+/// Full RFC 5321 ESMTP client wire state machine (`220` -> `EHLO wmos.local` -> capability parse
+/// -> `STARTTLS` / `AUTH PLAIN` -> `MAIL FROM` -> `RCPT TO` -> `DATA` + dot-stuffing -> `QUIT`).
+pub struct SmtpWireSession {
+    state: SmtpSessionState,
+    caps: SmtpEhloCaps,
+    prefer_starttls: bool,
+    tls_active: bool,
+    user: String,
+    pass: String,
+    from_addr: String,
+    recipients: Vec<String>,
+    rcpt_cursor: usize,
+    headers_block: String,
+    body_text: String,
+    rx_partial: String,
+    multiline_code: Option<u16>,
+    multiline_buf: Vec<String>,
+}
+
+impl SmtpWireSession {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        user: &str,
+        pass: &str,
+        from_addr: &str,
+        recipients: &[&str],
+        subject: &str,
+        date_str: &str,
+        message_id: &str,
+        body_text: &str,
+    ) -> Self {
+        let clean_from = String::from(extract_email_addr(from_addr));
+        let rcpts: Vec<String> = recipients
+            .iter()
+            .map(|r| String::from(extract_email_addr(r)))
+            .filter(|r| !r.is_empty())
+            .collect();
+        let to_joined = rcpts.join(", ");
+        let headers_block = format!(
+            "From: {}\r\nTo: {}\r\nSubject: {}\r\nDate: {}\r\nMessage-ID: {}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n",
+            from_addr.trim(),
+            to_joined,
+            subject.trim(),
+            date_str.trim(),
+            message_id.trim()
+        );
+        Self {
+            state: SmtpSessionState::AwaitGreeting,
+            caps: SmtpEhloCaps::default(),
+            prefer_starttls: false,
+            tls_active: false,
+            user: String::from(user),
+            pass: String::from(pass),
+            from_addr: clean_from,
+            recipients: rcpts,
+            rcpt_cursor: 0,
+            headers_block,
+            body_text: String::from(body_text),
+            rx_partial: String::new(),
+            multiline_code: None,
+            multiline_buf: Vec::new(),
+        }
+    }
+
+    pub fn set_prefer_starttls(&mut self, enable: bool) {
+        self.prefer_starttls = enable;
+    }
+
+    pub const fn state(&self) -> SmtpSessionState {
+        self.state
+    }
+
+    pub const fn capabilities(&self) -> &SmtpEhloCaps {
+        &self.caps
+    }
+
+    /// Called by the transport layer right after completing a TLS handshake following `220 Ready to start TLS`.
+    pub fn on_tls_handshake_complete(&mut self) -> String {
+        self.tls_active = true;
+        self.caps = SmtpEhloCaps::default();
+        self.state = SmtpSessionState::AwaitEhlo;
+        String::from("EHLO wmos.local\r\n")
+    }
+
+    fn build_mail_from_cmd(&self) -> String {
+        if self.caps.eight_bit_mime {
+            format!("MAIL FROM:<{}> BODY=8BITMIME\r\n", self.from_addr)
+        } else {
+            format!("MAIL FROM:<{}>\r\n", self.from_addr)
+        }
+    }
+
+    /// Feeds incoming server text (single-line or multi-line SMTP responses) and returns the next
+    /// outbound client command bytes when a reply completes.
+    pub fn feed_server_response(&mut self, chunk: &str) -> Result<Option<String>, &'static str> {
+        self.rx_partial.push_str(chunk);
+        let mut out_cmds = String::new();
+
+        while let Some(nl_idx) = self.rx_partial.find('\n') {
+            let raw_line: String = self.rx_partial.drain(..=nl_idx).collect();
+            let line = raw_line.trim_end_matches(|c| c == '\r' || c == '\n');
+            if line.len() < 3 {
+                continue;
+            }
+            let Ok(code) = line[0..3].parse::<u16>() else {
+                self.state = SmtpSessionState::Failed("Invalid SMTP numeric reply code");
+                return Err("Invalid SMTP numeric reply code");
+            };
+            let sep = line.as_bytes().get(3).copied().unwrap_or(b' ');
+            let text = if line.len() > 4 { &line[4..] } else { "" };
+
+            if sep == b'-' {
+                self.multiline_code = Some(code);
+                self.multiline_buf.push(String::from(text));
+                continue;
+            }
+            if let Some(prev_code) = self.multiline_code.take() {
+                if prev_code != code {
+                    self.multiline_buf.clear();
+                    self.state = SmtpSessionState::Failed("Mismatched multi-line SMTP code");
+                    return Err("Mismatched multi-line SMTP code");
+                }
+            }
+            self.multiline_buf.push(String::from(text));
+            let lines = core::mem::take(&mut self.multiline_buf);
+            if let Some(cmd) = self.advance_on_reply(code, &lines)? {
+                out_cmds.push_str(&cmd);
+            }
+        }
+
+        if out_cmds.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(out_cmds))
+        }
+    }
+
+    fn advance_on_reply(
+        &mut self,
+        code: u16,
+        lines: &[String],
+    ) -> Result<Option<String>, &'static str> {
+        match self.state {
+            SmtpSessionState::AwaitGreeting => {
+                if code != 220 {
+                    self.state = SmtpSessionState::Failed("Expected SMTP 220 greeting");
+                    return Err("Expected SMTP 220 greeting");
+                }
+                self.state = SmtpSessionState::AwaitEhlo;
+                Ok(Some(String::from("EHLO wmos.local\r\n")))
+            }
+            SmtpSessionState::AwaitEhlo => {
+                if code != 250 {
+                    self.state = SmtpSessionState::Failed("SMTP EHLO rejected");
+                    return Err("SMTP EHLO rejected");
+                }
+                let mut caps = SmtpEhloCaps::default();
+                if let Some(first) = lines.first() {
+                    caps.banner = first.clone();
+                }
+                for ln in lines {
+                    let up = ln.trim().to_ascii_uppercase();
+                    if up == "STARTTLS" || up.starts_with("STARTTLS ") {
+                        caps.starttls = true;
+                    } else if up == "8BITMIME" || up.starts_with("8BITMIME ") {
+                        caps.eight_bit_mime = true;
+                    } else if let Some(rest) =
+                        up.strip_prefix("AUTH ").or_else(|| up.strip_prefix("AUTH="))
+                    {
+                        for mech in rest.split_whitespace() {
+                            if mech == "PLAIN" {
+                                caps.auth_plain = true;
+                            } else if mech == "LOGIN" {
+                                caps.auth_login = true;
+                            }
+                        }
+                    }
+                }
+                self.caps = caps;
+
+                if self.prefer_starttls && self.caps.starttls && !self.tls_active {
+                    self.state = SmtpSessionState::AwaitStartTlsReady;
+                    return Ok(Some(String::from("STARTTLS\r\n")));
+                }
+                if !self.user.is_empty() {
+                    if self.caps.auth_plain || !self.caps.auth_login {
+                        let tok = build_sasl_plain_base64(&self.user, &self.pass);
+                        self.state = SmtpSessionState::AwaitAuthPlain;
+                        return Ok(Some(format!("AUTH PLAIN {}\r\n", tok)));
+                    }
+                    self.state = SmtpSessionState::AwaitAuthLoginUser;
+                    return Ok(Some(String::from("AUTH LOGIN\r\n")));
+                }
+                self.state = SmtpSessionState::AwaitMailFrom;
+                Ok(Some(self.build_mail_from_cmd()))
+            }
+            SmtpSessionState::AwaitStartTlsReady => {
+                if code != 220 {
+                    self.state = SmtpSessionState::Failed("STARTTLS rejected by server");
+                    return Err("STARTTLS rejected by server");
+                }
+                // Caller upgrades underlying socket to TLS and invokes `on_tls_handshake_complete()`.
+                Ok(None)
+            }
+            SmtpSessionState::AwaitAuthPlain => {
+                if code != 235 {
+                    self.state = SmtpSessionState::Failed("SMTP AUTH PLAIN failed");
+                    return Err("SMTP AUTH PLAIN failed");
+                }
+                self.state = SmtpSessionState::AwaitMailFrom;
+                Ok(Some(self.build_mail_from_cmd()))
+            }
+            SmtpSessionState::AwaitAuthLoginUser => {
+                if code != 334 {
+                    self.state = SmtpSessionState::Failed("SMTP AUTH LOGIN challenge missing");
+                    return Err("SMTP AUTH LOGIN challenge missing");
+                }
+                self.state = SmtpSessionState::AwaitAuthLoginPass;
+                Ok(Some(format!(
+                    "{}\r\n",
+                    smtp_base64_encode(self.user.as_bytes())
+                )))
+            }
+            SmtpSessionState::AwaitAuthLoginPass => {
+                if code != 334 {
+                    self.state = SmtpSessionState::Failed("SMTP AUTH LOGIN password challenge failed");
+                    return Err("SMTP AUTH LOGIN password challenge failed");
+                }
+                self.state = SmtpSessionState::AwaitAuthPlain;
+                Ok(Some(format!(
+                    "{}\r\n",
+                    smtp_base64_encode(self.pass.as_bytes())
+                )))
+            }
+            SmtpSessionState::AwaitMailFrom => {
+                if code != 250 {
+                    self.state = SmtpSessionState::Failed("SMTP MAIL FROM rejected");
+                    return Err("SMTP MAIL FROM rejected");
+                }
+                if self.recipients.is_empty() {
+                    self.state = SmtpSessionState::Failed("No SMTP recipients configured");
+                    return Err("No SMTP recipients configured");
+                }
+                self.rcpt_cursor = 0;
+                let rcpt = &self.recipients[0];
+                self.rcpt_cursor = 1;
+                self.state = SmtpSessionState::AwaitRcptTo;
+                Ok(Some(format!("RCPT TO:<{}>\r\n", rcpt)))
+            }
+            SmtpSessionState::AwaitRcptTo => {
+                if code != 250 && code != 251 {
+                    self.state = SmtpSessionState::Failed("SMTP RCPT TO rejected");
+                    return Err("SMTP RCPT TO rejected");
+                }
+                if self.rcpt_cursor < self.recipients.len() {
+                    let rcpt = &self.recipients[self.rcpt_cursor];
+                    self.rcpt_cursor += 1;
+                    return Ok(Some(format!("RCPT TO:<{}>\r\n", rcpt)));
+                }
+                self.state = SmtpSessionState::AwaitData354;
+                Ok(Some(String::from("DATA\r\n")))
+            }
+            SmtpSessionState::AwaitData354 => {
+                if code != 354 {
+                    self.state = SmtpSessionState::Failed("SMTP DATA command rejected");
+                    return Err("SMTP DATA command rejected");
+                }
+                let payload = smtp_dot_stuff_message(&self.headers_block, &self.body_text);
+                self.state = SmtpSessionState::AwaitData250;
+                Ok(Some(payload))
+            }
+            SmtpSessionState::AwaitData250 => {
+                if code != 250 {
+                    self.state = SmtpSessionState::Failed("SMTP message body rejected");
+                    return Err("SMTP message body rejected");
+                }
+                self.state = SmtpSessionState::AwaitQuit221;
+                Ok(Some(String::from("QUIT\r\n")))
+            }
+            SmtpSessionState::AwaitQuit221 => {
+                if code != 221 {
+                    self.state = SmtpSessionState::Failed("SMTP QUIT did not return 221");
+                    return Err("SMTP QUIT did not return 221");
+                }
+                self.state = SmtpSessionState::Completed;
+                Ok(None)
+            }
+            SmtpSessionState::Completed => Ok(None),
+            SmtpSessionState::Failed(e) => Err(e),
+        }
+    }
+
+    /// Attempts live SMTP delivery over TCP (port 25/587) or implicit SMTPS TLS 1.3/1.2 (port 465) when online.
+    pub fn send_live(
+        &mut self,
+        host: &str,
+        port: u16,
+        implicit_tls: bool,
+    ) -> Result<(), &'static str> {
+        if !crate::net::is_up() {
+            return Err("Network interface is offline");
+        }
+        let (clean_host, ip, _) = crate::net::resolve_host(host)?;
+        if implicit_tls {
+            self.tls_active = true;
+            let mut tls = crate::net::tls::TlsStream::connect(ip, port, &clean_host)?;
+            let banner = tls.read_to_end(4096, 180);
+            if banner.is_empty() {
+                tls.close();
+                return Err("Empty SMTPS banner");
+            }
+            let mut next = self.feed_server_response(&String::from_utf8_lossy(&banner))?;
+            while let Some(cmd) = next.take() {
+                tls.write_all(cmd.as_bytes())?;
+                if self.state == SmtpSessionState::Completed {
+                    break;
+                }
+                let reply = tls.read_to_end(4096, 180);
+                if reply.is_empty() {
+                    break;
+                }
+                next = self.feed_server_response(&String::from_utf8_lossy(&reply))?;
+            }
+            tls.close();
+        } else {
+            let mut tcp = crate::net::tcp::TcpStream::connect(ip, port)?;
+            for _step in 0..16 {
+                let rx = tcp.recv_some(4, 180)?;
+                if let Some(cmd) = self.feed_server_response(&String::from_utf8_lossy(&rx))? {
+                    tcp.send_all(cmd.as_bytes())?;
+                }
+                if self.state == SmtpSessionState::Completed {
+                    break;
+                }
+            }
+            tcp.close();
+        }
+        if self.state == SmtpSessionState::Completed {
+            Ok(())
+        } else {
+            Err("SMTP session terminated before 221 completion")
+        }
+    }
+}
+
+/// RFC 3501 IMAP4rev1 client protocol states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImapSessionState {
+    AwaitGreeting,
+    AwaitLoginA001,
+    AwaitSelectA002,
+    AwaitSearchA003,
+    AwaitFetchA004,
+    AwaitLogoutA005,
+    Completed,
+    Failed(&'static str),
+}
+
+/// Parsed email record extracted from an RFC 3501 `FETCH` response with `{N}\r\n` literals.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImapFetchedEmail {
+    pub seq_num: u32,
+    pub uid: u64,
+    pub seen: bool,
+    pub flagged: bool,
+    pub draft: bool,
+    pub from: String,
+    pub to: String,
+    pub subject: String,
+    pub date: String,
+    pub message_id: String,
+    pub body_text: String,
+}
+
+impl ImapFetchedEmail {
+    pub fn to_rfc5322_raw(&self) -> String {
+        let from_val = if self.from.trim().is_empty() {
+            "unknown@imap.local"
+        } else {
+            self.from.trim()
+        };
+        let to_val = if self.to.trim().is_empty() {
+            "user@wmos.dev"
+        } else {
+            self.to.trim()
+        };
+        let subj_val = if self.subject.trim().is_empty() {
+            "(No Subject)"
+        } else {
+            self.subject.trim()
+        };
+        let date_val = if self.date.trim().is_empty() {
+            "Today"
+        } else {
+            self.date.trim()
+        };
+        let mid_val = if self.message_id.trim().is_empty() {
+            format!("<imap-uid-{}@wmos.local>", self.uid.max(self.seq_num as u64))
+        } else {
+            self.message_id.clone()
+        };
+        format!(
+            "From: {}\r\nTo: {}\r\nSubject: {}\r\nDate: {}\r\nMessage-ID: {}\r\n\r\n{}",
+            from_val,
+            to_val,
+            subj_val,
+            date_val,
+            mid_val,
+            self.body_text.trim_end_matches(|c| c == '\r' || c == '\n')
+        )
+    }
+}
+
+fn escape_imap_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for ch in s.chars() {
+        if ch == '\\' || ch == '"' {
+            out.push('\\');
+        }
+        if ch != '\r' && ch != '\n' {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Checks whether `line_without_crlf` ends with an RFC 3501 literal length marker `{<digits>}`.
+fn parse_trailing_literal_len(line_bytes: &[u8]) -> Option<usize> {
+    if line_bytes.len() < 3 || *line_bytes.last()? != b'}' {
+        return None;
+    }
+    let end = line_bytes.len() - 1;
+    let mut open = end;
+    while open > 0 && line_bytes[open - 1].is_ascii_digit() {
+        open -= 1;
+    }
+    if open == 0 || open == end || line_bytes[open - 1] != b'{' {
+        return None;
+    }
+    core::str::from_utf8(&line_bytes[open..end])
+        .ok()?
+        .parse::<usize>()
+        .ok()
+}
+
+/// Finds the end byte index (inclusive of final `\r\n`) of one complete logical RFC 3501 IMAP
+/// response record, spanning any embedded `{N}\r\n<N octets>` literals.
+fn next_complete_imap_record_len(buf: &[u8]) -> Option<usize> {
+    let mut scan = 0usize;
+    let mut line_start = 0usize;
+    while scan + 1 < buf.len() {
+        if buf[scan] == b'\r' && buf[scan + 1] == b'\n' {
+            let line_slice = &buf[line_start..scan];
+            if let Some(lit_len) = parse_trailing_literal_len(line_slice) {
+                let after_lit = scan.checked_add(2)?.checked_add(lit_len)?;
+                if after_lit > buf.len() {
+                    return None;
+                }
+                scan = after_lit;
+                line_start = after_lit;
+                continue;
+            }
+            return Some(scan + 2);
+        }
+        scan += 1;
+    }
+    None
+}
+
+fn find_ascii_ci(haystack: &[u8], needle_upper: &[u8], from: usize) -> Option<usize> {
+    if needle_upper.is_empty() || from + needle_upper.len() > haystack.len() {
+        return None;
+    }
+    for i in from..=(haystack.len() - needle_upper.len()) {
+        if haystack[i..i + needle_upper.len()]
+            .iter()
+            .zip(needle_upper.iter())
+            .all(|(&a, &b)| a.to_ascii_uppercase() == b)
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn extract_imap_section_value(rec: &[u8], marker_upper: &[u8]) -> Option<(Vec<u8>, usize)> {
+    let start = find_ascii_ci(rec, marker_upper, 0)?;
+    let close_br = rec[start..].iter().position(|&b| b == b']')? + start;
+    let mut p = close_br + 1;
+    while p < rec.len() && rec[p] == b' ' {
+        p += 1;
+    }
+    if p < rec.len() && rec[p] == b'{' {
+        let close_brace = rec[p + 1..].iter().position(|&b| b == b'}')? + p + 1;
+        let len_s = core::str::from_utf8(&rec[p + 1..close_brace]).ok()?;
+        let lit_len = len_s.parse::<usize>().ok()?;
+        let mut data_start = close_brace + 1;
+        if data_start + 2 <= rec.len() && &rec[data_start..data_start + 2] == b"\r\n" {
+            data_start += 2;
+        } else if data_start < rec.len() && rec[data_start] == b'\n' {
+            data_start += 1;
+        }
+        let data_end = data_start.saturating_add(lit_len).min(rec.len());
+        return Some((rec[data_start..data_end].to_vec(), data_end));
+    }
+    if p < rec.len() && rec[p] == b'"' {
+        p += 1;
+        let mut out = Vec::new();
+        while p < rec.len() && rec[p] != b'"' {
+            if rec[p] == b'\\' && p + 1 < rec.len() {
+                p += 1;
+            }
+            out.push(rec[p]);
+            p += 1;
+        }
+        return Some((out, (p + 1).min(rec.len())));
+    }
+    None
+}
+
+fn parse_imap_fetch_record(seq_num: u32, rec: &[u8]) -> ImapFetchedEmail {
+    let mut msg = ImapFetchedEmail {
+        seq_num,
+        uid: seq_num as u64,
+        ..ImapFetchedEmail::default()
+    };
+
+    // Parse UID <u64> from top-level FETCH item header before first literal
+    let prefix_end = rec
+        .windows(2)
+        .position(|w| w == b"\r\n")
+        .unwrap_or(rec.len());
+    let prefix_str = String::from_utf8_lossy(&rec[..prefix_end]);
+    let upper_prefix = prefix_str.to_ascii_uppercase();
+
+    if let Some(u_idx) = upper_prefix.find("UID ") {
+        let after = &upper_prefix[u_idx + 4..];
+        let digits: String = after
+            .chars()
+            .skip_while(|c| c.is_ascii_whitespace())
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(u) = digits.parse::<u64>() {
+            msg.uid = u;
+        }
+    }
+
+    if let Some(f_idx) = upper_prefix.find("FLAGS (") {
+        let after = &prefix_str[f_idx + 7..];
+        if let Some(end_p) = after.find(')') {
+            let flags_s = &after[..end_p];
+            for fl in flags_s.split_whitespace() {
+                if fl.eq_ignore_ascii_case("\\Seen") {
+                    msg.seen = true;
+                } else if fl.eq_ignore_ascii_case("\\Flagged") {
+                    msg.flagged = true;
+                } else if fl.eq_ignore_ascii_case("\\Draft") {
+                    msg.draft = true;
+                }
+            }
+        }
+    }
+
+    // Parse HEADER.FIELDS / HEADER section literal
+    let hdr_bytes = extract_imap_section_value(rec, b"BODY[HEADER")
+        .or_else(|| extract_imap_section_value(rec, b"BODY.PEEK[HEADER"))
+        .map(|(b, _)| b);
+
+    if let Some(hb) = hdr_bytes {
+        let hdr_text = String::from_utf8_lossy(&hb);
+        let mut unfolded: Vec<String> = Vec::new();
+        for raw_ln in hdr_text.split('\n') {
+            let ln = raw_ln.trim_end_matches('\r');
+            if ln.starts_with(' ') || ln.starts_with('\t') {
+                if let Some(last) = unfolded.last_mut() {
+                    last.push(' ');
+                    last.push_str(ln.trim());
+                }
+                continue;
+            }
+            if !ln.trim().is_empty() {
+                unfolded.push(String::from(ln));
+            }
+        }
+        for hline in unfolded {
+            if let Some((k, v)) = hline.split_once(':') {
+                let kt = k.trim();
+                let vt = v.trim();
+                if kt.eq_ignore_ascii_case("From") {
+                    msg.from = String::from(vt);
+                } else if kt.eq_ignore_ascii_case("To") {
+                    msg.to = String::from(vt);
+                } else if kt.eq_ignore_ascii_case("Subject") {
+                    msg.subject = String::from(vt);
+                } else if kt.eq_ignore_ascii_case("Date") {
+                    msg.date = String::from(vt);
+                } else if kt.eq_ignore_ascii_case("Message-ID") {
+                    msg.message_id = String::from(vt);
+                }
+            }
+        }
+    }
+
+    // Parse BODY[TEXT] / BODY.PEEK[TEXT] section literal
+    if let Some((tb, _)) = extract_imap_section_value(rec, b"BODY[TEXT")
+        .or_else(|| extract_imap_section_value(rec, b"BODY.PEEK[TEXT"))
+    {
+        let mut clean = String::new();
+        let raw_t = String::from_utf8_lossy(&tb);
+        for (i, part) in raw_t.split('\n').enumerate() {
+            if i > 0 {
+                clean.push('\n');
+            }
+            clean.push_str(part.trim_end_matches('\r'));
+        }
+        msg.body_text = String::from(clean.trim_end_matches('\n'));
+    }
+
+    msg
+}
+
+/// Full RFC 3501 IMAP4rev1 tagged wire protocol state machine (`* OK` -> `A001 LOGIN` ->
+/// `A002 SELECT INBOX` -> `A003 SEARCH ALL` -> `A004 FETCH 1:* (...)` literal `{N}` parser -> `MailState` inbox import).
+pub struct ImapWireSession {
+    state: ImapSessionState,
+    user: String,
+    pass: String,
+    exists_count: u32,
+    uid_validity: u32,
+    search_uids: Vec<u32>,
+    fetched: Vec<ImapFetchedEmail>,
+    rx_buf: Vec<u8>,
+}
+
+impl ImapWireSession {
+    pub fn new(user: &str, pass: &str) -> Self {
+        Self {
+            state: ImapSessionState::AwaitGreeting,
+            user: String::from(user),
+            pass: String::from(pass),
+            exists_count: 0,
+            uid_validity: 0,
+            search_uids: Vec::new(),
+            fetched: Vec::new(),
+            rx_buf: Vec::new(),
+        }
+    }
+
+    pub const fn state(&self) -> ImapSessionState {
+        self.state
+    }
+
+    pub const fn exists_count(&self) -> u32 {
+        self.exists_count
+    }
+
+    pub const fn uid_validity(&self) -> u32 {
+        self.uid_validity
+    }
+
+    pub fn search_results(&self) -> &[u32] {
+        &self.search_uids
+    }
+
+    pub fn fetched_messages(&self) -> &[ImapFetchedEmail] {
+        &self.fetched
+    }
+
+    /// Feeds raw server bytes (supporting arbitrary TCP segmentation and `{N}\r\n` literals)
+    /// and returns the next tagged client command when ready.
+    pub fn feed_server_bytes(&mut self, bytes: &[u8]) -> Result<Option<String>, &'static str> {
+        self.rx_buf.extend_from_slice(bytes);
+        let mut out_cmds = String::new();
+
+        while let Some(rec_len) = next_complete_imap_record_len(&self.rx_buf) {
+            let rec: Vec<u8> = self.rx_buf.drain(..rec_len).collect();
+            if let Some(cmd) = self.process_record(&rec)? {
+                out_cmds.push_str(&cmd);
+            }
+        }
+
+        if out_cmds.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(out_cmds))
+        }
+    }
+
+    fn process_record(&mut self, rec: &[u8]) -> Result<Option<String>, &'static str> {
+        let first_line_end = rec
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .unwrap_or(rec.len());
+        let first_line = String::from_utf8_lossy(&rec[..first_line_end]);
+        let trimmed = first_line.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+
+        // Untagged server data (`* ...`)
+        if let Some(rest) = trimmed.strip_prefix("* ") {
+            let up = rest.to_ascii_uppercase();
+            if let Some(uv_pos) = up.find("[UIDVALIDITY ") {
+                let after = &up[uv_pos + 13..];
+                let num_s: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(uv) = num_s.parse::<u32>() {
+                    self.uid_validity = uv;
+                }
+            }
+            if up.ends_with(" EXISTS") {
+                if let Some(num_tok) = up.split_whitespace().next() {
+                    if let Ok(n) = num_tok.parse::<u32>() {
+                        self.exists_count = n;
+                    }
+                }
+            } else if let Some(s_rest) = up.strip_prefix("SEARCH") {
+                for tok in s_rest.split_whitespace() {
+                    if let Ok(id) = tok.parse::<u32>() {
+                        self.search_uids.push(id);
+                    }
+                }
+            } else {
+                let mut sp = rest.splitn(3, ' ');
+                if let (Some(seq_s), Some(verb)) = (sp.next(), sp.next()) {
+                    if verb.eq_ignore_ascii_case("FETCH") {
+                        if let Ok(seq_n) = seq_s.parse::<u32>() {
+                            self.fetched.push(parse_imap_fetch_record(seq_n, rec));
+                        }
+                    }
+                }
+            }
+
+            if self.state == ImapSessionState::AwaitGreeting && up.starts_with("OK") {
+                self.state = ImapSessionState::AwaitLoginA001;
+                return Ok(Some(format!(
+                    "A001 LOGIN \"{}\" \"{}\"\r\n",
+                    escape_imap_quoted(&self.user),
+                    escape_imap_quoted(&self.pass)
+                )));
+            }
+            return Ok(None);
+        }
+
+        // Tagged command completion (`A001..A005 OK|NO|BAD`)
+        let mut parts = trimmed.splitn(3, ' ');
+        let tag = parts.next().unwrap_or("");
+        let status = parts.next().unwrap_or("");
+        let is_ok = status.eq_ignore_ascii_case("OK");
+
+        match self.state {
+            ImapSessionState::AwaitLoginA001 if tag.eq_ignore_ascii_case("A001") => {
+                if !is_ok {
+                    self.state = ImapSessionState::Failed("IMAP A001 LOGIN rejected");
+                    return Err("IMAP A001 LOGIN rejected");
+                }
+                self.state = ImapSessionState::AwaitSelectA002;
+                Ok(Some(String::from("A002 SELECT INBOX\r\n")))
+            }
+            ImapSessionState::AwaitSelectA002 if tag.eq_ignore_ascii_case("A002") => {
+                if !is_ok {
+                    self.state = ImapSessionState::Failed("IMAP A002 SELECT INBOX failed");
+                    return Err("IMAP A002 SELECT INBOX failed");
+                }
+                let up = trimmed.to_ascii_uppercase();
+                if let Some(uv_pos) = up.find("[UIDVALIDITY ") {
+                    let after = &up[uv_pos + 13..];
+                    let num_s: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if let Ok(uv) = num_s.parse::<u32>() {
+                        self.uid_validity = uv;
+                    }
+                }
+                self.state = ImapSessionState::AwaitSearchA003;
+                Ok(Some(String::from("A003 SEARCH ALL\r\n")))
+            }
+            ImapSessionState::AwaitSearchA003 if tag.eq_ignore_ascii_case("A003") => {
+                if !is_ok {
+                    self.state = ImapSessionState::Failed("IMAP A003 SEARCH ALL failed");
+                    return Err("IMAP A003 SEARCH ALL failed");
+                }
+                if self.exists_count == 0 && self.search_uids.is_empty() {
+                    self.state = ImapSessionState::AwaitLogoutA005;
+                    return Ok(Some(String::from("A005 LOGOUT\r\n")));
+                }
+                self.state = ImapSessionState::AwaitFetchA004;
+                Ok(Some(String::from(
+                    "A004 FETCH 1:* (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE)] BODY.PEEK[TEXT])\r\n",
+                )))
+            }
+            ImapSessionState::AwaitFetchA004 if tag.eq_ignore_ascii_case("A004") => {
+                if !is_ok {
+                    self.state = ImapSessionState::Failed("IMAP A004 FETCH failed");
+                    return Err("IMAP A004 FETCH failed");
+                }
+                self.state = ImapSessionState::AwaitLogoutA005;
+                Ok(Some(String::from("A005 LOGOUT\r\n")))
+            }
+            ImapSessionState::AwaitLogoutA005 if tag.eq_ignore_ascii_case("A005") => {
+                self.state = ImapSessionState::Completed;
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Imports all fetched IMAP messages directly into a [`MailBox`] `Inbox` folder, deduplicating by `Message-ID`.
+    pub fn import_into_mailbox(&self, mailbox: &mut MailBox) -> usize {
+        let mut imported = 0usize;
+        for item in &self.fetched {
+            let raw = item.to_rfc5322_raw();
+            let Ok(parsed) = office_suite::parse_rfc5322(&raw) else {
+                continue;
+            };
+            let dup = !parsed.message_id.is_empty()
+                && mailbox
+                    .list_folder(MailFolder::Inbox)
+                    .iter()
+                    .any(|m| m.message_id == parsed.message_id);
+            if dup {
+                continue;
+            }
+            let uid = mailbox.add_message(MailFolder::Inbox, parsed);
+            let _ = mailbox.mark_read(uid, item.seen);
+            imported += 1;
+        }
+        imported
+    }
+
+    /// Imports all fetched IMAP messages into [`AppleSuiteOverlay`]'s `MailApp` inbox, preserving `\Seen` and `\Flagged` (VIP).
+    pub fn import_into_mail_app(&self, suite: &mut AppleSuiteOverlay) -> usize {
+        suite.mail.import_from_imap(&self.fetched)
+    }
+
+    /// Runs a live IMAP4rev1 `INBOX` sync over TCP (143) or TLS 1.3/1.2 (993) when online.
+    pub fn sync_inbox_live(
+        &mut self,
+        host: &str,
+        port: u16,
+        use_tls: bool,
+    ) -> Result<usize, &'static str> {
+        if !crate::net::is_up() {
+            return Err("Network interface is offline");
+        }
+        let (clean_host, ip, _) = crate::net::resolve_host(host)?;
+        if use_tls {
+            let mut tls = crate::net::tls::TlsStream::connect(ip, port, &clean_host)?;
+            for _step in 0..16 {
+                let rx = tls.read_to_end(65536, 180);
+                if rx.is_empty() {
+                    break;
+                }
+                if let Some(cmd) = self.feed_server_bytes(&rx)? {
+                    tls.write_all(cmd.as_bytes())?;
+                }
+                if self.state == ImapSessionState::Completed {
+                    break;
+                }
+            }
+            tls.close();
+        } else {
+            let mut tcp = crate::net::tcp::TcpStream::connect(ip, port)?;
+            for _step in 0..16 {
+                let rx = tcp.recv_some(4, 180)?;
+                if let Some(cmd) = self.feed_server_bytes(&rx)? {
+                    tcp.send_all(cmd.as_bytes())?;
+                }
+                if self.state == ImapSessionState::Completed {
+                    break;
+                }
+            }
+            tcp.close();
+        }
+        Ok(self.fetched.len())
+    }
+}
+
+impl MailState {
+    fn import_from_imap(&mut self, items: &[ImapFetchedEmail]) -> usize {
+        let mut added = 0usize;
+        for item in items {
+            let raw = item.to_rfc5322_raw();
+            let Ok(mut parsed) = office_suite::parse_rfc5322(&raw) else {
+                continue;
+            };
+            let exists = !parsed.message_id.is_empty()
+                && self
+                    .all_messages()
+                    .iter()
+                    .any(|m| m.message_id == parsed.message_id);
+            if exists {
+                continue;
+            }
+            parsed.read = item.seen;
+            let folder = if item.draft {
+                MailFolder::Archive
+            } else {
+                MailFolder::Inbox
+            };
+            let uid = self.mailbox.add_message(folder, parsed);
+            self.meta.insert(
+                uid,
+                MailMeta {
+                    vip: item.flagged,
+                    is_draft: item.draft,
+                    attachment: None,
+                },
+            );
+            self.selected_uid = Some(uid);
+            added += 1;
+        }
+        if added > 0 {
+            self.save_mbox();
+        }
+        added
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 2. Weather Live Open-Meteo HTTPS JSON Client + VFS Cache Fallback
+// ----------------------------------------------------------------------------
+
+/// VFS JSON cache fallback path for Open-Meteo forecasts.
+pub const OPEN_METEO_CACHE_PATH: &str = "/home/wmos/.cache_weather.json";
+
+/// WMO `0..=99` weather interpretation code categories.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WmoCondition {
+    Sunny,
+    PartlyCloudy,
+    Fog,
+    Rain,
+    Snow,
+    Thunderstorm,
+}
+
+impl WmoCondition {
+    const fn to_suite_cond(self) -> WeatherCond {
+        match self {
+            Self::Sunny => WeatherCond::Sunny,
+            Self::PartlyCloudy => WeatherCond::PartlyCloudy,
+            Self::Fog => WeatherCond::Cloudy,
+            Self::Rain | Self::Snow | Self::Thunderstorm => WeatherCond::Rain,
+        }
+    }
+}
+
+/// Maps standard WMO `0..=99` weather codes onto [`WmoCondition`].
+pub const fn map_wmo_weathercode(code: u8) -> WmoCondition {
+    match code {
+        0 | 1 => WmoCondition::Sunny,
+        2 | 3 => WmoCondition::PartlyCloudy,
+        45 | 48 => WmoCondition::Fog,
+        51..=67 | 80..=82 => WmoCondition::Rain,
+        71..=77 | 85 | 86 => WmoCondition::Snow,
+        95..=99 => WmoCondition::Thunderstorm,
+        4..=44 => WmoCondition::PartlyCloudy,
+        49 | 50 => WmoCondition::Fog,
+        68..=70 | 83 | 84 => WmoCondition::Snow,
+        _ => WmoCondition::Thunderstorm,
+    }
+}
+
+/// Parsed Open-Meteo current + 7-day forecast using pure fixed-point tenths (`i32`, zero floats).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenMeteoForecast {
+    /// Current air temperature in tenths of degrees Celsius (e.g. `236` = `23.6 C`).
+    pub temperature_c_tenths: i32,
+    /// Current wind speed in tenths of km/h (e.g. `148` = `14.8 km/h`).
+    pub windspeed_kmh_tenths: i32,
+    pub winddirection_deg: i32,
+    pub weathercode: u8,
+    pub condition: WmoCondition,
+    /// 7-day daily maximum temperatures in tenths of degrees Celsius.
+    pub daily_temp_max_tenths: Vec<i32>,
+    /// 7-day daily minimum temperatures in tenths of degrees Celsius.
+    pub daily_temp_min_tenths: Vec<i32>,
+    /// 7-day daily WMO weather codes (`0..=99`).
+    pub daily_weathercode: Vec<u8>,
+}
+
+fn format_e4_decimal(val_e4: i32) -> String {
+    let neg = val_e4 < 0;
+    let abs_v = (val_e4 as i64).unsigned_abs();
+    let whole = abs_v / 10_000;
+    let frac = abs_v % 10_000;
+    if neg {
+        format!("-{}.{:04}", whole, frac)
+    } else {
+        format!("{}.{:04}", whole, frac)
+    }
+}
+
+/// Builds the canonical Open-Meteo HTTPS request path for `(lat_e4, lon_e4)` in `1e-4` degrees.
+pub fn build_open_meteo_path(lat_e4: i32, lon_e4: i32) -> String {
+    format!(
+        "/v1/forecast?latitude={}&longitude={}&current_weather=true&daily=temperature_2m_max,temperature_2m_min,weathercode",
+        format_e4_decimal(lat_e4),
+        format_e4_decimal(lon_e4)
+    )
+}
+
+/// Builds the full Open-Meteo HTTPS endpoint URL for `(lat_e4, lon_e4)` in `1e-4` degrees.
+pub fn build_open_meteo_url(lat_e4: i32, lon_e4: i32) -> String {
+    format!(
+        "https://api.open-meteo.com{}",
+        build_open_meteo_path(lat_e4, lon_e4)
+    )
+}
+
+/// Parses an ASCII decimal number (e.g. `"23.6"`, `"-4.25"`, `"18"`) directly into fixed-point tenths (`i32`).
+pub fn parse_ascii_fixed_tenths(raw: &str) -> Result<i32, &'static str> {
+    let mut s = raw.trim().trim_matches('"');
+    if s.is_empty() {
+        return Err("Empty numeric token");
+    }
+    let mut neg = false;
+    if let Some(rest) = s.strip_prefix('-') {
+        neg = true;
+        s = rest;
+    } else if let Some(rest) = s.strip_prefix('+') {
+        s = rest;
+    }
+    if s.is_empty() {
+        return Err("Missing digits after sign");
+    }
+
+    let (int_part, frac_part) = match s.split_once('.') {
+        Some((a, b)) => (a, Some(b)),
+        None => (s, None),
+    };
+    if int_part.is_empty() && frac_part.map_or(true, str::is_empty) {
+        return Err("Malformed decimal literal");
+    }
+
+    let mut whole: i64 = 0;
+    for b in int_part.bytes() {
+        if !b.is_ascii_digit() {
+            return Err("Invalid integer digit in JSON number");
+        }
+        whole = whole
+            .saturating_mul(10)
+            .saturating_add((b - b'0') as i64);
+    }
+
+    let mut tenths_digit: i64 = 0;
+    let mut round_up: i64 = 0;
+    if let Some(fp) = frac_part {
+        for (idx, b) in fp.bytes().enumerate() {
+            if !b.is_ascii_digit() {
+                break;
+            }
+            if idx == 0 {
+                tenths_digit = (b - b'0') as i64;
+            } else if idx == 1 && (b - b'0') >= 5 {
+                round_up = 1;
+            }
+        }
+    }
+
+    let mag = whole
+        .saturating_mul(10)
+        .saturating_add(tenths_digit)
+        .saturating_add(round_up);
+    let signed = if neg { -mag } else { mag };
+    Ok(signed.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+}
+
+fn find_json_key_value<'a>(src: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!("\"{}\"", key);
+    let mut search_from = 0usize;
+    while let Some(rel) = src[search_from..].find(&pat) {
+        let after_key = search_from + rel + pat.len();
+        let rest = src[after_key..].trim_start();
+        if let Some(after_colon) = rest.strip_prefix(':') {
+            return Some(after_colon.trim_start());
+        }
+        search_from = after_key;
+    }
+    None
+}
+
+fn extract_json_object_slice<'a>(src: &'a str, key: &str) -> Option<&'a str> {
+    let val = find_json_key_value(src, key)?;
+    if !val.starts_with('{') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut in_str = false;
+    let mut esc = false;
+    for (idx, ch) in val.char_indices() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+        } else if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(&val[..=idx]);
+            }
+        }
+    }
+    None
+}
+
+fn extract_json_array_slice<'a>(src: &'a str, key: &str) -> Option<&'a str> {
+    let val = find_json_key_value(src, key)?;
+    if !val.starts_with('[') {
+        return None;
+    }
+    let end = val.find(']')?;
+    Some(&val[1..end])
+}
+
+fn extract_json_scalar_token<'a>(src: &'a str, key: &str) -> Option<&'a str> {
+    let val = find_json_key_value(src, key)?;
+    let end = val
+        .find(|c: char| c == ',' || c == '}' || c == ']' || c.is_ascii_whitespace())
+        .unwrap_or(val.len());
+    let tok = val[..end].trim();
+    if tok.is_empty() {
+        None
+    } else {
+        Some(tok)
+    }
+}
+
+/// Parses an Open-Meteo `/v1/forecast` JSON payload into [`OpenMeteoForecast`] with zero floats.
+pub fn parse_open_meteo_json(json: &str) -> Result<OpenMeteoForecast, &'static str> {
+    let cw_obj = extract_json_object_slice(json, "current_weather")
+        .or_else(|| extract_json_object_slice(json, "current"))
+        .ok_or("Missing current_weather object in Open-Meteo JSON")?;
+
+    let temp_tok = extract_json_scalar_token(cw_obj, "temperature")
+        .or_else(|| extract_json_scalar_token(cw_obj, "temperature_2m"))
+        .ok_or("Missing current_weather.temperature")?;
+    let temperature_c_tenths = parse_ascii_fixed_tenths(temp_tok)?;
+
+    let wind_tok = extract_json_scalar_token(cw_obj, "windspeed")
+        .or_else(|| extract_json_scalar_token(cw_obj, "wind_speed_10m"))
+        .ok_or("Missing current_weather.windspeed")?;
+    let windspeed_kmh_tenths = parse_ascii_fixed_tenths(wind_tok)?;
+
+    let winddirection_deg = extract_json_scalar_token(cw_obj, "winddirection")
+        .or_else(|| extract_json_scalar_token(cw_obj, "wind_direction_10m"))
+        .and_then(|t| parse_ascii_fixed_tenths(t).ok())
+        .map_or(0, |tenths| (tenths / 10).rem_euclid(360));
+
+    let wc_tok = extract_json_scalar_token(cw_obj, "weathercode")
+        .or_else(|| extract_json_scalar_token(cw_obj, "weather_code"))
+        .ok_or("Missing current_weather.weathercode")?;
+    let weathercode = (parse_ascii_fixed_tenths(wc_tok)? / 10).clamp(0, 99) as u8;
+    let condition = map_wmo_weathercode(weathercode);
+
+    let daily_obj =
+        extract_json_object_slice(json, "daily").ok_or("Missing daily object in Open-Meteo JSON")?;
+    let max_arr = extract_json_array_slice(daily_obj, "temperature_2m_max")
+        .ok_or("Missing daily.temperature_2m_max array")?;
+    let min_arr = extract_json_array_slice(daily_obj, "temperature_2m_min")
+        .ok_or("Missing daily.temperature_2m_min array")?;
+
+    let mut daily_temp_max_tenths = Vec::with_capacity(7);
+    for item in max_arr.split(',').take(7) {
+        let t = item.trim();
+        if !t.is_empty() {
+            daily_temp_max_tenths.push(parse_ascii_fixed_tenths(t)?);
+        }
+    }
+    let mut daily_temp_min_tenths = Vec::with_capacity(7);
+    for item in min_arr.split(',').take(7) {
+        let t = item.trim();
+        if !t.is_empty() {
+            daily_temp_min_tenths.push(parse_ascii_fixed_tenths(t)?);
+        }
+    }
+    if daily_temp_max_tenths.is_empty() || daily_temp_min_tenths.is_empty() {
+        return Err("Empty daily temperature arrays in Open-Meteo JSON");
+    }
+
+    let mut daily_weathercode = Vec::with_capacity(7);
+    if let Some(wc_arr) = extract_json_array_slice(daily_obj, "weathercode")
+        .or_else(|| extract_json_array_slice(daily_obj, "weather_code"))
+    {
+        for item in wc_arr.split(',').take(7) {
+            let t = item.trim();
+            if !t.is_empty() {
+                let c = (parse_ascii_fixed_tenths(t)? / 10).clamp(0, 99) as u8;
+                daily_weathercode.push(c);
+            }
+        }
+    }
+    while daily_weathercode.len() < daily_temp_max_tenths.len() {
+        daily_weathercode.push(weathercode);
+    }
+
+    Ok(OpenMeteoForecast {
+        temperature_c_tenths,
+        windspeed_kmh_tenths,
+        winddirection_deg,
+        weathercode,
+        condition,
+        daily_temp_max_tenths,
+        daily_temp_min_tenths,
+        daily_weathercode,
+    })
+}
+
+/// Fetches a live Open-Meteo HTTPS forecast when online (caching raw JSON into `/home/wmos/.cache_weather.json`),
+/// or falls back to the VFS cached JSON when offline. Returns `(forecast, from_live_https)`.
+pub fn fetch_open_meteo_with_cache(
+    lat_e4: i32,
+    lon_e4: i32,
+) -> Result<(OpenMeteoForecast, bool), &'static str> {
+    if crate::net::is_up() {
+        let path = build_open_meteo_path(lat_e4, lon_e4);
+        if let Ok(resp) = crate::net::tls::https_get_with_meta("api.open-meteo.com", 443, &path) {
+            if resp.status == 200 {
+                let body_str = String::from_utf8_lossy(&resp.body);
+                if let Ok(parsed) = parse_open_meteo_json(&body_str) {
+                    let _ = fs::write(OPEN_METEO_CACHE_PATH, resp.body.as_slice());
+                    return Ok((parsed, true));
+                }
+            }
+        }
+    }
+
+    let cached = fs::read_to_string(OPEN_METEO_CACHE_PATH)
+        .ok_or("Open-Meteo HTTPS offline and /home/wmos/.cache_weather.json missing")?;
+    let parsed = parse_open_meteo_json(&cached)?;
+    Ok((parsed, false))
+}
+
+impl WeatherState {
+    fn apply_open_meteo(&mut self, city_idx: usize, fc: &OpenMeteoForecast) {
+        let Some(city) = self.cities.get_mut(city_idx) else {
+            return;
+        };
+        let round_c = |tenths: i32| -> i16 {
+            if tenths >= 0 {
+                ((tenths + 5) / 10) as i16
+            } else {
+                ((tenths - 5) / 10) as i16
+            }
+        };
+        city.temp_c = round_c(fc.temperature_c_tenths);
+        city.wind_kmh = ((fc.windspeed_kmh_tenths.max(0) + 5) / 10) as u16;
+        city.wind_deg = fc.winddirection_deg;
+        city.wind_dir = bearing_to_cardinal(fc.winddirection_deg);
+        city.cond = fc.condition.to_suite_cond();
+        if let Some(&hi0) = fc.daily_temp_max_tenths.first() {
+            city.high_c = round_c(hi0);
+        }
+        if let Some(&lo0) = fc.daily_temp_min_tenths.first() {
+            city.low_c = round_c(lo0);
+        }
+        for i in 0..city.daily.len() {
+            if let (Some(&hi), Some(&lo)) = (
+                fc.daily_temp_max_tenths.get(i),
+                fc.daily_temp_min_tenths.get(i),
+            ) {
+                city.daily[i].high_c = round_c(hi);
+                city.daily[i].low_c = round_c(lo);
+                if let Some(&wc) = fc.daily_weathercode.get(i) {
+                    city.daily[i].cond = map_wmo_weathercode(wc).to_suite_cond();
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 3. Maps Slippy-Map XYZ / OpenStreetMap Tile Resolver & 16-Tile LRU Cache
+// ----------------------------------------------------------------------------
+
+/// Fixed 16-tile capacity for [`OsmRasterTileCache`].
+pub const OSM_LRU_CACHE_CAP: usize = 16;
+
+/// Pure-integer Q30 (`2^30 = 1_073_741_824`) lookup table of `ln(tan(pi/4 + phi/2)) / pi`
+/// sampled every `0.5` degrees (`5_000` units of `1e-4` deg) across `0.0..=85.5` degrees (`172` entries).
+const MERCATOR_HALF_DEG_Q30: [i64; 172] = [
+    0, 2982654, 5965535, 8948871, 11932888, 14917815,
+    17903880, 20891310, 23880336, 26871186, 29864091, 32859281,
+    35856990, 38857450, 41860894, 44867559, 47877679, 50891494,
+    53909242, 56931164, 59957503, 62988502, 66024407, 69065466,
+    72111930, 75164050, 78222081, 81286278, 84356903, 87434216,
+    90518482, 93609969, 96708946, 99815688, 102930472, 106053576,
+    109185287, 112325889, 115475676, 118634942, 121803985, 124983111,
+    128172627, 131372845, 134584083, 137806664, 141040914, 144287168,
+    147545762, 150817043, 154101360, 157399069, 160710533, 164036122,
+    167376212, 170731188, 174101439, 177487366, 180889374, 184307878,
+    187743303, 191196081, 194666653, 198155472, 201662999, 205189704,
+    208736072, 212302595, 215889778, 219498140, 223128208, 226780527,
+    230455651, 234154152, 237876613, 241623635, 245395832, 249193836,
+    253018297, 256869881, 260749273, 264657177, 268594318, 272561440,
+    276559310, 280588719, 284650479, 288745428, 292874431, 297038379,
+    301238189, 305474812, 309749227, 314062444, 318415511, 322809507,
+    327245551, 331724799, 336248450, 340817744, 345433966, 350098450,
+    354812578, 359577786, 364395562, 369267455, 374195074, 379180093,
+    384224254, 389329370, 394497330, 399730106, 405029751, 410398412,
+    415838329, 421351845, 426941410, 432609590, 438359071, 444192670,
+    450113344, 456124195, 462228486, 468429646, 474731288, 481137218,
+    487651451, 494278223, 501022017, 507887570, 514879903, 522004339,
+    529266531, 536672485, 544228595, 551941677, 559819003, 567868348,
+    576098033, 584516980, 593134772, 601961718, 611008929, 620288405,
+    629813132, 639597191, 649655889, 660005900, 670665440, 681654457,
+    692994861, 704710792, 716828928, 729378860, 742393529, 755909750,
+    769968851, 784617435, 799908322, 815901708, 832666603, 850282639,
+    868842375, 888454251, 909246446, 931371975, 955015560, 980403037,
+    1007814546, 1037603470, 1070224429, 1106276068,
+];
+
+fn mercator_q30_abs(abs_lat_e4: i64) -> i64 {
+    let clamped = abs_lat_e4.clamp(0, 850_000);
+    let idx = (clamped / 5_000) as usize;
+    let rem = clamped % 5_000;
+    if rem == 0 {
+        return MERCATOR_HALF_DEG_Q30[idx];
+    }
+    if idx == 0 {
+        let y0 = MERCATOR_HALF_DEG_Q30[0];
+        let y1 = MERCATOR_HALF_DEG_Q30[1];
+        let y2 = MERCATOR_HALF_DEG_Q30[2];
+        let lin = (rem * (4 * y1 - 3 * y0 - y2)) / 10_000;
+        let quad = (rem * rem * (y2 - 2 * y1 + y0)) / 50_000_000;
+        return y0 + lin + quad;
+    }
+    let ym1 = MERCATOR_HALF_DEG_Q30[idx - 1];
+    let y0 = MERCATOR_HALF_DEG_Q30[idx];
+    let yp1 = MERCATOR_HALF_DEG_Q30[idx + 1];
+    let lin = (rem * (yp1 - ym1)) / 10_000;
+    let quad = (rem * rem * (yp1 - 2 * y0 + ym1)) / 50_000_000;
+    y0 + lin + quad
+}
+
+/// Projects `(lat_e4, lon_e4)` in `1e-4` degrees (`-850_000..=850_000`, `-1_800_000..=1_800_000`)
+/// to standard Slippy-Map / OpenStreetMap `(x, y)` tile indices at `zoom` (`0..=19`) with zero floats.
+pub fn latlon_e4_to_osm_tile(lat_e4: i32, lon_e4: i32, zoom: u8) -> (u32, u32) {
+    let z = zoom.min(19);
+    let n: i64 = 1i64 << (z as u32);
+    let lon_c = (lon_e4 as i64).clamp(-1_800_000, 1_800_000);
+    let lat_c = (lat_e4 as i64).clamp(-850_000, 850_000);
+
+    let tx = (((lon_c + 1_800_000) * n) / 3_600_000).clamp(0, n - 1) as u32;
+
+    const ONE_Q30: i64 = 1i64 << 30;
+    let m_q30 = mercator_q30_abs(lat_c.abs());
+    let y_norm_q31 = if lat_c >= 0 {
+        (ONE_Q30 - m_q30).max(0)
+    } else {
+        ONE_Q30 + m_q30
+    };
+    let ty = ((y_norm_q31 * n) >> 31).clamp(0, n - 1) as u32;
+    (tx, ty)
+}
+
+/// Formats the canonical XYZ / OpenStreetMap tile HTTP URL for `(z, x, y)`.
+pub fn format_osm_tile_url(z: u8, x: u32, y: u32) -> String {
+    format!("http://tile.openstreetmap.org/{}/{}/{}.png", z, x, y)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OsmTileCoord {
+    z: u8,
+    x: u32,
+    y: u32,
+}
+
+struct OsmTileEntry {
+    coord: OsmTileCoord,
+    last_used_seq: u64,
+    image: crate::gfx::png::RgbaImage,
+}
+
+/// 16-entry Least-Recently-Used (LRU) raster tile cache backed by [`crate::gfx::png::decode_png_rgba_to_dims`].
+pub struct OsmRasterTileCache {
+    entries: Vec<OsmTileEntry>,
+    access_clock: u64,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+}
+
+impl OsmRasterTileCache {
+    pub const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            access_clock: 0,
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub const fn hits(&self) -> u64 {
+        self.hits
+    }
+
+    pub const fn misses(&self) -> u64 {
+        self.misses
+    }
+
+    pub const fn evictions(&self) -> u64 {
+        self.evictions
+    }
+
+    /// Decodes a PNG raster tile via [`crate::gfx::png::decode_png_rgba_to_dims`] and inserts it into
+    /// the 16-entry LRU cache, evicting the least-recently-used tile when full.
+    pub fn insert_png_bytes(
+        &mut self,
+        z: u8,
+        x: u32,
+        y: u32,
+        png_bytes: &[u8],
+        cap_dim: usize,
+    ) -> Result<(), &'static str> {
+        let dim = cap_dim.clamp(1, 256);
+        let decoded = crate::gfx::png::decode_png_rgba_to_dims(png_bytes, dim, dim)?;
+        self.access_clock = self.access_clock.wrapping_add(1);
+        let now = self.access_clock;
+        let coord = OsmTileCoord { z, x, y };
+
+        if let Some(existing) = self.entries.iter_mut().find(|e| e.coord == coord) {
+            existing.image = decoded;
+            existing.last_used_seq = now;
+            return Ok(());
+        }
+
+        if self.entries.len() >= OSM_LRU_CACHE_CAP {
+            let mut lru_idx = 0usize;
+            let mut lru_seq = self.entries[0].last_used_seq;
+            for (idx, e) in self.entries.iter().enumerate().skip(1) {
+                if e.last_used_seq < lru_seq {
+                    lru_seq = e.last_used_seq;
+                    lru_idx = idx;
+                }
+            }
+            self.entries.remove(lru_idx);
+            self.evictions = self.evictions.saturating_add(1);
+        }
+
+        self.entries.push(OsmTileEntry {
+            coord,
+            last_used_seq: now,
+            image: decoded,
+        });
+        Ok(())
+    }
+
+    /// Looks up tile `(z, x, y)`, updating its LRU recency timestamp on hit.
+    pub fn get(&mut self, z: u8, x: u32, y: u32) -> Option<&crate::gfx::png::RgbaImage> {
+        let coord = OsmTileCoord { z, x, y };
+        if let Some(idx) = self.entries.iter().position(|e| e.coord == coord) {
+            self.access_clock = self.access_clock.wrapping_add(1);
+            self.entries[idx].last_used_seq = self.access_clock;
+            self.hits = self.hits.saturating_add(1);
+            Some(&self.entries[idx].image)
+        } else {
+            self.misses = self.misses.saturating_add(1);
+            None
+        }
+    }
+
+    /// Returns cached tile `(z, x, y)` or attempts a live HTTP fetch from `tile.openstreetmap.org`
+    /// when `crate::net::is_up()` (returning `None` offline so `MapsState` renders its vector fallback).
+    pub fn get_or_fetch_live(
+        &mut self,
+        z: u8,
+        x: u32,
+        y: u32,
+    ) -> Option<&crate::gfx::png::RgbaImage> {
+        let coord = OsmTileCoord { z, x, y };
+        if self.entries.iter().any(|e| e.coord == coord) {
+            return self.get(z, x, y);
+        }
+        if !crate::net::is_up() {
+            self.misses = self.misses.saturating_add(1);
+            return None;
+        }
+        let path = format!("/{}/{}/{}.png", z, x, y);
+        if let Ok((_, ip, _)) = crate::net::resolve_host("tile.openstreetmap.org") {
+            if let Ok(png_bytes) =
+                crate::net::tcp::http_get_body_host(ip, 80, "tile.openstreetmap.org", &path)
+            {
+                if self.insert_png_bytes(z, x, y, &png_bytes, 256).is_ok() {
+                    return self.get(z, x, y);
+                }
+            }
+        }
+        self.misses = self.misses.saturating_add(1);
+        None
+    }
+}
+
+fn blit_rgba_tile_clipped(fb: &mut Framebuffer, img: &crate::gfx::png::RgbaImage, vp: Rect) {
+    if img.width == 0 || img.height == 0 || vp.w == 0 || vp.h == 0 {
+        return;
+    }
+    let x_end = vp.right().min(fb.width());
+    let y_end = vp.bottom().min(fb.height());
+    for py in vp.y..y_end {
+        let sy = (py - vp.y) % img.height;
+        let row_off = sy * img.width;
+        for px in vp.x..x_end {
+            let sx = (px - vp.x) % img.width;
+            let idx = row_off + sx;
+            let a = img.alpha[idx];
+            if a == 255 {
+                fb.put_pixel(px, py, img.pixels[idx]);
+            } else if a > 0 {
+                fb.blend_pixel(px, py, img.pixels[idx], a);
+            }
+        }
+    }
+}
+
+/// Wave 3 (`v80.0.0`) comprehensive protocol self-test covering:
+/// 1. Mail RFC 5321 SMTP state machine + Base64 `AUTH PLAIN` + leading-dot stuffing (`..`)
+///    and RFC 3501 IMAP4rev1 tagged literal `{N}` `FETCH` -> `MailApp` inbox message import.
+/// 2. Calendar RFC 5545 `.ics` export/import + RFC 4791 CalDAV `REPORT`/`PUT`/`multistatus` UID dedup.
+/// 3. Weather Open-Meteo URL + pure-integer JSON tenths parser + WMO `0..99` mapping + VFS cache fallback.
+/// 4. Maps pure-integer Web Mercator XYZ/OSM tile projection + PNG 16-entry LRU cache hit & eviction.
+/// 5. Chat multi-account HMAC session token + persistent VFS offline outbox FIFO retry + `ACK`/`SYNC_HIST` dedup.
+pub fn live_net_apps_v80_selftest() -> bool {
+    // ------------------------------------------------------------------------
+    // 1. SMTP + IMAP4rev1 Wire Protocol Verification
+    // ------------------------------------------------------------------------
+    let mut smtp = SmtpWireSession::new(
+        "alice@wmos.dev",
+        "s3cr3t!",
+        "Alice <alice@wmos.dev>",
+        &["lin.wei@wmos.dev"],
+        "Wave 3 Protocol Check",
+        "Thu, 25 Dec 2026 12:00:00 +0000",
+        "<smtp-v80-001@wmos.dev>",
+        "Hello Wave 3!\n.dot_line_must_be_stuffed\n.\nNormal tail.",
+    );
+    let expected_auth = format!(
+        "AUTH PLAIN {}\r\n",
+        build_sasl_plain_base64("alice@wmos.dev", "s3cr3t!")
+    );
+
+    let c_ehlo = smtp
+        .feed_server_response("220 smtp.wmos.dev ESMTP Postfix\r\n")
+        .ok()
+        .flatten();
+    let c_auth = smtp
+        .feed_server_response(
+            "250-smtp.wmos.dev\r\n250-STARTTLS\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n",
+        )
+        .ok()
+        .flatten();
+    let c_mfrom = smtp
+        .feed_server_response("235 2.7.0 Authentication successful\r\n")
+        .ok()
+        .flatten();
+    let c_rcpt = smtp
+        .feed_server_response("250 2.1.0 Ok\r\n")
+        .ok()
+        .flatten();
+    let c_data = smtp
+        .feed_server_response("250 2.1.5 Ok\r\n")
+        .ok()
+        .flatten();
+    let c_body = smtp
+        .feed_server_response("354 End data with <CR><LF>.<CR><LF>\r\n")
+        .ok()
+        .flatten();
+    let c_quit = smtp
+        .feed_server_response("250 2.0.0 Ok: queued as V80AA1\r\n")
+        .ok()
+        .flatten();
+    let c_done = smtp
+        .feed_server_response("221 2.0.0 Bye\r\n")
+        .ok()
+        .flatten();
+
+    let smtp_ok = c_ehlo.as_deref() == Some("EHLO wmos.local\r\n")
+        && smtp.capabilities().starttls
+        && smtp.capabilities().auth_plain
+        && smtp.capabilities().auth_login
+        && smtp.capabilities().eight_bit_mime
+        && c_auth.as_deref() == Some(expected_auth.as_str())
+        && c_mfrom.as_deref() == Some("MAIL FROM:<alice@wmos.dev> BODY=8BITMIME\r\n")
+        && c_rcpt.as_deref() == Some("RCPT TO:<lin.wei@wmos.dev>\r\n")
+        && c_data.as_deref() == Some("DATA\r\n")
+        && c_body.as_ref().map_or(false, |b| {
+            b.contains("Subject: Wave 3 Protocol Check\r\n")
+                && b.contains("\r\n..dot_line_must_be_stuffed\r\n..\r\nNormal tail.\r\n.\r\n")
+        })
+        && c_quit.as_deref() == Some("QUIT\r\n")
+        && c_done.is_none()
+        && smtp.state() == SmtpSessionState::Completed;
+
+    // IMAP4rev1 literal `{N}` FETCH -> MailApp inbox import
+    let mut imap = ImapWireSession::new("user@wmos.dev", "imap_pass");
+    let i_login = imap
+        .feed_server_bytes(b"* OK [CAPABILITY IMAP4rev1] Dovecot ready.\r\n")
+        .ok()
+        .flatten();
+    let i_select = imap
+        .feed_server_bytes(b"A001 OK Logged in\r\n")
+        .ok()
+        .flatten();
+    let i_search = imap
+        .feed_server_bytes(
+            b"* 2 EXISTS\r\n* 1 RECENT\r\n* OK [UIDVALIDITY 3857529045] UIDs valid\r\nA002 OK [READ-WRITE] Select completed\r\n",
+        )
+        .ok()
+        .flatten();
+    let i_fetch = imap
+        .feed_server_bytes(b"* SEARCH 1 2\r\nA003 OK Search completed\r\n")
+        .ok()
+        .flatten();
+
+    let hdr1 = b"From: Lin Wei <lin.wei@wmos.dev>\r\nTo: user@wmos.dev\r\nSubject: IMAP Literal Msg 1\r\nDate: 10:15\r\n\r\n";
+    let txt1 = b"First IMAP4rev1 literal body payload.\r\n";
+    let hdr2 = b"From: Zoe <zoe@wmos.dev>\r\nTo: user@wmos.dev\r\nSubject: IMAP VIP Alert\r\nDate: 11:30\r\n\r\n";
+    let txt2 = b"Second unread flagged IMAP message!\r\n";
+
+    let mut fetch_stream = Vec::new();
+    fetch_stream.extend_from_slice(
+        format!(
+            "* 1 FETCH (UID 901 FLAGS (\\Seen) BODY[HEADER.FIELDS (FROM TO SUBJECT DATE)] {{{}}}\r\n",
+            hdr1.len()
+        )
+        .as_bytes(),
+    );
+    fetch_stream.extend_from_slice(hdr1);
+    fetch_stream.extend_from_slice(format!(" BODY[TEXT] {{{}}}\r\n", txt1.len()).as_bytes());
+    fetch_stream.extend_from_slice(txt1);
+    fetch_stream.extend_from_slice(b")\r\n");
+
+    fetch_stream.extend_from_slice(
+        format!(
+            "* 2 FETCH (UID 902 FLAGS (\\Flagged) BODY[HEADER.FIELDS (FROM TO SUBJECT DATE)] {{{}}}\r\n",
+            hdr2.len()
+        )
+        .as_bytes(),
+    );
+    fetch_stream.extend_from_slice(hdr2);
+    fetch_stream.extend_from_slice(format!(" BODY[TEXT] {{{}}}\r\n", txt2.len()).as_bytes());
+    fetch_stream.extend_from_slice(txt2);
+    fetch_stream.extend_from_slice(b")\r\nA004 OK Fetch completed\r\n");
+
+    // Feed in 2 split TCP chunks to prove streaming literal reassembly across packet boundaries
+    let split_at = 64.min(fetch_stream.len());
+    let part_a = imap.feed_server_bytes(&fetch_stream[..split_at]);
+    let i_logout = imap
+        .feed_server_bytes(&fetch_stream[split_at..])
+        .ok()
+        .flatten();
+    let _ = imap.feed_server_bytes(b"* BYE IMAP4rev1 Server logging out\r\nA005 OK Logout completed\r\n");
+
+    let mut test_suite = AppleSuiteOverlay::new();
+    test_suite.mail.loaded = true;
+    test_suite.mail.persist_enabled = false;
+    let imported_cnt = imap.import_into_mail_app(&mut test_suite);
+    let imported_dup = imap.import_into_mail_app(&mut test_suite);
+
+    let imap_ok = part_a == Ok(None)
+        && i_login.as_deref() == Some("A001 LOGIN \"user@wmos.dev\" \"imap_pass\"\r\n")
+        && i_select.as_deref() == Some("A002 SELECT INBOX\r\n")
+        && i_search.as_deref() == Some("A003 SEARCH ALL\r\n")
+        && i_fetch.as_deref()
+            == Some(
+                "A004 FETCH 1:* (UID FLAGS BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE)] BODY.PEEK[TEXT])\r\n",
+            )
+        && i_logout.as_deref() == Some("A005 LOGOUT\r\n")
+        && imap.state() == ImapSessionState::Completed
+        && imap.exists_count() == 2
+        && imap.uid_validity() == 3_857_529_045
+        && imap.search_results() == [1, 2]
+        && imported_cnt == 2
+        && imported_dup == 0
+        && test_suite.mail.visible_messages(MailViewFolder::Inbox).len() == 2
+        && test_suite.mail.visible_messages(MailViewFolder::Vip).len() == 1
+        && test_suite.mail.unread_in_view(MailViewFolder::Inbox) == 1
+        && !test_suite
+            .mail
+            .mailbox
+            .search_subject("IMAP Literal Msg 1")
+            .is_empty();
+
+    let smtp_imap_ok = smtp_ok && imap_ok;
+
+    // ------------------------------------------------------------------------
+    // 2. Calendar RFC 5545 `.ics` & RFC 4791 CalDAV Two-Way Sync Verification
+    // ------------------------------------------------------------------------
+    let caldav_ics_ok = crate::gfx::calendar::caldav_ics_v80_selftest();
+
+    // ------------------------------------------------------------------------
+    // 3. Open-Meteo HTTPS JSON Client + XYZ/OSM Tile Projection & 16-LRU Cache
+    // ------------------------------------------------------------------------
+    let om_url = build_open_meteo_url(312_304, 1_214_737);
+    let sample_meteo_json = "{\
+        \"latitude\":31.2304,\
+        \"longitude\":121.4737,\
+        \"current_weather\":{\"temperature\":23.6,\"windspeed\":15.8,\"winddirection\":120.0,\"weathercode\":2,\"is_day\":1},\
+        \"daily\":{\
+            \"time\":[\"2026-12-25\",\"2026-12-26\",\"2026-12-27\",\"2026-12-28\",\"2026-12-29\",\"2026-12-30\",\"2026-12-31\"],\
+            \"temperature_2m_max\":[24.5,22.0,19.3,16.8,14.2,17.9,21.4],\
+            \"temperature_2m_min\":[15.2,13.8,10.1,4.0,-2.4,3.5,9.6],\
+            \"weathercode\":[0,2,45,61,71,95,3]\
+        }\
+    }";
+
+    let prev_weather_cache = fs::read(OPEN_METEO_CACHE_PATH);
+    let _ = fs::write(OPEN_METEO_CACHE_PATH, sample_meteo_json.as_bytes());
+    let parsed_meteo = parse_open_meteo_json(sample_meteo_json);
+    let cached_meteo = fs::read_to_string(OPEN_METEO_CACHE_PATH)
+        .and_then(|s| parse_open_meteo_json(&s).ok());
+    match prev_weather_cache {
+        Some(prev) => {
+            let _ = fs::write(OPEN_METEO_CACHE_PATH, &prev);
+        }
+        None => {
+            let _ = fs::remove(OPEN_METEO_CACHE_PATH);
+        }
+    }
+
+    if let Ok(ref fc) = parsed_meteo {
+        test_suite.weather.apply_open_meteo(1, fc);
+    }
+
+    let meteo_ok = om_url
+        == "https://api.open-meteo.com/v1/forecast?latitude=31.2304&longitude=121.4737&current_weather=true&daily=temperature_2m_max,temperature_2m_min,weathercode"
+        && build_open_meteo_url(515_074, -1_278)
+            .contains("latitude=51.5074&longitude=-0.1278")
+        && test_suite.weather.cities[1].temp_c == 24
+        && test_suite.weather.cities[1].wind_kmh == 16
+        && parsed_meteo.as_ref().map_or(false, |fc| {
+            fc.temperature_c_tenths == 236
+                && fc.windspeed_kmh_tenths == 158
+                && fc.winddirection_deg == 120
+                && fc.weathercode == 2
+                && fc.condition == WmoCondition::PartlyCloudy
+                && fc.daily_temp_max_tenths.len() == 7
+                && fc.daily_temp_max_tenths[0] == 245
+                && fc.daily_temp_min_tenths[4] == -24
+                && map_wmo_weathercode(fc.daily_weathercode[0]) == WmoCondition::Sunny
+                && map_wmo_weathercode(fc.daily_weathercode[2]) == WmoCondition::Fog
+                && map_wmo_weathercode(fc.daily_weathercode[3]) == WmoCondition::Rain
+                && map_wmo_weathercode(fc.daily_weathercode[4]) == WmoCondition::Snow
+                && map_wmo_weathercode(fc.daily_weathercode[5]) == WmoCondition::Thunderstorm
+        })
+        && cached_meteo == parsed_meteo.ok();
+
+    // OSM Slippy-Map projection + 16-tile PNG LRU cache hit & eviction
+    let shanghai_z12 = latlon_e4_to_osm_tile(312_304, 1_214_737, 12);
+    let cupertino_z12 = latlon_e4_to_osm_tile(373_346, -1_220_090, 12);
+    let london_z10 = latlon_e4_to_osm_tile(515_074, -1_278, 10);
+    let sydney_z11 = latlon_e4_to_osm_tile(-338_688, 1_512_093, 11);
+    let north85_z10 = latlon_e4_to_osm_tile(850_000, 0, 10);
+    let south85_z10 = latlon_e4_to_osm_tile(-850_000, 0, 10);
+    let tile_url = format_osm_tile_url(12, shanghai_z12.0, shanghai_z12.1);
+
+    let mut cache = OsmRasterTileCache::new();
+    let mut insert_all_ok = true;
+    for tx in 0..16u32 {
+        let px_col = Color::rgb((tx as u8) * 15, 120, 210);
+        let png_blob = crate::gfx::png::encode_png_rgb(4, 4, &[px_col; 16]);
+        if cache.insert_png_bytes(12, tx, 1673, &png_blob, 64).is_err() {
+            insert_all_ok = false;
+            break;
+        }
+    }
+    // Touch tile x=0 so tile x=1 becomes the oldest LRU entry, then insert tile x=16
+    let hit0_first = cache
+        .get(12, 0, 1673)
+        .map_or(false, |img| img.width == 4 && img.pixels[0] == Color::rgb(0, 120, 210));
+    let png_16 = crate::gfx::png::encode_png_rgb(4, 4, &[Color::rgb(250, 90, 40); 16]);
+    let ins_16_ok = cache.insert_png_bytes(12, 16, 1673, &png_16, 64).is_ok();
+    let tile0_retained = cache.get(12, 0, 1673).is_some();
+    let tile1_evicted = cache.get(12, 1, 1673).is_none();
+    let tile16_hit = cache
+        .get(12, 16, 1673)
+        .map_or(false, |img| img.pixels[0] == Color::rgb(250, 90, 40));
+
+    let osm_ok = shanghai_z12 == (3430, 1673)
+        && cupertino_z12 == (659, 1589)
+        && london_z10 == (511, 340)
+        && sydney_z11 == (1884, 1228)
+        && north85_z10 == (512, 1)
+        && south85_z10 == (512, 1022)
+        && tile_url == "http://tile.openstreetmap.org/12/3430/1673.png"
+        && insert_all_ok
+        && cache.len() == OSM_LRU_CACHE_CAP
+        && hit0_first
+        && ins_16_ok
+        && cache.evictions() == 1
+        && tile0_retained
+        && tile1_evicted
+        && tile16_hit
+        && cache.hits() == 3;
+
+    let openmeteo_osm_ok = meteo_ok && osm_ok;
+
+    // ------------------------------------------------------------------------
+    // 4. Multi-Account Authenticated Chat + Persistent Offline Outbox & Sync
+    // ------------------------------------------------------------------------
+    let chat_sync_queue_ok = crate::gfx::chat::chat_sync_v80_selftest();
+
+    let all_ok = smtp_imap_ok && caldav_ics_ok && openmeteo_osm_ok && chat_sync_queue_ok;
+    if all_ok {
+        serial_println!(
+            "[wmos] live_net_apps_v80 selftest ok smtp_imap=ok caldav_ics=ok openmeteo_osm=ok chat_sync_queue=ok"
+        );
+    } else {
+        serial_println!(
+            "[wmos] live_net_apps_v80 selftest fail smtp_imap={} caldav_ics={} openmeteo_osm={} chat_sync_queue={}",
+            smtp_imap_ok,
+            caldav_ics_ok,
+            openmeteo_osm_ok,
+            chat_sync_queue_ok
+        );
+    }
+    all_ok
 }

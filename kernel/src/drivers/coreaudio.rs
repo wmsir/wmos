@@ -1406,7 +1406,7 @@ impl MicCaptureRing {
     }
 }
 
-/// WMOS v79.0.0 CoreAudio multi-sink dynamic routing, crossfade ramp, and MicCaptureRing self-test.
+/// WMOS v80.0.0 CoreAudio multi-sink dynamic routing, crossfade ramp, and MicCaptureRing self-test.
 #[allow(dead_code)]
 pub fn audio_route_v76_selftest() -> bool {
     // 1. Endpoint catalogue must include all 5 sinks including UsbAudio and BluetoothA2dp.
@@ -2005,7 +2005,7 @@ pub fn wrap_avdtp_rtp_sbc_packet(
     pkt
 }
 
-/// WMOS v79.0.0 deterministic self-test verifying the HDA Codec Quirk Matrix & EAPD CORB verbs,
+/// WMOS v80.0.0 deterministic self-test verifying the HDA Codec Quirk Matrix & EAPD CORB verbs,
 /// 3.5mm Headphone Jack-Sense crossfade routing, UAC 48 kHz 192 B/ms isochronous packetizer,
 /// and pure-integer Bluetooth A2DP SBC encoder + AVDTP RTP media packetizer.
 #[allow(dead_code)]

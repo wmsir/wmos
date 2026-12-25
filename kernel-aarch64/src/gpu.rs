@@ -944,7 +944,7 @@ pub fn active_display_mode() -> ArmDisplayMode {
 }
 
 // ============================================================================
-// Wave 2 (v79.0.0): MIPI-DSI DCS Packetizer & SimpleFB Orientation Handoff
+// Wave 2 (v80.0.0): MIPI-DSI DCS Packetizer & SimpleFB Orientation Handoff
 // ============================================================================
 
 /// MIPI-DSI Data Type: DCS Short Write, 0 parameters.

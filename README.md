@@ -1,6 +1,6 @@
-# WMOS (`v79.0.0` — Wave 2 Bare-Metal Silicon Display/Wi-Fi/ACPI DSDT Stack & Native Mobile ARM64 MIPI-DSI/Multi-Touch/UFS/5G QMI HAL) — Dual-Arch Universal Commercial OS
+# WMOS (`v80.0.0` — Wave 3 Full Commercial Milestone: Linux ABI `io_uring`/Wayland + Win64 PE & Android APK Containers, Live SMTP/IMAP/CalDAV/OSM Apps, UEFI Authenticode Secure Boot, Production HA Cloud & NTFS/JBD2 Power-Loss Hardening) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v79.0.0` 落地全栈补齐计划第二波（真机裸金属硅片驱动与原生移动 ARM64 SoC 硬件栈）**：新增 Intel Gen9/Xe 与 AMD DCN 显示管线、三缓冲 VBlank/VSync 无撕裂翻转、`64×64` ARGB 硬件光标层及 DP DPCD 链路训练 + CEA-861 HPD 热插拔重协商；新增 `wmos_pack_linux_fw.py` 合法 `linux-firmware` 打包校验器、4 KiB 物理 DMA 环固件分片上传、802.11ax Wi-Fi 6 HE 160MHz 协商、完整 WPA2-PSK/WPA3-SAE 四次 EAPOL 握手与蓝牙 HCI 补丁/mSBC 宽带语音；升级真机笔记本 DSDT `_BST`/`_PSR`/`_TMP`/`_LID`/`_PTS`/`_WAK` 动态求值器、5 档迟滞 PWM 风扇温控、`_Qxx` 物理热键与 S3/S0ix RLE+CRC-32 显存防花屏恢复；原生 `kernel-aarch64` 补齐 Snapdragon/Dimensity/RK3588 设备树发现、MIPI-DSI DCS、Goodix/FocalTech 10 点电容触控、SDHCI ADMA2 + UFS UPIU 闪存、PMIC USB-PD 电量计与 5G QMI 基带状态机；完整继承 `v78` WebP/SVG/GBK/SPA/HTML5 浏览器与 1080p/FLAC/HDA 音频矩阵、`v77`–`v72` 全量桌面/POSIX 特性与 `WMOS-Launcher.apk v79.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v80.0.0` 圆满收官全栈待实现功能三波次总决战（第三方应用生态 + 真实互联网协议套件 + 商业生产高可用与 UEFI 安全启动）**：新增 Linux ABI `io_uring` (`425..427`)、`inotify`、`memfd_create` 密封共享内存、`AF_UNIX` `SCM_RIGHTS` 描述符传递与 `AF_NETLINK`；新增跨生态 Windows PE32+ (`.exe` `pe-run`/`wine-lite`) 与 Android `.apk`/`classes.dex` Dalvik 字节码沙箱容器 (`apk-run`)；默认邮件接入 RFC 5321 ESMTP + RFC 3501 IMAP4rev1、日历接入 RFC 5545 `.ics` / RFC 4791 CalDAV、天气接入 Open-Meteo HTTPS JSON、地图接入 Q30 墨卡托 OSM XYZ 瓦片缓存、聊天支持多账号持久化离线发件队列；构建流水线内置 `wmos_uefi_authenticode.py` 自动为 `BOOTX64.EFI` 嵌入标准 PE32+ Authenticode PKCS#7 签名与 `PK/KEK/db.esl` MOK 套件，配套 `wmos_prod_cloud_ha.py` SQLite-WAL 高可用云后台 + `docker-compose.prod.yml` 及 `wmos_ntfs_powerloss_burnin.py` NTFS 无损双系统缩容/BCD 一键回滚胶囊与突发掉电 JBD2 零损坏引擎；完整囊括 `v79` 真机硅片/移动 ARM64 SoC 栈、`v78` WebP/SVG/GBK/SPA/HTML5 浏览器与 1080p/FLAC/HDA 声卡矩阵及 `WMOS-Launcher.apk v80.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,15 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v79.0.0`：裸金属硅片显示/射频/笔记本 DSDT S3 驱动与移动 ARM64 MIPI-DSI/10 点触控/UFS/5G QMI 硬件栈）
+## 核心特性（`v80.0.0`：Linux ABI `io_uring`/Wayland、Win64 PE & Android APK 容器、真实互联网协议套件、UEFI Authenticode 签名与生产高可用云/NTFS 掉电硬化）
 
-- **裸金属 Intel Xe / AMD DCN 无撕裂 VSync、DP/HDMI HPD 链路训练与 Wi-Fi/BT DMA 固件栈（`v79.0.0` 新增，`kernel/src/drivers/{virtio_gpu,edid,wifi_hw,bt}.rs`、`kernel/src/gfx/compositor_v2.rs`、`tools/wmos_pack_linux_fw.py`）**：
+- **Linux ABI 深度扩展与 Win64 PE32+ / Android APK 跨生态容器（`v80.0.0` 新增，`kernel/src/arch/syscall.rs`、`kernel/src/fs/procfs.rs`、`kernel/src/user/pe_apk.rs`、`kernel/src/shell.rs`）**：
+  - **现代 Linux 系统调用**：补齐 `io_uring` (`425..427` SQE/CQE 共享环)、`inotify` (`294/254/255`)、`memfd_create` 文件密封、`AF_UNIX` `SCM_RIGHTS` 描述符传递、`AF_NETLINK` (`RTM_GETLINK`/`RTM_GETADDR`) 与 `eventfd2`/`signalfd4`/`timerfd`。
+  - **跨生态应用沙箱**：内置 Windows PE32+ (`.exe` 重定位 + `KERNEL32`/`USER32` IAT 桥接，`pe-run`/`wine-lite`) 与 Android `.apk`/`classes.dex` Dalvik 寄存器虚拟机沙箱 (`apk-run`)。
+- **真实标准互联网协议应用套件、UEFI Secure Boot Authenticode 签名与生产高可用云/NTFS 掉电硬化（`v80.0.0` 新增，`kernel/src/gfx/{apple_suite,calendar,chat}.rs`、`kernel/src/{installer,fs/fsck}.rs`、`tools/wmos_{uefi_authenticode,prod_cloud_ha,ntfs_powerloss_burnin}.py`、`deploy/docker-compose.prod.yml`）**：
+  - 邮件接入 RFC 5321 ESMTP + RFC 3501 IMAP4rev1、日历接入 RFC 5545 `.ics` / RFC 4791 CalDAV、天气接入 Open-Meteo HTTPS JSON、地图接入 Q30 墨卡托 OSM XYZ 瓦片缓存、聊天支持多账号持久化离线队列；构建阶段自动对 `BOOTX64.EFI` 执行标准 PE32+ Authenticode PKCS#7 签名验签并生成 `PK/KEK/db.esl` MOK 套件；配套 SQLite-WAL 生产高可用云后台、NTFS 无损双系统缩容/BCD 一键回滚胶囊与突发掉电 JBD2 零损坏引擎（新增 `h29_v80` 聚合自检）。
+
+- **裸金属 Intel Xe / AMD DCN 无撕裂 VSync、DP/HDMI HPD 链路训练与 Wi-Fi/BT DMA 固件栈（`v79.0.0`，`kernel/src/drivers/{virtio_gpu,edid,wifi_hw,bt}.rs`、`kernel/src/gfx/compositor_v2.rs`、`tools/wmos_pack_linux_fw.py`）**：
   - **硅片显示管线与热插拔**：Intel Gen9/Xe 与 AMD DCN 显示寄存器 HAL、三缓冲 VBlank/VSync 无撕裂翻页、`64×64` ARGB 硬件光标直通快径、DisplayPort DPCD 时钟恢复+信道均衡链路训练与 CEA-861 HPD 热插拔自适应重协商。
   - **物理无线固件 DMA 与 WPA2/WPA3 握手**：`wmos_pack_linux_fw.py` 校验 `WHENCE` 许可打包 `WMFWBND1` 固件包，内核 4 KiB 页对齐 DMA 环分片上传 `iwlwifi`/`rtw88`/`rtw89` 微码，支持 802.11ax HE 160MHz 协商、完整 WPA2-PSK/WPA3-SAE 四次 EAPOL 握手与蓝牙 HCI 补丁/mSBC 宽带语音。
 - **真机笔记本 DSDT AML 动态执行、S3 显存防花屏恢复与移动 ARM64 SoC 全外设栈（`v79.0.0` 新增，`kernel/src/arch/aml.rs`、`kernel/src/drivers/acpi_ec.rs`、`kernel-aarch64/src/{dtb,gpu,virtio_blk,soc,main}.rs`）**：

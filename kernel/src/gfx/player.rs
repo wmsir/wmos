@@ -4770,7 +4770,7 @@ pub fn player_upgrade_selftest() -> bool {
     true
 }
 
-/// Self-test verifying `v79.0.0` Media Player UI polish: proper Unicode ellipsis truncation,
+/// Self-test verifying `v80.0.0` Media Player UI polish: proper Unicode ellipsis truncation,
 /// concise Split-View audio subtitle formatting, unified 4-segment toolbar control hit-testing,
 /// and single interactive Favorite heart button.
 #[allow(dead_code)]
@@ -4919,7 +4919,7 @@ pub fn player_v73_ui_selftest() -> bool {
     hit_ok
 }
 
-/// Non-blocking pre-PIT self-test verifying `v79.0.0` out-of-the-box RAMFS/disk media library scanning
+/// Non-blocking pre-PIT self-test verifying `v80.0.0` out-of-the-box RAMFS/disk media library scanning
 /// (`/home/wmos/Music/`, `/home/wmos/Videos/`, `/disk/Media/`), MP4 PCM `sowt` & MPEG Layer III audio
 /// track handling, and `MediaPlayerApp` auto-open, filter switching, and play/pause toggling.
 #[allow(dead_code)]
@@ -5229,7 +5229,7 @@ fn build_synthetic_fixed2_lpc_midside_flac(stereo_samples: &[i16]) -> Vec<u8> {
     out
 }
 
-/// Deterministic non-blocking `v79.0.0` self-test verifying:
+/// Deterministic non-blocking `v80.0.0` self-test verifying:
 /// 1. `VideoStreamRing` `1920x1080` 8-slot circular frame reuse, zero heap leak, seek reset, and letterboxed `Framebuffer` blit,
 /// 2. Pure-Rust `#![no_std]` lossless `.flac` encode & Fixed-order-2/LPC Rice + Mid-Side stereo bit-exact decode (`"Sequoia Lossless"`),
 /// 3. Zero-disk native EBML Matroska `.mkv` (`V_MJPEG` + `A_PCM/INT/LIT`) demuxing and in-kernel playback.

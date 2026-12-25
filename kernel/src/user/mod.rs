@@ -12,6 +12,7 @@ pub mod linux_ext;
 pub mod llm;
 pub mod ml;
 pub mod oci_runtime;
+pub mod pe_apk;
 pub mod proc;
 pub mod r3sched;
 pub mod signal;

@@ -3388,7 +3388,7 @@ fn verify_web_dom_storage_v76() -> bool {
     gh_rep.recommend_linux_chrome && feishu_rep.recommend_linux_chrome && wx_rep.recommend_linux_chrome
 }
 
-/// Unified WMOS v79.0.0 self-test covering Web Engine v7 (DOM/Storage/SPA),
+/// Unified WMOS v80.0.0 self-test covering Web Engine v7 (DOM/Storage/SPA),
 /// Cloud E2EE Multi-Domain Sync, and Signed App Store Dependency Resolver & Upgrades.
 #[allow(dead_code)]
 pub fn web_cloud_store_v76_selftest() -> bool {
@@ -6783,7 +6783,7 @@ pub fn ws_decode_frame(buf: &[u8]) -> Option<(WsFrame, usize)> {
     ))
 }
 
-/// Deterministic WMOS v79.0.0 self-test covering Blink/Servo-grade CSS custom properties,
+/// Deterministic WMOS v80.0.0 self-test covering Blink/Servo-grade CSS custom properties,
 /// sticky/z-index stacking, structural & hover pseudo-classes, `::before`/`::after`,
 /// `box-shadow`, `linear-gradient`, `MutationObserverHub`, `compute_viewport_intersections`,
 /// `IndexedDbStore`, `SessionStorageStore`, and RFC 6455 `WebSocket` handshake & codec.

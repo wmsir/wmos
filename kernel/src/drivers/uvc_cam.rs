@@ -870,7 +870,7 @@ impl UvcCameraSession {
     }
 }
 
-/// WMOS v79.0.0 UVC live capture, Q8 color controls, and Photo Booth BMP24 snapshot self-test.
+/// WMOS v80.0.0 UVC live capture, Q8 color controls, and Photo Booth BMP24 snapshot self-test.
 #[allow(dead_code)]
 pub fn uvc_v76_selftest() -> bool {
     const W: usize = 28; // Divisible by 7 bars and even for YUY2 4:2:2

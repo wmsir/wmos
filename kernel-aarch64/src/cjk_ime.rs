@@ -1,4 +1,4 @@
-//! Wave 2 (`v79.0.0`) Native ARM64 Zero-Alloc Anti-Aliased CJK Glyph Atlas, Bilingual Locale,
+//! Wave 2 (`v80.0.0`) Native ARM64 Zero-Alloc Anti-Aliased CJK Glyph Atlas, Bilingual Locale,
 //! Pinyin IME (backed by `wmos_core::pinyin_ime`), and Apple Liquid Glass Touch Virtual Keyboard.
 //!
 //! 100% Stable Rust `#![no_std]` + `alloc`, pure integer math only, zero heap allocation on boot.

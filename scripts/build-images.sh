@@ -731,7 +731,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=79.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=80.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -785,7 +785,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v79.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v80.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -871,6 +871,18 @@ DISK_BUILD_OUT="$(bash tools/wmos_build_linux_chrome_disk.sh --mode dry-run | tr
 echo "Chrome MicroVM disk builder dry-run: ${DISK_BUILD_OUT}"
 echo "${DISK_BUILD_OUT}" | grep -qF "WMOS_BUILD_LINUX_CHROME_DRY_RUN_OK"
 
+# Sign Limine UEFI BOOTX64.EFI with PE32+ Authenticode WIN_CERTIFICATE (PKCS#7 SignedData)
+# and generate UEFI Secure Boot PK/KEK/db ESL + MOK enrollment kit (dist/secureboot-enroll)
+python3 "${REPO_ROOT}/tools/wmos_uefi_authenticode.py" --self-test
+rm -rf "${REPO_ROOT}/dist/secureboot-enroll" "${REPO_ROOT}/dist/BOOTX64.EFI"
+cp "${REPO_ROOT}/limine/BOOTX64.EFI" "${REPO_ROOT}/dist/BOOTX64.EFI"
+python3 "${REPO_ROOT}/tools/wmos_uefi_authenticode.py" \
+    --sign-in-place "${REPO_ROOT}/dist/BOOTX64.EFI" \
+    --enroll-kit-out "${REPO_ROOT}/dist/secureboot-enroll"
+python3 "${REPO_ROOT}/tools/wmos_uefi_authenticode.py" \
+    --verify-efi "${REPO_ROOT}/dist/BOOTX64.EFI" \
+    --cert "${REPO_ROOT}/dist/secureboot-enroll/wmos-uefi-db.der"
+
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root
 mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/fonts iso_root/firmware iso_root/certs iso_root/ime iso_root/apps iso_root/plugins iso_root/Media iso_root/sdk/include
@@ -878,7 +890,18 @@ mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_ro
 cp "${KERNEL_BIN}" iso_root/boot/wmos-kernel
 cp boot/limine.conf iso_root/boot/limine/limine.conf
 cp limine/limine-bios.sys limine/limine-bios-cd.bin limine/limine-uefi-cd.bin iso_root/boot/limine/
-cp limine/BOOTX64.EFI limine/BOOTIA32.EFI iso_root/EFI/BOOT/
+cp dist/BOOTX64.EFI limine/BOOTIA32.EFI iso_root/EFI/BOOT/
+if command -v mcopy >/dev/null 2>&1; then
+    cp limine/limine-uefi-cd.bin dist/limine-uefi-cd.tmp
+    if mcopy -o -i dist/limine-uefi-cd.tmp dist/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI 2>/dev/null \
+        && mcopy -i dist/limine-uefi-cd.tmp ::/EFI/BOOT/BOOTX64.EFI dist/BOOTX64.cdcheck.EFI 2>/dev/null \
+        && python3 "${REPO_ROOT}/tools/wmos_uefi_authenticode.py" \
+            --verify-efi dist/BOOTX64.cdcheck.EFI \
+            --cert "${REPO_ROOT}/dist/secureboot-enroll/wmos-uefi-db.der" >/dev/null 2>&1; then
+        cp dist/limine-uefi-cd.tmp iso_root/boot/limine/limine-uefi-cd.bin
+    fi
+    rm -f dist/limine-uefi-cd.tmp dist/BOOTX64.cdcheck.EFI
+fi
 cp dist/hello.elf iso_root/bin/hello.elf
 cp dist/qjs.elf iso_root/bin/qjs.elf
 cp dist/proc_test.elf iso_root/bin/proc_test.elf
@@ -942,7 +965,7 @@ mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin ::/lib
 mcopy -i dist/wmos.img@@2M "${KERNEL_BIN}" ::/boot/wmos-kernel
 mcopy -i dist/wmos.img@@2M boot/limine.conf ::/boot/limine/limine.conf
 mcopy -i dist/wmos.img@@2M limine/limine-bios.sys ::/boot/limine/
-mcopy -i dist/wmos.img@@2M limine/BOOTX64.EFI limine/BOOTIA32.EFI ::/EFI/BOOT/
+mcopy -i dist/wmos.img@@2M dist/BOOTX64.EFI limine/BOOTIA32.EFI ::/EFI/BOOT/
 mcopy -i dist/wmos.img@@2M dist/hello.elf ::/bin/hello.elf
 mcopy -i dist/wmos.img@@2M dist/qjs.elf ::/bin/qjs.elf
 mcopy -i dist/wmos.img@@2M dist/proc_test.elf ::/bin/proc_test.elf
@@ -1017,6 +1040,8 @@ tar -czf dist/wmos-pc-installer-kit.tar.gz \
     tools/wmos_cloud_sync.py \
     tools/wmos_chrome_microvm_guest.c \
     tools/wmos_build_linux_chrome_disk.sh \
+    tools/wmos_uefi_authenticode.py \
+    dist/secureboot-enroll \
     docs/LINUX_CHROME_MICROVM.md \
     docs/PC_INSTALL_GUIDE.md
 

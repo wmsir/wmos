@@ -4,7 +4,9 @@
 //! recurrence, Month/Week/Day/Clock segmented views, Smart Lists with inline editing, circular
 //! progress Focus Timer, 100 Hz PIT Stopwatch with laps, 5-city World Clock, and Global Chinese
 //! Pinyin IME input support.
+#![allow(dead_code)]
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -37,6 +39,7 @@ pub const RECUR_NONE: u8 = 0;
 pub const RECUR_DAILY: u8 = 1;
 pub const RECUR_WEEKLY: u8 = 2;
 pub const RECUR_MONTHLY: u8 = 3;
+pub const RECUR_YEARLY: u8 = 4;
 
 /// Quarter-wave sine table scaled by 1024 for 64-step pure-integer circular arcs.
 const SIN_Q16: [i32; 17] = [
@@ -93,6 +96,7 @@ fn recur_name(recur: u8) -> &'static str {
         RECUR_DAILY => i18n::tr("Daily", "每天"),
         RECUR_WEEKLY => i18n::tr("Weekly", "每周"),
         RECUR_MONTHLY => i18n::tr("Monthly", "每月"),
+        RECUR_YEARLY => i18n::tr("Yearly", "每年"),
         _ => i18n::tr("Once", "单次"),
     }
 }
@@ -102,6 +106,7 @@ fn recur_short_letter(recur: u8) -> &'static str {
         RECUR_DAILY => "D",
         RECUR_WEEKLY => "W",
         RECUR_MONTHLY => "M",
+        RECUR_YEARLY => "Y",
         _ => "",
     }
 }
@@ -143,6 +148,7 @@ pub struct WorldClockEntry {
 struct CalendarShared {
     next_id: u32,
     items: Vec<ReminderItem>,
+    uid_map: BTreeMap<String, (u32, String)>,
     timer_total_secs: u32,
     timer_rem_secs: u32,
     timer_running: bool,
@@ -213,6 +219,7 @@ impl CalendarShared {
                     recur: RECUR_NONE,
                 },
             ],
+            uid_map: BTreeMap::new(),
             timer_total_secs: 25 * 60,
             timer_rem_secs: 25 * 60,
             timer_running: false,
@@ -365,6 +372,11 @@ pub fn next_recurrence_date(year: u16, month: u8, day: u8, recur: u8) -> Option<
             };
             let nd = d.min(days_in_month(ny, nm));
             Some((ny, nm, nd))
+        }
+        RECUR_YEARLY => {
+            let ny = year.saturating_add(1).min(2099);
+            let nd = d.min(days_in_month(ny, m));
+            Some((ny, m, nd))
         }
         _ => None,
     }
@@ -604,7 +616,7 @@ fn parse_reminder_line(line: &str) -> Option<ReminderItem> {
             duration_min: dur_s.parse::<u16>().unwrap_or(60).clamp(15, 480),
             category: cat_s.parse::<u8>().unwrap_or(0).min(3),
             priority: prio_s.parse::<u8>().unwrap_or(0).min(3),
-            recur: recur_s.parse::<u8>().unwrap_or(0).min(3),
+            recur: recur_s.parse::<u8>().unwrap_or(0).min(4),
         });
     }
 
@@ -785,7 +797,7 @@ pub fn add_reminder_ex(
             duration_min: duration_min.clamp(15, 480),
             category: category.min(3),
             priority: priority.min(3),
-            recur: recur.min(3),
+            recur: recur.min(4),
         });
         st.dirty = true;
         (id, st.items.clone())
@@ -825,7 +837,7 @@ pub fn update_reminder_by_id(
         item.duration_min = duration_min.clamp(15, 480);
         item.category = category.min(3);
         item.priority = priority.min(3);
-        item.recur = recur.min(3);
+        item.recur = recur.min(4);
         st.dirty = true;
         (true, st.items.clone())
     };
@@ -3988,7 +4000,7 @@ impl CalendarApp {
     }
 }
 
-/// Self-test for WMOS v79.0.0 Apple Calendar, Clock & Reminders Pro overhaul.
+/// Self-test for WMOS v80.0.0 Apple Calendar, Clock & Reminders Pro overhaul.
 #[allow(dead_code)]
 pub fn calendar_v69_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -4247,4 +4259,1249 @@ pub fn calendar_v69_selftest() -> bool {
         );
     }
     ok
+}
+
+// ============================================================================
+// Wave 3 (`v80.0.0`): RFC 5545 iCalendar (`.ics`) & RFC 4791 CalDAV Two-Way Sync
+// ============================================================================
+
+/// RFC 5545 recurrence frequency values (`FREQ=...`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IcsFreq {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+impl IcsFreq {
+    pub const fn as_ics_str(self) -> &'static str {
+        match self {
+            Self::Daily => "DAILY",
+            Self::Weekly => "WEEKLY",
+            Self::Monthly => "MONTHLY",
+            Self::Yearly => "YEARLY",
+        }
+    }
+
+    pub fn from_ics_str(raw: &str) -> Option<Self> {
+        let t = raw.trim();
+        if t.eq_ignore_ascii_case("DAILY") {
+            Some(Self::Daily)
+        } else if t.eq_ignore_ascii_case("WEEKLY") {
+            Some(Self::Weekly)
+        } else if t.eq_ignore_ascii_case("MONTHLY") {
+            Some(Self::Monthly)
+        } else if t.eq_ignore_ascii_case("YEARLY") {
+            Some(Self::Yearly)
+        } else {
+            None
+        }
+    }
+
+    pub const fn to_recur_mode(self) -> u8 {
+        match self {
+            Self::Daily => RECUR_DAILY,
+            Self::Weekly => RECUR_WEEKLY,
+            Self::Monthly => RECUR_MONTHLY,
+            Self::Yearly => RECUR_YEARLY,
+        }
+    }
+
+    pub const fn from_recur_mode(mode: u8) -> Option<Self> {
+        match mode {
+            RECUR_DAILY => Some(Self::Daily),
+            RECUR_WEEKLY => Some(Self::Weekly),
+            RECUR_MONTHLY => Some(Self::Monthly),
+            RECUR_YEARLY => Some(Self::Yearly),
+            _ => None,
+        }
+    }
+}
+
+/// RFC 5545 §3.3.10 `RRULE` recurrence specification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IcsRrule {
+    pub freq: IcsFreq,
+    pub count: Option<u32>,
+    pub interval: u32,
+}
+
+/// Parsed RFC 5545 `VEVENT` record with optional `RRULE` and nested `VALARM` trigger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedIcsEvent {
+    pub uid: String,
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub start_min: Option<u16>,
+    pub end_year: u16,
+    pub end_month: u8,
+    pub end_day: u8,
+    pub end_min: Option<u16>,
+    pub duration_min: u16,
+    pub summary: String,
+    pub description: String,
+    pub location: String,
+    pub rrule: Option<IcsRrule>,
+    /// Signed alarm offset in minutes relative to `DTSTART` (e.g. `-15` for `TRIGGER:-PT15M`).
+    pub alarm_trigger_mins: Option<i32>,
+    pub category: u8,
+    pub priority: u8,
+    pub done: bool,
+}
+
+impl ParsedIcsEvent {
+    pub fn from_reminder(item: &ReminderItem) -> Self {
+        let uid = format!("wmos-cal-{}@wmos.local", item.id);
+        let dur = item.duration_min.clamp(15, 1440);
+        let (ey, em, ed, emin) = match item.start_min {
+            Some(sm) => {
+                let total_m = (sm as u32) + (dur as u32);
+                let day_add = (total_m / 1440) as i32;
+                let rem_m = (total_m % 1440) as u16;
+                let (ny, nm, nd) = add_days(item.year, item.month, item.day, day_add);
+                (ny, nm, nd, Some(rem_m))
+            }
+            None => {
+                let (ny, nm, nd) = add_days(item.year, item.month, item.day, 1);
+                (ny, nm, nd, None)
+            }
+        };
+        let rrule = IcsFreq::from_recur_mode(item.recur).map(|freq| IcsRrule {
+            freq,
+            count: None,
+            interval: 1,
+        });
+        let alarm_trigger_mins = if item.start_min.is_some() {
+            Some(-15)
+        } else {
+            None
+        };
+        Self {
+            uid,
+            year: item.year,
+            month: item.month,
+            day: item.day,
+            start_min: item.start_min,
+            end_year: ey,
+            end_month: em,
+            end_day: ed,
+            end_min: emin,
+            duration_min: dur,
+            summary: item.title.clone(),
+            description: String::new(),
+            location: String::new(),
+            rrule,
+            alarm_trigger_mins,
+            category: item.category.min(3),
+            priority: item.priority.min(3),
+            done: item.done,
+        }
+    }
+}
+
+/// Trait allowing [`export_icalendar_ics`] to serialize either [`ReminderItem`] or [`ParsedIcsEvent`] slices.
+pub trait IcsExportable {
+    fn to_ics_event(&self) -> ParsedIcsEvent;
+}
+
+impl IcsExportable for ParsedIcsEvent {
+    fn to_ics_event(&self) -> ParsedIcsEvent {
+        self.clone()
+    }
+}
+
+impl IcsExportable for ReminderItem {
+    fn to_ics_event(&self) -> ParsedIcsEvent {
+        ParsedIcsEvent::from_reminder(self)
+    }
+}
+
+impl<T: IcsExportable> IcsExportable for &T {
+    fn to_ics_event(&self) -> ParsedIcsEvent {
+        (*self).to_ics_event()
+    }
+}
+
+fn escape_ics_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            ';' => out.push_str("\\;"),
+            ',' => out.push_str("\\,"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn unescape_ics_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') | Some('N') => out.push('\n'),
+                Some(',') => out.push(','),
+                Some(';') => out.push(';'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Appends an RFC 5545 §3.1 content line folded cleanly at UTF-8 character boundaries (`<= 75` octets/line).
+fn push_ics_folded_line(out: &mut String, line: &str) {
+    if line.len() <= 75 {
+        out.push_str(line);
+        out.push_str("\r\n");
+        return;
+    }
+    let mut start = 0usize;
+    let mut first = true;
+    while start < line.len() {
+        let limit = if first { 75usize } else { 74usize };
+        let rem = &line[start..];
+        if rem.len() <= limit {
+            if !first {
+                out.push(' ');
+            }
+            out.push_str(rem);
+            out.push_str("\r\n");
+            break;
+        }
+        let mut end = limit;
+        while end > 0 && !rem.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end == 0 {
+            end = rem.chars().next().map_or(rem.len(), char::len_utf8);
+        }
+        if !first {
+            out.push(' ');
+        }
+        out.push_str(&rem[..end]);
+        out.push_str("\r\n");
+        start += end;
+        first = false;
+    }
+}
+
+/// Unfolds RFC 5545 §3.1 multi-line properties (`CRLF` + single space or horizontal tab).
+fn unfold_ics_lines(ics_text: &str) -> Vec<String> {
+    let mut unfolded: Vec<String> = Vec::new();
+    for raw_line in ics_text.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if let Some(cont) = line.strip_prefix(' ').or_else(|| line.strip_prefix('\t')) {
+            if let Some(last) = unfolded.last_mut() {
+                last.push_str(cont);
+                continue;
+            }
+        }
+        if !line.is_empty() {
+            unfolded.push(String::from(line));
+        }
+    }
+    unfolded
+}
+
+fn split_ics_prop(line: &str) -> Option<(&str, &str)> {
+    let mut in_quotes = false;
+    for (idx, b) in line.bytes().enumerate() {
+        if b == b'"' {
+            in_quotes = !in_quotes;
+        } else if b == b':' && !in_quotes {
+            return Some((&line[..idx], &line[idx + 1..]));
+        }
+    }
+    None
+}
+
+fn parse_ics_datetime(val: &str) -> Option<(u16, u8, u8, Option<u16>)> {
+    let v = val.trim();
+    if v.len() < 8 {
+        return None;
+    }
+    let year = v[0..4].parse::<u16>().ok()?.clamp(1970, 2099);
+    let month = v[4..6].parse::<u8>().ok()?.clamp(1, 12);
+    let day = v[6..8].parse::<u8>().ok()?.clamp(1, days_in_month(year, month));
+    if v.len() >= 13 && (v.as_bytes()[8] == b'T' || v.as_bytes()[8] == b't') {
+        let hh = v[9..11].parse::<u16>().ok()?;
+        let mm = v[11..13].parse::<u16>().ok()?;
+        if hh < 24 && mm < 60 {
+            return Some((year, month, day, Some(hh * 60 + mm)));
+        }
+    }
+    Some((year, month, day, None))
+}
+
+fn parse_ics_rrule(val: &str) -> Option<IcsRrule> {
+    let mut freq: Option<IcsFreq> = None;
+    let mut count: Option<u32> = None;
+    let mut interval: u32 = 1;
+    for part in val.split(';') {
+        let Some((k, v)) = part.split_once('=') else {
+            continue;
+        };
+        let kt = k.trim();
+        let vt = v.trim();
+        if kt.eq_ignore_ascii_case("FREQ") {
+            freq = IcsFreq::from_ics_str(vt);
+        } else if kt.eq_ignore_ascii_case("COUNT") {
+            count = vt.parse::<u32>().ok().filter(|&c| c > 0);
+        } else if kt.eq_ignore_ascii_case("INTERVAL") {
+            if let Ok(iv) = vt.parse::<u32>() {
+                interval = iv.max(1);
+            }
+        }
+    }
+    freq.map(|f| IcsRrule {
+        freq: f,
+        count,
+        interval,
+    })
+}
+
+fn parse_ics_trigger_mins(val: &str) -> Option<i32> {
+    let mut s = val.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let neg = if let Some(rest) = s.strip_prefix('-') {
+        s = rest;
+        true
+    } else if let Some(rest) = s.strip_prefix('+') {
+        s = rest;
+        false
+    } else {
+        false
+    };
+    let s = s.strip_prefix('P').or_else(|| s.strip_prefix('p'))?;
+    let mut total_mins: i32 = 0;
+    let mut num_acc: i32 = 0;
+    let mut has_digits = false;
+    let mut in_time = false;
+    for ch in s.chars() {
+        if ch == 'T' || ch == 't' {
+            in_time = true;
+            continue;
+        }
+        if ch.is_ascii_digit() {
+            num_acc = num_acc.saturating_mul(10).saturating_add((ch as i32) - ('0' as i32));
+            has_digits = true;
+        } else {
+            if !has_digits {
+                continue;
+            }
+            match ch.to_ascii_uppercase() {
+                'W' => total_mins = total_mins.saturating_add(num_acc.saturating_mul(7 * 1440)),
+                'D' => total_mins = total_mins.saturating_add(num_acc.saturating_mul(1440)),
+                'H' => total_mins = total_mins.saturating_add(num_acc.saturating_mul(60)),
+                'M' if in_time => total_mins = total_mins.saturating_add(num_acc),
+                'S' => total_mins = total_mins.saturating_add((num_acc + 30) / 60),
+                _ => {}
+            }
+            num_acc = 0;
+            has_digits = false;
+        }
+    }
+    Some(if neg { -total_mins } else { total_mins })
+}
+
+fn format_ics_trigger(mins: i32) -> String {
+    if mins < 0 {
+        format!("-PT{}M", mins.unsigned_abs())
+    } else {
+        format!("PT{}M", mins)
+    }
+}
+
+/// Serializes a slice of events (`ReminderItem` or `ParsedIcsEvent`) into a valid RFC 5545 `.ics` document.
+pub fn export_icalendar_ics<E: IcsExportable>(events: &[E]) -> String {
+    let mut out = String::with_capacity(256 + events.len() * 256);
+    out.push_str("BEGIN:VCALENDAR\r\n");
+    out.push_str("VERSION:2.0\r\n");
+    out.push_str("PRODID:-//WMOS//Calendar//CN\r\n");
+    out.push_str("CALSCALE:GREGORIAN\r\n");
+
+    for raw_ev in events {
+        let ev = raw_ev.to_ics_event();
+        out.push_str("BEGIN:VEVENT\r\n");
+        let uid = if ev.uid.trim().is_empty() {
+            format!("wmos-{:04}{:02}{:02}@wmos.local", ev.year, ev.month, ev.day)
+        } else {
+            ev.uid.clone()
+        };
+        push_ics_folded_line(&mut out, &format!("UID:{}", uid));
+
+        match ev.start_min {
+            Some(sm) => {
+                let sh = (sm / 60) % 24;
+                let smin = sm % 60;
+                out.push_str(&format!(
+                    "DTSTART:{:04}{:02}{:02}T{:02}{:02}00Z\r\n",
+                    ev.year, ev.month, ev.day, sh, smin
+                ));
+                let (ey, em, ed, emin) = match ev.end_min {
+                    Some(em_v) => (ev.end_year, ev.end_month, ev.end_day, em_v),
+                    None => {
+                        let tot = (sm as u32) + (ev.duration_min.max(15) as u32);
+                        let (ny, nm, nd) = add_days(ev.year, ev.month, ev.day, (tot / 1440) as i32);
+                        (ny, nm, nd, (tot % 1440) as u16)
+                    }
+                };
+                out.push_str(&format!(
+                    "DTEND:{:04}{:02}{:02}T{:02}{:02}00Z\r\n",
+                    ey,
+                    em,
+                    ed,
+                    (emin / 60) % 24,
+                    emin % 60
+                ));
+            }
+            None => {
+                out.push_str(&format!(
+                    "DTSTART;VALUE=DATE:{:04}{:02}{:02}\r\n",
+                    ev.year, ev.month, ev.day
+                ));
+                let (ey, em, ed) = if (ev.end_year, ev.end_month, ev.end_day)
+                    > (ev.year, ev.month, ev.day)
+                {
+                    (ev.end_year, ev.end_month, ev.end_day)
+                } else {
+                    add_days(ev.year, ev.month, ev.day, 1)
+                };
+                out.push_str(&format!("DTEND;VALUE=DATE:{:04}{:02}{:02}\r\n", ey, em, ed));
+            }
+        }
+
+        push_ics_folded_line(&mut out, &format!("SUMMARY:{}", escape_ics_text(&ev.summary)));
+        if !ev.description.is_empty() {
+            push_ics_folded_line(
+                &mut out,
+                &format!("DESCRIPTION:{}", escape_ics_text(&ev.description)),
+            );
+        }
+        if !ev.location.is_empty() {
+            push_ics_folded_line(
+                &mut out,
+                &format!("LOCATION:{}", escape_ics_text(&ev.location)),
+            );
+        }
+
+        let cat_tag = match ev.category {
+            CAT_PERSONAL => "PERSONAL",
+            CAT_URGENT => "URGENT",
+            CAT_FAMILY => "FAMILY",
+            _ => "WORK",
+        };
+        out.push_str(&format!("CATEGORIES:{}\r\n", cat_tag));
+        if ev.priority > 0 {
+            let rfc_prio = match ev.priority {
+                3 => 1,
+                2 => 5,
+                _ => 9,
+            };
+            out.push_str(&format!("PRIORITY:{}\r\n", rfc_prio));
+        }
+        if ev.done {
+            out.push_str("STATUS:COMPLETED\r\n");
+        }
+
+        if let Some(rr) = ev.rrule {
+            let mut rline = format!("RRULE:FREQ={}", rr.freq.as_ics_str());
+            if let Some(cnt) = rr.count {
+                rline.push_str(&format!(";COUNT={}", cnt));
+            }
+            rline.push_str(&format!(";INTERVAL={}", rr.interval.max(1)));
+            out.push_str(&rline);
+            out.push_str("\r\n");
+        }
+
+        if let Some(trig_mins) = ev.alarm_trigger_mins {
+            out.push_str("BEGIN:VALARM\r\n");
+            out.push_str("ACTION:DISPLAY\r\n");
+            out.push_str("DESCRIPTION:Reminder\r\n");
+            out.push_str(&format!("TRIGGER:{}\r\n", format_ics_trigger(trig_mins)));
+            out.push_str("END:VALARM\r\n");
+        }
+
+        out.push_str("END:VEVENT\r\n");
+    }
+
+    out.push_str("END:VCALENDAR\r\n");
+    out
+}
+
+/// Parses an RFC 5545 iCalendar (`.ics`) document into structured [`ParsedIcsEvent`] records.
+pub fn import_icalendar_ics(ics_text: &str) -> Vec<ParsedIcsEvent> {
+    let lines = unfold_ics_lines(ics_text);
+    let mut events = Vec::new();
+    let mut in_vcalendar = false;
+    let mut in_vevent = false;
+    let mut in_valarm = false;
+
+    let mut cur_uid = String::new();
+    let mut dtstart: Option<(u16, u8, u8, Option<u16>)> = None;
+    let mut dtend: Option<(u16, u8, u8, Option<u16>)> = None;
+    let mut summary = String::new();
+    let mut description = String::new();
+    let mut location = String::new();
+    let mut rrule: Option<IcsRrule> = None;
+    let mut alarm_mins: Option<i32> = None;
+    let mut category: u8 = CAT_WORK;
+    let mut priority: u8 = 0;
+    let mut done = false;
+
+    for line in &lines {
+        let Some((prop_full, raw_val)) = split_ics_prop(line) else {
+            continue;
+        };
+        let prop_name = prop_full.split(';').next().unwrap_or(prop_full).trim();
+        let val_trim = raw_val.trim();
+
+        if prop_name.eq_ignore_ascii_case("BEGIN") {
+            if val_trim.eq_ignore_ascii_case("VCALENDAR") {
+                in_vcalendar = true;
+            } else if in_vcalendar && val_trim.eq_ignore_ascii_case("VEVENT") {
+                in_vevent = true;
+                in_valarm = false;
+                cur_uid.clear();
+                dtstart = None;
+                dtend = None;
+                summary.clear();
+                description.clear();
+                location.clear();
+                rrule = None;
+                alarm_mins = None;
+                category = CAT_WORK;
+                priority = 0;
+                done = false;
+            } else if in_vevent && val_trim.eq_ignore_ascii_case("VALARM") {
+                in_valarm = true;
+            }
+            continue;
+        }
+
+        if prop_name.eq_ignore_ascii_case("END") {
+            if in_valarm && val_trim.eq_ignore_ascii_case("VALARM") {
+                in_valarm = false;
+            } else if in_vevent && val_trim.eq_ignore_ascii_case("VEVENT") {
+                in_vevent = false;
+                in_valarm = false;
+                let (sy, smon, sd, smin) = dtstart.unwrap_or_else(|| {
+                    let (ty, tm, td) = CalendarApp::today_tuple();
+                    (ty, tm, td, None)
+                });
+                let (ey, emon, ed, emin, dur_min) = match (smin, dtend) {
+                    (Some(st_m), Some((ey_v, em_v, ed_v, Some(en_m)))) => {
+                        let d_days =
+                            days_from_civil(ey_v, em_v, ed_v) - days_from_civil(sy, smon, sd);
+                        let diff = d_days * 1440 + (en_m as i64) - (st_m as i64);
+                        let dur = diff.clamp(15, 1440) as u16;
+                        (ey_v, em_v, ed_v, Some(en_m), dur)
+                    }
+                    (Some(st_m), _) => {
+                        let tot = (st_m as u32) + 60;
+                        let (ny, nm, nd) = add_days(sy, smon, sd, (tot / 1440) as i32);
+                        (ny, nm, nd, Some((tot % 1440) as u16), 60)
+                    }
+                    (None, Some((ey_v, em_v, ed_v, _))) => (ey_v, em_v, ed_v, None, 60),
+                    (None, None) => {
+                        let (ny, nm, nd) = add_days(sy, smon, sd, 1);
+                        (ny, nm, nd, None, 60)
+                    }
+                };
+                let final_uid = if cur_uid.is_empty() {
+                    format!(
+                        "wmos-imp-{:04}{:02}{:02}-{}@wmos.local",
+                        sy,
+                        smon,
+                        sd,
+                        events.len() + 1
+                    )
+                } else {
+                    cur_uid.clone()
+                };
+                let final_summary = if summary.trim().is_empty() {
+                    String::from("(Untitled Event)")
+                } else {
+                    summary.clone()
+                };
+                events.push(ParsedIcsEvent {
+                    uid: final_uid,
+                    year: sy,
+                    month: smon,
+                    day: sd,
+                    start_min: smin,
+                    end_year: ey,
+                    end_month: emon,
+                    end_day: ed,
+                    end_min: emin,
+                    duration_min: dur_min,
+                    summary: final_summary,
+                    description: description.clone(),
+                    location: location.clone(),
+                    rrule,
+                    alarm_trigger_mins: alarm_mins,
+                    category,
+                    priority,
+                    done,
+                });
+            } else if val_trim.eq_ignore_ascii_case("VCALENDAR") {
+                in_vcalendar = false;
+            }
+            continue;
+        }
+
+        if !in_vevent {
+            continue;
+        }
+        if in_valarm {
+            if prop_name.eq_ignore_ascii_case("TRIGGER") {
+                alarm_mins = parse_ics_trigger_mins(val_trim);
+            }
+            continue;
+        }
+
+        if prop_name.eq_ignore_ascii_case("UID") {
+            cur_uid = unescape_ics_text(val_trim);
+        } else if prop_name.eq_ignore_ascii_case("DTSTART") {
+            dtstart = parse_ics_datetime(val_trim);
+        } else if prop_name.eq_ignore_ascii_case("DTEND") {
+            dtend = parse_ics_datetime(val_trim);
+        } else if prop_name.eq_ignore_ascii_case("SUMMARY") {
+            summary = unescape_ics_text(val_trim);
+        } else if prop_name.eq_ignore_ascii_case("DESCRIPTION") {
+            description = unescape_ics_text(val_trim);
+        } else if prop_name.eq_ignore_ascii_case("LOCATION") {
+            location = unescape_ics_text(val_trim);
+        } else if prop_name.eq_ignore_ascii_case("RRULE") {
+            rrule = parse_ics_rrule(val_trim);
+        } else if prop_name.eq_ignore_ascii_case("STATUS") {
+            done = val_trim.eq_ignore_ascii_case("COMPLETED");
+        } else if prop_name.eq_ignore_ascii_case("CATEGORIES") {
+            let cat_u = val_trim.to_ascii_uppercase();
+            if cat_u.contains("PERSONAL") {
+                category = CAT_PERSONAL;
+            } else if cat_u.contains("URGENT") {
+                category = CAT_URGENT;
+            } else if cat_u.contains("FAMILY") {
+                category = CAT_FAMILY;
+            } else {
+                category = CAT_WORK;
+            }
+        } else if prop_name.eq_ignore_ascii_case("PRIORITY") {
+            if let Ok(p) = val_trim.parse::<u8>() {
+                priority = match p {
+                    0 => 0,
+                    1..=4 => 3,
+                    5 => 2,
+                    _ => 1,
+                };
+            }
+        }
+    }
+
+    events
+}
+
+/// Builds an RFC 4791 §7.8 CalDAV `REPORT` (`calendar-query` time-range) HTTP/1.1 request.
+pub fn build_caldav_report_request(
+    host: &str,
+    cal_path: &str,
+    start_utc: &str,
+    end_utc: &str,
+) -> String {
+    let path = if cal_path.starts_with('/') {
+        String::from(cal_path)
+    } else {
+        format!("/{}", cal_path)
+    };
+    let xml_body = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\r\n\
+<C:calendar-query xmlns:D=\"DAV:\" xmlns:C=\"urn:ietf:params:xml:ns:caldav\">\r\n\
+  <D:prop>\r\n\
+    <D:getetag/>\r\n\
+    <C:calendar-data/>\r\n\
+  </D:prop>\r\n\
+  <C:filter>\r\n\
+    <C:comp-filter name=\"VCALENDAR\">\r\n\
+      <C:comp-filter name=\"VEVENT\">\r\n\
+        <C:time-range start=\"{}\" end=\"{}\"/>\r\n\
+      </C:comp-filter>\r\n\
+    </C:comp-filter>\r\n\
+  </C:filter>\r\n\
+</C:calendar-query>\r\n",
+        start_utc.trim(),
+        end_utc.trim()
+    );
+    format!(
+        "REPORT {} HTTP/1.1\r\n\
+Host: {}\r\n\
+User-Agent: WMOS-CalDAV/80.0\r\n\
+Depth: 1\r\n\
+Content-Type: application/xml; charset=\"utf-8\"\r\n\
+Content-Length: {}\r\n\
+Connection: close\r\n\r\n\
+{}",
+        path,
+        host.trim(),
+        xml_body.len(),
+        xml_body
+    )
+}
+
+/// Builds an RFC 4791 §5.3.2 CalDAV `PUT` HTTP/1.1 request with optional `If-Match` / `If-None-Match` concurrency guard.
+pub fn build_caldav_put_ics_request(
+    host: &str,
+    href: &str,
+    etag: Option<&str>,
+    ics_body: &str,
+) -> String {
+    let path = if href.starts_with('/') {
+        String::from(href)
+    } else {
+        format!("/{}", href)
+    };
+    let cond_hdr = match etag.map(str::trim).filter(|e| !e.is_empty()) {
+        Some(et) => format!("If-Match: {}\r\n", et),
+        None => String::from("If-None-Match: *\r\n"),
+    };
+    format!(
+        "PUT {} HTTP/1.1\r\n\
+Host: {}\r\n\
+User-Agent: WMOS-CalDAV/80.0\r\n\
+Content-Type: text/calendar; charset=\"utf-8\"\r\n\
+{}Content-Length: {}\r\n\
+Connection: close\r\n\r\n\
+{}",
+        path,
+        host.trim(),
+        cond_hdr,
+        ics_body.len(),
+        ics_body
+    )
+}
+
+fn unescape_xml_entities(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("<![CDATA[")
+        .and_then(|s| s.strip_suffix("]]>"))
+    {
+        return String::from(inner);
+    }
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"<![CDATA[") {
+            let start = i + 9;
+            if let Some(end_rel) = raw[start..].find("]]>") {
+                out.push_str(&raw[start..start + end_rel]);
+                i = start + end_rel + 3;
+                continue;
+            }
+        }
+        if bytes[i] == b'&' {
+            if let Some(semi_rel) = raw[i + 1..].find(';') {
+                let ent = &raw[i + 1..i + 1 + semi_rel];
+                let replaced = if ent.eq_ignore_ascii_case("lt") {
+                    Some('<')
+                } else if ent.eq_ignore_ascii_case("gt") {
+                    Some('>')
+                } else if ent.eq_ignore_ascii_case("amp") {
+                    Some('&')
+                } else if ent.eq_ignore_ascii_case("quot") {
+                    Some('"')
+                } else if ent.eq_ignore_ascii_case("apos") {
+                    Some('\'')
+                } else if let Some(hex) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X"))
+                {
+                    u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+                } else if let Some(dec) = ent.strip_prefix('#') {
+                    dec.parse::<u32>().ok().and_then(char::from_u32)
+                } else {
+                    None
+                };
+                if let Some(ch) = replaced {
+                    out.push(ch);
+                    i += 2 + semi_rel;
+                    continue;
+                }
+            }
+        }
+        let ch = raw[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn find_xml_local_tag(src: &str, local_name: &str, from: usize) -> Option<(usize, usize, usize)> {
+    let bytes = src.as_bytes();
+    let mut pos = from;
+    while pos < bytes.len() {
+        let Some(lt_rel) = src[pos..].find('<') else {
+            return None;
+        };
+        let lt = pos + lt_rel;
+        if src[lt..].starts_with("<!--") {
+            if let Some(end_c) = src[lt + 4..].find("-->") {
+                pos = lt + 7 + end_c;
+                continue;
+            }
+            return None;
+        }
+        if src[lt..].starts_with("<![CDATA[") {
+            if let Some(end_cd) = src[lt + 9..].find("]]>") {
+                pos = lt + 12 + end_cd;
+                continue;
+            }
+            return None;
+        }
+        let Some(gt_rel) = src[lt + 1..].find('>') else {
+            return None;
+        };
+        let gt = lt + 1 + gt_rel;
+        let tag_inside = src[lt + 1..gt].trim();
+        pos = gt + 1;
+        if tag_inside.starts_with('/') || tag_inside.starts_with('?') || tag_inside.starts_with('!') || tag_inside.ends_with('/') {
+            continue;
+        }
+        let qname = tag_inside
+            .split(|c: char| c.is_ascii_whitespace())
+            .next()
+            .unwrap_or("");
+        let local = qname.rsplit(':').next().unwrap_or(qname);
+        if !local.eq_ignore_ascii_case(local_name) {
+            continue;
+        }
+        // Locate matching closing tag `</...local_name>`
+        let mut scan = gt + 1;
+        while scan < bytes.len() {
+            let Some(clt_rel) = src[scan..].find("</") else {
+                return None;
+            };
+            let clt = scan + clt_rel;
+            if src[scan..clt].contains("<![CDATA[") {
+                if let Some(cd_rel) = src[scan..].find("<![CDATA[") {
+                    let cd_start = scan + cd_rel + 9;
+                    if let Some(cd_end) = src[cd_start..].find("]]>") {
+                        if cd_start + cd_end > clt {
+                            scan = cd_start + cd_end + 3;
+                            continue;
+                        }
+                    }
+                }
+            }
+            let Some(cgt_rel) = src[clt + 2..].find('>') else {
+                return None;
+            };
+            let cgt = clt + 2 + cgt_rel;
+            let close_qname = src[clt + 2..cgt].trim();
+            let close_local = close_qname.rsplit(':').next().unwrap_or(close_qname);
+            if close_local.eq_ignore_ascii_case(local_name) {
+                return Some((gt + 1, clt, cgt + 1));
+            }
+            scan = cgt + 1;
+        }
+        return None;
+    }
+    None
+}
+
+/// Parses an RFC 4791 `<d:multistatus>` XML payload and extracts `(href, etag, calendar_data_ics)` tuples.
+pub fn parse_caldav_multistatus_xml(xml: &str) -> Vec<(String, String, String)> {
+    let mut results = Vec::new();
+    let scope = match find_xml_local_tag(xml, "multistatus", 0) {
+        Some((s, e, _)) => &xml[s..e],
+        None => xml,
+    };
+    let mut cursor = 0usize;
+    while let Some((r_start, r_end, r_after)) = find_xml_local_tag(scope, "response", cursor) {
+        cursor = r_after;
+        let resp_xml = &scope[r_start..r_end];
+        let href = find_xml_local_tag(resp_xml, "href", 0)
+            .map(|(s, e, _)| String::from(unescape_xml_entities(&resp_xml[s..e]).trim()))
+            .unwrap_or_default();
+        let etag = find_xml_local_tag(resp_xml, "getetag", 0)
+            .map(|(s, e, _)| String::from(unescape_xml_entities(&resp_xml[s..e]).trim()))
+            .unwrap_or_default();
+        let cal_data = find_xml_local_tag(resp_xml, "calendar-data", 0)
+            .map(|(s, e, _)| {
+                let unesc = unescape_xml_entities(&resp_xml[s..e]);
+                String::from(unesc.trim())
+            })
+            .unwrap_or_default();
+        if !cal_data.is_empty() {
+            results.push((href, etag, cal_data));
+        }
+    }
+    results
+}
+
+/// Two-way CalDAV UID merge & deduplication statistics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CalDavSyncStats {
+    pub resources_parsed: usize,
+    pub inserted: usize,
+    pub updated: usize,
+}
+
+fn parse_wmos_local_uid(uid: &str) -> Option<u32> {
+    let rest = uid.strip_prefix("wmos-cal-")?;
+    let num_part = rest.split('@').next()?;
+    num_part.parse::<u32>().ok()
+}
+
+/// Merges a CalDAV `<d:multistatus>` XML response into the live Calendar store, deduplicating by RFC 5545 `UID`.
+pub fn merge_caldav_multistatus_into_calendar(xml: &str) -> CalDavSyncStats {
+    let resources = parse_caldav_multistatus_xml(xml);
+    let mut inserted = 0usize;
+    let mut updated = 0usize;
+
+    let snapshot = {
+        let mut g = Guard::acquire(&CAL);
+        let st = g.state_mut();
+        for (_href, etag, ics_blob) in &resources {
+            let parsed_events = import_icalendar_ics(ics_blob);
+            for ev in parsed_events {
+                let recur_mode = ev.rrule.map_or(RECUR_NONE, |r| r.freq.to_recur_mode());
+                let existing_id = st
+                    .uid_map
+                    .get(&ev.uid)
+                    .map(|(id, _)| *id)
+                    .or_else(|| {
+                        parse_wmos_local_uid(&ev.uid)
+                            .filter(|&cid| st.items.iter().any(|it| it.id == cid))
+                    });
+
+                if let Some(eid) = existing_id {
+                    if let Some(slot) = st.items.iter_mut().find(|it| it.id == eid) {
+                        slot.year = ev.year;
+                        slot.month = ev.month;
+                        slot.day = ev.day;
+                        slot.title = ev.summary.clone();
+                        slot.done = ev.done;
+                        slot.start_min = ev.start_min;
+                        slot.duration_min = ev.duration_min.clamp(15, 480);
+                        slot.category = ev.category.min(3);
+                        slot.priority = ev.priority.min(3);
+                        slot.recur = recur_mode;
+                        st.uid_map.insert(ev.uid, (eid, etag.clone()));
+                        st.dirty = true;
+                        updated += 1;
+                        continue;
+                    }
+                }
+
+                if st.items.len() < MAX_REMINDERS {
+                    let id = st.next_id;
+                    st.next_id = st.next_id.saturating_add(1);
+                    st.items.push(ReminderItem {
+                        id,
+                        year: ev.year,
+                        month: ev.month,
+                        day: ev.day,
+                        title: ev.summary.clone(),
+                        done: ev.done,
+                        start_min: ev.start_min,
+                        duration_min: ev.duration_min.clamp(15, 480),
+                        category: ev.category.min(3),
+                        priority: ev.priority.min(3),
+                        recur: recur_mode,
+                    });
+                    st.uid_map.insert(ev.uid, (id, etag.clone()));
+                    st.dirty = true;
+                    inserted += 1;
+                }
+            }
+        }
+        if inserted > 0 || updated > 0 {
+            Some(st.items.clone())
+        } else {
+            None
+        }
+    };
+
+    if let Some(ref snap) = snapshot {
+        save_to_disk_unlocked(snap);
+    }
+
+    CalDavSyncStats {
+        resources_parsed: resources.len(),
+        inserted,
+        updated,
+    }
+}
+
+/// Live CalDAV `REPORT` fetch + two-way `UID` merge over TCP or TLS 1.3/1.2 when network is up.
+#[allow(dead_code)]
+pub fn sync_caldav_live(
+    host: &str,
+    port: u16,
+    use_tls: bool,
+    cal_path: &str,
+    start_utc: &str,
+    end_utc: &str,
+) -> Result<CalDavSyncStats, &'static str> {
+    if !crate::net::is_up() {
+        return Err("Network interface is offline");
+    }
+    let (clean_host, ip, _) = crate::net::resolve_host(host)?;
+    let req = build_caldav_report_request(&clean_host, cal_path, start_utc, end_utc);
+    let raw = if use_tls {
+        let mut tls = crate::net::tls::TlsStream::connect(ip, port, &clean_host)?;
+        tls.write_all(req.as_bytes())?;
+        let resp = tls.read_to_end(256 * 1024, 240);
+        tls.close();
+        resp
+    } else {
+        let mut tcp = crate::net::tcp::TcpStream::connect(ip, port)?;
+        tcp.send_all(req.as_bytes())?;
+        let resp = tcp.recv_some(16, 240)?;
+        tcp.close();
+        resp
+    };
+    let text = String::from_utf8_lossy(&raw);
+    let xml_body = match text.find("\r\n\r\n") {
+        Some(idx) => &text[idx + 4..],
+        None => text.as_ref(),
+    };
+    Ok(merge_caldav_multistatus_into_calendar(xml_body))
+}
+
+/// Wave 3 (`v80.0.0`) self-test for RFC 5545 iCalendar (`.ics`) & RFC 4791 CalDAV two-way sync.
+pub fn caldav_ics_v80_selftest() -> bool {
+    // 1. Export & import round-trip with escaped punctuation, newlines, RRULE, and VALARM -PT15M
+    let ev1 = ParsedIcsEvent {
+        uid: String::from("caldav-ev-1001@wmos.dev"),
+        year: 2026,
+        month: 12,
+        day: 25,
+        start_min: Some(9 * 60 + 30),
+        end_year: 2026,
+        end_month: 12,
+        end_day: 25,
+        end_min: Some(10 * 60 + 45),
+        duration_min: 75,
+        summary: String::from("Wave 3 Review, Sync; Architecture"),
+        description: String::from("Agenda:\n1. RFC 5545 iCalendar\n2. RFC 4791 CalDAV, ETag; UID"),
+        location: String::from("Cupertino, Bldg 4; Room 12"),
+        rrule: Some(IcsRrule {
+            freq: IcsFreq::Weekly,
+            count: Some(6),
+            interval: 2,
+        }),
+        alarm_trigger_mins: Some(-15),
+        category: CAT_WORK,
+        priority: 3,
+        done: false,
+    };
+    let ev2 = ParsedIcsEvent {
+        uid: String::from("caldav-ev-1002@wmos.dev"),
+        year: 2026,
+        month: 12,
+        day: 31,
+        start_min: None,
+        end_year: 2027,
+        end_month: 1,
+        end_day: 1,
+        end_min: None,
+        duration_min: 60,
+        summary: String::from("Annual Milestone Freeze"),
+        description: String::from("Full-day release milestone"),
+        location: String::from("Shanghai HQ"),
+        rrule: Some(IcsRrule {
+            freq: IcsFreq::Yearly,
+            count: None,
+            interval: 1,
+        }),
+        alarm_trigger_mins: None,
+        category: CAT_URGENT,
+        priority: 2,
+        done: true,
+    };
+
+    let exported = export_icalendar_ics(&[ev1.clone(), ev2.clone()]);
+    if !exported.contains("BEGIN:VCALENDAR\r\n")
+        || !exported.contains("VERSION:2.0\r\n")
+        || !exported.contains("PRODID:-//WMOS//Calendar//CN\r\n")
+        || !exported.contains("RRULE:FREQ=WEEKLY;COUNT=6;INTERVAL=2\r\n")
+        || !exported.contains("TRIGGER:-PT15M\r\n")
+    {
+        return false;
+    }
+
+    // Also verify explicit RFC 5545 CRLF-space line unfolding on manually folded input
+    let folded_sample = "BEGIN:VCALENDAR\r\n\
+VERSION:2.0\r\n\
+PRODID:-//WMOS//Calendar//CN\r\n\
+BEGIN:VEVENT\r\n\
+UID:folded-uid-77@wmos.dev\r\n\
+DTSTART:20261226T140000Z\r\n\
+DTEND:20261226T150000Z\r\n\
+SUMMARY:Folded Line\\, Semicolon\\; And\r\n Continuation Segment\r\n\
+DESCRIPTION:Line1\\nLine2\r\n \\,Continued\r\n\
+LOCATION:Lab\\; East\r\n\
+RRULE:FREQ=MONTHLY;COUNT=12;INTERVAL=1\r\n\
+BEGIN:VALARM\r\n\
+ACTION:DISPLAY\r\n\
+DESCRIPTION:Alarm Inner Text\r\n\
+TRIGGER:-PT15M\r\n\
+END:VALARM\r\n\
+END:VEVENT\r\n\
+END:VCALENDAR\r\n";
+
+    let rt = import_icalendar_ics(&exported);
+    let folded_parsed = import_icalendar_ics(folded_sample);
+    if rt.len() != 2
+        || rt[0].uid != ev1.uid
+        || rt[0].summary != ev1.summary
+        || rt[0].description != ev1.description
+        || rt[0].location != ev1.location
+        || rt[0].start_min != Some(9 * 60 + 30)
+        || rt[0].duration_min != 75
+        || rt[0].rrule != ev1.rrule
+        || rt[0].alarm_trigger_mins != Some(-15)
+        || rt[1].start_min.is_none()
+        || !rt[1].done
+        || rt[1].rrule
+            != Some(IcsRrule {
+                freq: IcsFreq::Yearly,
+                count: None,
+                interval: 1,
+            })
+    {
+        return false;
+    }
+
+    if folded_parsed.len() != 1
+        || folded_parsed[0].summary != "Folded Line, Semicolon; AndContinuation Segment"
+        || folded_parsed[0].description != "Line1\nLine2,Continued"
+        || folded_parsed[0].location != "Lab; East"
+        || folded_parsed[0].alarm_trigger_mins != Some(-15)
+    {
+        return false;
+    }
+
+    // Also verify ReminderItem slice export compatibility
+    let rem_ics = export_icalendar_ics(&list_reminders());
+    if !rem_ics.contains("PRODID:-//WMOS//Calendar//CN\r\n") {
+        return false;
+    }
+
+    // 2. RFC 4791 CalDAV REPORT & PUT HTTP builders
+    let report_req = build_caldav_report_request(
+        "caldav.wmos.dev",
+        "/calendars/wmos/work/",
+        "20261201T000000Z",
+        "20261231T235959Z",
+    );
+    let put_req = build_caldav_put_ics_request(
+        "caldav.wmos.dev",
+        "/calendars/wmos/work/ev1001.ics",
+        Some("\"etag-v1\""),
+        &exported,
+    );
+    if !report_req.starts_with("REPORT /calendars/wmos/work/ HTTP/1.1\r\n")
+        || !report_req.contains("Depth: 1\r\n")
+        || !report_req.contains("<C:time-range start=\"20261201T000000Z\" end=\"20261231T235959Z\"/>")
+        || !put_req.starts_with("PUT /calendars/wmos/work/ev1001.ics HTTP/1.1\r\n")
+        || !put_req.contains("If-Match: \"etag-v1\"\r\n")
+        || !put_req.contains("Content-Type: text/calendar")
+    {
+        return false;
+    }
+
+    // 3. RFC 4791 <d:multistatus> XML parse & two-way UID merge/dedup into Calendar
+    let xml_wave1 = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n\
+<d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">\r\n\
+  <d:response>\r\n\
+    <d:href>/calendars/wmos/sync-a.ics</d:href>\r\n\
+    <d:propstat>\r\n\
+      <d:prop>\r\n\
+        <d:getetag>&quot;etag-a1&quot;</d:getetag>\r\n\
+        <c:calendar-data>BEGIN:VCALENDAR&#13;&#10;VERSION:2.0&#13;&#10;PRODID:-//WMOS//Calendar//CN&#13;&#10;BEGIN:VEVENT&#13;&#10;UID:caldav-sync-alpha@wmos.dev&#13;&#10;DTSTART:20261227T100000Z&#13;&#10;DTEND:20261227T110000Z&#13;&#10;SUMMARY:CalDAV Alpha Sync v1&#13;&#10;RRULE:FREQ=DAILY;INTERVAL=1&#13;&#10;BEGIN:VALARM&#13;&#10;ACTION:DISPLAY&#13;&#10;TRIGGER:-PT15M&#13;&#10;END:VALARM&#13;&#10;END:VEVENT&#13;&#10;END:VCALENDAR</c:calendar-data>\r\n\
+      </d:prop>\r\n\
+      <d:status>HTTP/1.1 200 OK</d:status>\r\n\
+    </d:propstat>\r\n\
+  </d:response>\r\n\
+  <d:response>\r\n\
+    <d:href>/calendars/wmos/sync-b.ics</d:href>\r\n\
+    <d:propstat>\r\n\
+      <d:prop>\r\n\
+        <d:getetag>\"etag-b1\"</d:getetag>\r\n\
+        <c:calendar-data><![CDATA[BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//WMOS//Calendar//CN\r\nBEGIN:VEVENT\r\nUID:caldav-sync-beta@wmos.dev\r\nDTSTART:20261228T160000Z\r\nDTEND:20261228T173000Z\r\nSUMMARY:CalDAV Beta Planning\r\nEND:VEVENT\r\nEND:VCALENDAR]]></c:calendar-data>\r\n\
+      </d:prop>\r\n\
+    </d:propstat>\r\n\
+  </d:response>\r\n\
+</d:multistatus>";
+
+    let xml_wave2_update = "<d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">\
+<d:response>\
+<d:href>/calendars/wmos/sync-a.ics</d:href>\
+<d:propstat><d:prop>\
+<d:getetag>\"etag-a2\"</d:getetag>\
+<c:calendar-data>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//WMOS//Calendar//CN\r\nBEGIN:VEVENT\r\nUID:caldav-sync-alpha@wmos.dev\r\nDTSTART:20261227T103000Z\r\nDTEND:20261227T113000Z\r\nSUMMARY:CalDAV Alpha Sync v2 Updated\r\nEND:VEVENT\r\nEND:VCALENDAR</c:calendar-data>\
+</d:prop></d:propstat>\
+</d:response>\
+</d:multistatus>";
+
+    let parsed_xml = parse_caldav_multistatus_xml(xml_wave1);
+    if parsed_xml.len() != 2
+        || parsed_xml[0].0 != "/calendars/wmos/sync-a.ics"
+        || parsed_xml[0].1 != "\"etag-a1\""
+        || parsed_xml[1].0 != "/calendars/wmos/sync-b.ics"
+    {
+        return false;
+    }
+
+    // Snapshot global Calendar state before testing live merge/dedup, then restore cleanly
+    let (saved_next_id, saved_items, saved_uid_map) = {
+        let mut g = Guard::acquire(&CAL);
+        let st = g.state_mut();
+        (st.next_id, st.items.clone(), st.uid_map.clone())
+    };
+
+    let count_before = saved_items.len();
+    let stats1 = merge_caldav_multistatus_into_calendar(xml_wave1);
+    let count_after_1 = list_reminders().len();
+    let stats2 = merge_caldav_multistatus_into_calendar(xml_wave2_update);
+    let items_after_2 = list_reminders();
+    let updated_hit = items_after_2.iter().any(|it| {
+        it.title == "CalDAV Alpha Sync v2 Updated" && it.start_min == Some(10 * 60 + 30)
+    });
+
+    {
+        let mut g = Guard::acquire(&CAL);
+        let st = g.state_mut();
+        st.next_id = saved_next_id;
+        st.items = saved_items;
+        st.uid_map = saved_uid_map;
+    }
+
+    stats1.resources_parsed == 2
+        && stats1.inserted == 2
+        && stats1.updated == 0
+        && count_after_1 == count_before + 2
+        && stats2.resources_parsed == 1
+        && stats2.inserted == 0
+        && stats2.updated == 1
+        && items_after_2.len() == count_before + 2
+        && updated_hit
 }

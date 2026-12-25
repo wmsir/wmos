@@ -1388,7 +1388,7 @@ pub fn ime_selftest() -> bool {
     PinyinIme::ime_selftest()
 }
 
-/// Runs the v79.0.0 IME Pro self-test covering multi-syllable phrase & sentence lookup,
+/// Runs the v80.0.0 IME Pro self-test covering multi-syllable phrase & sentence lookup,
 /// frequency-adaptive user dictionary learning + `/disk/ime_user.dict` codec, Xiaohe Shuangpin
 /// decoding, smart CJK punctuation pairing, and full regression verification of `ime_selftest`.
 #[allow(dead_code)]
@@ -2428,7 +2428,7 @@ impl PinyinIme {
         true
     }
 
-    /// Verifies v79.0.0 IME Pro upgrades: 80+ multi-syllable phrases + sentence segmentation,
+    /// Verifies v80.0.0 IME Pro upgrades: 80+ multi-syllable phrases + sentence segmentation,
     /// frequency-adaptive user dictionary learning & `/disk/ime_user.dict` codec, Xiaohe Shuangpin
     /// decoding, smart CJK punctuation pairing, and full `ime_selftest()` backward compatibility.
     #[allow(dead_code)]

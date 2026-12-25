@@ -18,6 +18,26 @@
 
 ---
 
+## [v80.0.0] - 2026-12-26 (Wave 3 App Ecosystem, Live Internet Protocols & Commercial Production Ops: Linux ABI io_uring/inotify/SCM_RIGHTS+memfd/AF_NETLINK, Win64 PE32+ & Android APK/DEX Sandbox Containers, Live SMTP/IMAP4rev1/CalDAV/Open-Meteo/OSM/Multi-Account Chat, UEFI Secure Boot PE32+ Authenticode Signer, SQLite-WAL HA Cloud & NTFS/JBD2 Power-Loss Hardening)
+
+- **变更类型**：`feat` / `syscall` / `user` / `gfx` / `fs` / `installer` / `tools` / `deploy` / `ci` / `docs`
+- **改动文件**：
+  - `E1-Linux-ABI-v80`：`kernel/src/arch/syscall.rs`、`kernel/src/fs/procfs.rs`
+  - `E2-Win64-PE-Android-APK-VM`：`kernel/src/user/{pe_apk,mod}.rs`、`kernel/src/shell.rs`
+  - `E3-Live-Internet-Protocol-Apps`：`kernel/src/gfx/{apple_suite,calendar,chat}.rs`
+  - `E4-UEFI-Authenticode-SecureBoot`：`tools/wmos_uefi_authenticode.py`、`scripts/build-images.sh`
+  - `E5-Prod-HA-Cloud-NTFS-JBD2`：`tools/wmos_prod_cloud_ha.py`、`deploy/docker-compose.prod.yml`、`tools/wmos_ntfs_powerloss_burnin.py`、`kernel/src/{installer,fs/fsck}.rs`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/verify-qemu.sh`、`.github/workflows/build.yml`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `80.0.0` / `26M8000`
+- **变更摘要**：
+  - **Linux ABI 深度扩展与跨生态 Win64 PE / Android APK 沙箱容器（`syscall.rs`、`procfs.rs`、`pe_apk.rs`、`shell.rs`）**：补齐 `io_uring` (`425..427` SQE/CQE 共享环)、`inotify` (`294/254/255`)、`memfd_create` 文件密封、`AF_UNIX` `SCM_RIGHTS` 描述符传递、`AF_NETLINK` (`RTM_GETLINK`/`RTM_GETADDR`) 与 `eventfd2`/`signalfd4`/`timerfd`；新增 Windows PE32+ (`.exe` 重定位 + Win32 `KERNEL32`/`USER32` IAT 桥接，`pe-run`/`wine-lite`) 与 Android `.apk`/`classes.dex` Dalvik 字节码虚拟机沙箱 (`apk-run`)。
+  - **默认应用接入真实标准互联网协议（`apple_suite.rs`、`calendar.rs`、`chat.rs`）**：邮件接入 RFC 5321 ESMTP + RFC 3501 IMAP4rev1 字面量收件同步、日历接入 RFC 5545 `.ics` / RFC 4791 CalDAV 双向同步、天气接入 Open-Meteo HTTPS JSON 纯整数十分位解析、地图接入 172 项 Q30 墨卡托 OSM XYZ 瓦片 16 槽 LRU 缓存、聊天支持多账号 HMAC 会话与持久化离线发件队列。
+  - **UEFI Secure Boot Authenticode 签名、生产高可用云与 NTFS 双系统无损缩容 / 200 轮掉电 JBD2 烤机（`wmos_uefi_authenticode.py`、`build-images.sh`、`wmos_prod_cloud_ha.py`、`docker-compose.prod.yml`、`wmos_ntfs_powerloss_burnin.py`、`installer.rs`、`fsck.rs`）**：构建镜像时自动对 `BOOTX64.EFI` 嵌入标准 PE32+ Authenticode PKCS#7 签名并输出 `PK/KEK/db.esl` MOK 套件；配套 SQLite-WAL 商店 `206 Range` CDN + `WMDELTA2` 灰度熔断 OTA + `WMOS-SYNC2:` 乐观锁零知识库 + `WMOSDUMP1` 自动崩溃符号化，以及 NTFS `$Boot`/`$Bitmap` 无损缩容、`WMBCDKP1` GPT+BCD 一键回滚胶囊与突发掉电 JBD2 零损坏自测；新增 `h29_v80` 聚合自检。
+- **验证结果**：
+  - 本地门禁：`V80_X64_RC=0 V80_X64_WARN=0`、`V80_ARM64_CORE_RC=0 V80_ARM64_ALL_RC=0`、`WMOS_UEFI_AUTHENTICODE_SELFTEST_PASS`、`WMOS_PROD_CLOUD_HA_SELFTEST_PASS`、`WMOS_NTFS_POWERLOSS_SELFTEST_PASS`、`SH_CR_TOTAL=0`、`wmos_redteam_audit.py` **OVERALL VERDICT: PASS**（236 Rust 文件 / 393,329 行、`f32/f64=0`、`verify_user_=72`、`15/15 PASS`）。
+  - 8 阶段双架构 CI 与 6 屏视觉终审：待本轮 CI 与视觉终审完成后回填精确数据与运行链接。
+
+---
+
 ## [v79.0.0] - 2026-12-26 (Wave 2 Bare-Metal Silicon Display/Wi-Fi/ACPI DSDT Stack & Native Mobile ARM64 Hardware HAL: Intel Gen9/Xe & AMD DCN VSync + 64x64 HW Cursor + DP/CEA-861 HPD, WMFWBND1 Firmware DMA + 802.11ax HE + WPA2/WPA3 4-Way EAPOL + BT HCI Patch/mSBC, Laptop DSDT AML Dynamic Evaluator + S3 RLE/CRC32 VRAM Vault, ARM64 Snapdragon/Dimensity/RK3588 FDT + MIPI-DSI + 10-Point Multi-Touch + SDHCI/UFS + PMIC + 5G QMI)
 
 - **变更类型**：`feat` / `drivers` / `arch` / `gfx` / `arm64` / `tools` / `ci` / `docs`

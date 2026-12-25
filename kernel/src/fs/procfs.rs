@@ -22,7 +22,7 @@ use crate::user::proc::{self, ProcInfo, ProcState};
 /// Static Linux-compatible kernel version banner reported by `/proc/version`.
 #[allow(dead_code)]
 pub const PROC_VERSION: &str =
-    "Linux version 6.1.0-wmos (WMOS v79.0.0 x86_64 SMP) #1 SMP PREEMPT\n";
+    "Linux version 6.1.0-wmos (WMOS v80.0.0 x86_64 SMP) #1 SMP PREEMPT\n";
 
 /// Kernel release string reported by `/sys/kernel/osrelease`.
 #[allow(dead_code)]
@@ -30,7 +30,19 @@ pub const SYS_OSRELEASE: &str = "6.1.0-wmos\n";
 
 /// DMI product name reported by `/sys/class/dmi/id/product_name`.
 #[allow(dead_code)]
-pub const SYS_DMI_PRODUCT_NAME: &str = "WMOS Commercial Workstation v79.0.0\n";
+pub const SYS_DMI_PRODUCT_NAME: &str = "WMOS Commercial Workstation v80.0.0\n";
+
+/// Kernel sysctl `/proc/sys/kernel/io_uring_disabled` (`0` = enabled).
+#[allow(dead_code)]
+pub const PROC_IO_URING_DISABLED: &str = "0\n";
+
+/// Kernel sysctl `/proc/sys/fs/inotify/max_user_watches`.
+#[allow(dead_code)]
+pub const PROC_INOTIFY_MAX_USER_WATCHES: &str = "65536\n";
+
+/// Kernel sysctl `/proc/sys/fs/inotify/max_user_instances`.
+#[allow(dead_code)]
+pub const PROC_INOTIFY_MAX_USER_INSTANCES: &str = "128\n";
 
 const DEFAULT_ZERO_READ_LEN: usize = 64;
 const DEFAULT_URANDOM_READ_LEN: usize = 32;
@@ -785,6 +797,14 @@ pub fn read_virtual(path: &str) -> Option<Vec<u8>> {
             "loadavg" => Some(gen_proc_loadavg().into_bytes()),
             "self/status" => Some(gen_proc_self_status().into_bytes()),
             "self/cmdline" => Some(gen_proc_self_cmdline()),
+            "sys/kernel/io_uring_disabled" => Some(PROC_IO_URING_DISABLED.as_bytes().to_vec()),
+            "sys/fs/inotify/max_user_watches" => {
+                Some(PROC_INOTIFY_MAX_USER_WATCHES.as_bytes().to_vec())
+            }
+            "sys/fs/inotify/max_user_instances" => {
+                Some(PROC_INOTIFY_MAX_USER_INSTANCES.as_bytes().to_vec())
+            }
+            "net/netlink" => Some(crate::arch::syscall::format_proc_net_netlink().into_bytes()),
             _ => {
                 let (pid_str, leaf) = rest.split_once('/')?;
                 if leaf.contains('/') {
@@ -802,7 +822,7 @@ pub fn read_virtual(path: &str) -> Option<Vec<u8>> {
             "class/dmi/id/bios_vendor" => Some(b"Limine UEFI/BIOS\n".to_vec()),
             "kernel/osrelease" => Some(SYS_OSRELEASE.as_bytes().to_vec()),
             "kernel/ostype" => Some(b"Linux\n".to_vec()),
-            "kernel/version" => Some(b"#1 SMP PREEMPT WMOS v79.0.0\n".to_vec()),
+            "kernel/version" => Some(b"#1 SMP PREEMPT WMOS v80.0.0\n".to_vec()),
             "devices/system/cpu/online" => {
                 let mut s = current_cpu_online_range();
                 s.push('\n');
@@ -842,8 +862,10 @@ pub fn list_dir(path: &str) -> Option<Vec<String>> {
                 String::from("loadavg"),
                 String::from("meminfo"),
                 String::from("mounts"),
+                String::from("net"),
                 String::from("self"),
                 String::from("stat"),
+                String::from("sys"),
                 String::from("uptime"),
                 String::from("version"),
             ];
@@ -858,7 +880,15 @@ pub fn list_dir(path: &str) -> Option<Vec<String>> {
             }
             Some(entries)
         }
+        "proc/net" => Some(vec![String::from("netlink")]),
         "proc/self" => Some(vec![String::from("cmdline"), String::from("status")]),
+        "proc/sys" => Some(vec![String::from("fs"), String::from("kernel")]),
+        "proc/sys/kernel" => Some(vec![String::from("io_uring_disabled")]),
+        "proc/sys/fs" => Some(vec![String::from("inotify")]),
+        "proc/sys/fs/inotify" => Some(vec![
+            String::from("max_user_instances"),
+            String::from("max_user_watches"),
+        ]),
         "sys" => Some(vec![
             String::from("class"),
             String::from("devices"),
@@ -1050,7 +1080,33 @@ pub fn procfs_selftest() -> bool {
         return false;
     }
 
-    // 7. Directory listings for /proc, /sys, and /dev
+    // 7. /proc/sys/* and /proc/net/netlink
+    if read_virtual("/proc/sys/kernel/io_uring_disabled").as_deref()
+        != Some(PROC_IO_URING_DISABLED.as_bytes())
+    {
+        return false;
+    }
+    if read_virtual("/proc/sys/fs/inotify/max_user_watches").as_deref()
+        != Some(PROC_INOTIFY_MAX_USER_WATCHES.as_bytes())
+    {
+        return false;
+    }
+    if read_virtual("/proc/sys/fs/inotify/max_user_instances").as_deref()
+        != Some(PROC_INOTIFY_MAX_USER_INSTANCES.as_bytes())
+    {
+        return false;
+    }
+    let Some(nl_bytes) = read_virtual("/proc/net/netlink") else {
+        return false;
+    };
+    let Ok(nl_str) = core::str::from_utf8(&nl_bytes) else {
+        return false;
+    };
+    if !nl_str.starts_with("sk       Eth Pid") {
+        return false;
+    }
+
+    // 8. Directory listings for /proc, /sys, and /dev
     let Some(proc_entries) = list_dir("/proc") else {
         return false;
     };

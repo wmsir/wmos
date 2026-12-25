@@ -1948,7 +1948,7 @@ pub fn hw_display_power_v76_selftest() -> bool {
 }
 
 // ============================================================================
-// Tear-Free VSync Pacer, Hardware Cursor Plane Fast-Path & Hotplug (v79.0.0)
+// Tear-Free VSync Pacer, Hardware Cursor Plane Fast-Path & Hotplug (v80.0.0)
 // ============================================================================
 
 /// Desktop dirty-tile side dimension in pixels (`64x64` tiles; `64 * 32 = 2048` tiles cover 4K UHD).

@@ -43,8 +43,8 @@ use super::linux_sys;
 use super::{format_human_size, glob_match, CompatResult, ShellContext, ShellOut};
 
 const PRODUCT_NAME: &str = "WMOS (macOS Sequoia Compatible)";
-const PRODUCT_VERSION: &str = "79.0.0";
-const BUILD_VERSION: &str = "26M7900";
+const PRODUCT_VERSION: &str = "80.0.0";
+const BUILD_VERSION: &str = "26M8000";
 const PRODUCT_VERSION_EXTRA: &str = "(Sequoia 15.4)";
 const CLT_PATH: &str = "/Library/Developer/CommandLineTools";
 const XCODE_SELECT_VER: &str = "xcode-select version 2409 (WMOS TinyCC C99)";

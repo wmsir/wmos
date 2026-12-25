@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-pub(crate) const COMMANDS: [&str; 206] = [
+pub(crate) const COMMANDS: [&str; 209] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -60,7 +60,7 @@ pub(crate) const COMMANDS: [&str; 206] = [
     "dpkg", "hdiutil", "xdg-open", "gsettings", "feh", "osascript", "locale", "lang", "launchpad",
     "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node",
     "useradd", "userdel", "passwd", "su", "sudo", "lock", "audit", "keychain", "privacy", "superdev",
-    "airdrop", "drop", "ime", "microvm", "prefs",
+    "airdrop", "drop", "ime", "microvm", "prefs", "pe-run", "wine-lite", "apk-run",
 ];
 
 pub(crate) const EXTRA_BUILTINS: [&str; 6] = ["spotlight", "ffprobe", "echo", "clear", "reboot", "poweroff"];
@@ -192,7 +192,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v79.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v80.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1881,13 +1881,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        format!("WMOS {} 79.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat", host),
+                        format!("WMOS {} 80.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat", host),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("79.0.0"), color::TERM_GREEN));
+                    out.push((String::from("80.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1898,8 +1898,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 79.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M7900"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 80.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M8000"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -2158,6 +2158,8 @@ impl TerminalState {
                     "netauto" => "netauto - verify auto-DHCP, e1000/e1000e RAL0/EERD, PCnet32 DWIO, and TLS 1.2 fallback",
                     "microvm" => "microvm [status|test|chrome [url]|boot|start [ram_mib]|stop|nav <url>] - real HW VT-x/AMD-V Linux Chrome MicroVM",
             "prefs" => "prefs [show|set <key> <value>|reset|selftest] - persistent system preferences (/disk/wmos-prefs.cfg)",
+                    "pe-run" | "wine-lite" => "pe-run <--demo [msg]|--emit-demo <path>|--selftest|<file.exe> [args...]> - Windows PE32+ (.exe) Win32 container (alias: wine-lite)",
+                    "apk-run" => "apk-run <--demo [pkg] [banner]|--emit-demo <path>|--selftest|<file.apk>> - Android .apk/classes.dex Dalvik container sandbox",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -2173,7 +2175,7 @@ impl TerminalState {
                 let host = crate::prefs::get().hostname;
                 out.push((format!("  __      ____  __  ___  ___   | wmos@{}", host), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v79.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v80.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2660,7 +2662,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v79.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v80.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2802,7 +2804,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v79.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v80.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2866,7 +2868,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v79.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v80.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -3559,7 +3561,7 @@ impl TerminalState {
                         let ok = crate::gfx::apps::text_editor_v70_selftest();
                         out.push((
                             format!(
-                                "TextEdit Pro v79.0.0 selftest: {}",
+                                "TextEdit Pro v80.0.0 selftest: {}",
                                 if ok { "PASS" } else { "FAIL" }
                             ),
                             if ok { color::TERM_GREEN } else { color::DOT_RED },
@@ -6253,7 +6255,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = crate::prefs::get().hostname;
                         let mut body = format!(
-                            "# WMOS v79.0.0 System Backup\nVERSION=79.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v80.0.0 System Backup\nVERSION=80.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -7760,6 +7762,284 @@ impl TerminalState {
                     if ok { color::TERM_GREEN } else { color::DOT_RED },
                 ));
                 crate::serial_println!("[wmos] winpe ok pe32plus=ok win32_shim=ok selftest={}", ok);
+            }
+            "pe-run" | "wine-lite" => {
+                let Some(first) = args.first().map(|s| s.as_str()) else {
+                    out.push((
+                        String::from("Usage: pe-run <--demo [msg] | --emit-demo <path> | --selftest | <file.exe> [args...]> (alias: wine-lite)"),
+                        color::TERM_AMBER,
+                    ));
+                    return (out, false, ShellAction::None);
+                };
+                match first {
+                    "--selftest" | "selftest" => {
+                        let ok = crate::user::pe_apk::pe_apk_container_v80_selftest();
+                        out.push((
+                            format!("WinPeContainer + AndroidApkContainer v80 Selftest: ok={}", ok),
+                            if ok { color::TERM_GREEN } else { color::DOT_RED },
+                        ));
+                        return (out, ok, ShellAction::None);
+                    }
+                    "--emit-demo" => {
+                        let Some(dst_raw) = args.get(1) else {
+                            out.push((format!("Usage: {} --emit-demo <vfs_path> [msg]", prog), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        let msg = if args.len() > 2 {
+                            format!("{}\n", args[2..].join(" "))
+                        } else {
+                            String::from("Hello from Win64 PE32+ Container on WMOS!\n")
+                        };
+                        let abs = self.resolve_path(dst_raw);
+                        let exe = crate::user::pe_apk::build_demo_win64_exe(&msg, Some("WMOS WinPeContainer"));
+                        match fs::write(self.to_fs_path(&abs), &exe) {
+                            Ok(n) => {
+                                out.push((format!("Wrote {} B relocatable Win64 PE32+ (.exe) -> {}", n, abs), color::TERM_GREEN));
+                            }
+                            Err(e) => {
+                                out.push((format!("{}: {}: {}", prog, abs, e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "--demo" | "demo" => {
+                        let msg = if args.len() > 1 {
+                            format!("{}\n", args[1..].join(" "))
+                        } else {
+                            String::from("Hello from Win64 PE32+ Container on WMOS!\n")
+                        };
+                        let exe = crate::user::pe_apk::build_demo_win64_exe(&msg, Some("WMOS WinPeContainer"));
+                        match crate::user::pe_apk::run_pe32plus_container(&exe, &["demo_win64.exe"]) {
+                            Ok(rep) => {
+                                for line in rep.stdout.lines() {
+                                    out.push((String::from(line), color::TEXT_PRIMARY));
+                                }
+                                for ev in &rep.gui_events {
+                                    out.push((
+                                        format!("[Win32 GUI] {} title=\"{}\" body=\"{}\" flags=0x{:x}", ev.api, ev.title, ev.body.trim_end(), ev.flags),
+                                        color::TERM_CYAN,
+                                    ));
+                                }
+                                out.push((
+                                    format!(
+                                        "[{}] PE32+ 0x{:04x} base=0x{:x}->0x{:x} secs={} relocs={} imports={} steps={} exit={}",
+                                        prog,
+                                        rep.machine,
+                                        rep.preferred_base,
+                                        rep.loaded_base,
+                                        rep.sections_loaded,
+                                        rep.relocations_applied,
+                                        rep.imports_resolved,
+                                        rep.instructions_executed,
+                                        rep.exit_code
+                                    ),
+                                    if rep.exit_code == 0 { color::TERM_GREEN } else { color::TERM_AMBER },
+                                ));
+                                crate::serial_println!(
+                                    "[wmos] pe-run demo ok base=0x{:x} relocs={} imports={} steps={} exit={}",
+                                    rep.loaded_base,
+                                    rep.relocations_applied,
+                                    rep.imports_resolved,
+                                    rep.instructions_executed,
+                                    rep.exit_code
+                                );
+                                return (out, rep.exit_code == 0, ShellAction::None);
+                            }
+                            Err(e) => {
+                                out.push((format!("{}: {}", prog, e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    path_arg => {
+                        let abs = self.resolve_path(path_arg);
+                        let fs_p = self.to_fs_path(&abs);
+                        let Some(pe_bytes) = fs::read(fs_p) else {
+                            out.push((format!("{}: file not found: {}", prog, abs), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        };
+                        let mut argv: Vec<&str> = Vec::with_capacity(args.len());
+                        argv.push(abs.rsplit('/').next().unwrap_or("app.exe"));
+                        for a in args.iter().skip(1) {
+                            argv.push(a.as_str());
+                        }
+                        match crate::user::pe_apk::run_pe32plus_container(&pe_bytes, &argv) {
+                            Ok(rep) => {
+                                for line in rep.stdout.lines() {
+                                    out.push((String::from(line), color::TEXT_PRIMARY));
+                                }
+                                for ev in &rep.gui_events {
+                                    out.push((
+                                        format!("[Win32 GUI] {} title=\"{}\" body=\"{}\" flags=0x{:x}", ev.api, ev.title, ev.body.trim_end(), ev.flags),
+                                        color::TERM_CYAN,
+                                    ));
+                                }
+                                out.push((
+                                    format!(
+                                        "[{}] {} base=0x{:x}->0x{:x} relocs={} imports={} steps={} exit={}",
+                                        prog,
+                                        abs,
+                                        rep.preferred_base,
+                                        rep.loaded_base,
+                                        rep.relocations_applied,
+                                        rep.imports_resolved,
+                                        rep.instructions_executed,
+                                        rep.exit_code
+                                    ),
+                                    if rep.exit_code == 0 { color::TERM_GREEN } else { color::TERM_AMBER },
+                                ));
+                                crate::serial_println!(
+                                    "[wmos] pe-run exec ok path={} relocs={} imports={} steps={} exit={}",
+                                    abs,
+                                    rep.relocations_applied,
+                                    rep.imports_resolved,
+                                    rep.instructions_executed,
+                                    rep.exit_code
+                                );
+                                return (out, rep.exit_code == 0, ShellAction::None);
+                            }
+                            Err(e) => {
+                                out.push((format!("{}: {}: {}", prog, abs, e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                }
+            }
+            "apk-run" => {
+                let Some(first) = args.first().map(|s| s.as_str()) else {
+                    out.push((
+                        String::from("Usage: apk-run <--demo [pkg] [banner] | --emit-demo <path> [pkg] [banner] | --selftest | <file.apk>>"),
+                        color::TERM_AMBER,
+                    ));
+                    return (out, false, ShellAction::None);
+                };
+                match first {
+                    "--selftest" | "selftest" => {
+                        let ok = crate::user::pe_apk::pe_apk_container_v80_selftest();
+                        out.push((
+                            format!("AndroidApkContainer + WinPeContainer v80 Selftest: ok={}", ok),
+                            if ok { color::TERM_GREEN } else { color::DOT_RED },
+                        ));
+                        return (out, ok, ShellAction::None);
+                    }
+                    "--emit-demo" => {
+                        let Some(dst_raw) = args.get(1) else {
+                            out.push((String::from("Usage: apk-run --emit-demo <vfs_path> [pkg] [banner]"), color::TERM_AMBER));
+                            return (out, false, ShellAction::None);
+                        };
+                        let pkg_name = args.get(2).map(|s| s.as_str()).unwrap_or("com.wmos.demo");
+                        let banner = if args.len() > 3 {
+                            args[3..].join(" ")
+                        } else {
+                            String::from("WMOS Android Dalvik Sandbox")
+                        };
+                        let abs = self.resolve_path(dst_raw);
+                        let apk = crate::user::pe_apk::build_demo_android_apk(pkg_name, &banner);
+                        match fs::write(self.to_fs_path(&abs), &apk) {
+                            Ok(n) => {
+                                out.push((format!("Wrote {} B Android APK (AXML + classes.dex) -> {}", n, abs), color::TERM_GREEN));
+                            }
+                            Err(e) => {
+                                out.push((format!("apk-run: {}: {}", abs, e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    "--demo" | "demo" => {
+                        let pkg_name = args.get(1).map(|s| s.as_str()).unwrap_or("com.wmos.demo");
+                        let banner = if args.len() > 2 {
+                            args[2..].join(" ")
+                        } else {
+                            String::from("WMOS Android Dalvik Sandbox")
+                        };
+                        let apk = crate::user::pe_apk::build_demo_android_apk(pkg_name, &banner);
+                        match crate::user::pe_apk::run_apk_dex_container(&apk) {
+                            Ok(rep) => {
+                                for line in rep.stdout.lines() {
+                                    out.push((String::from(line), color::TEXT_PRIMARY));
+                                }
+                                for log_line in &rep.logcat {
+                                    out.push((format!("[logcat] {}", log_line), color::TERM_CYAN));
+                                }
+                                if let Some(title) = &rep.activity_title {
+                                    out.push((format!("[Activity] title=\"{}\" ({})", title, rep.main_activity), color::TERM_CYAN));
+                                }
+                                let dex_ver = core::str::from_utf8(&rep.dex_version).unwrap_or("035");
+                                out.push((
+                                    format!(
+                                        "[apk-run] pkg={} ver={} dex={} adler32=0x{:08x} entry={} steps={} ret={}",
+                                        rep.package_name,
+                                        rep.version_name,
+                                        dex_ver,
+                                        rep.dex_adler32,
+                                        rep.entry_method,
+                                        rep.instructions_executed,
+                                        rep.return_value
+                                    ),
+                                    color::TERM_GREEN,
+                                ));
+                                crate::serial_println!(
+                                    "[wmos] apk-run demo ok pkg={} dex={} steps={} ret={}",
+                                    rep.package_name,
+                                    dex_ver,
+                                    rep.instructions_executed,
+                                    rep.return_value
+                                );
+                            }
+                            Err(e) => {
+                                out.push((format!("apk-run: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                    path_arg => {
+                        let abs = self.resolve_path(path_arg);
+                        let fs_p = self.to_fs_path(&abs);
+                        let Some(apk_bytes) = fs::read(fs_p) else {
+                            out.push((format!("apk-run: file not found: {}", abs), color::DOT_RED));
+                            return (out, false, ShellAction::None);
+                        };
+                        match crate::user::pe_apk::run_apk_dex_container(&apk_bytes) {
+                            Ok(rep) => {
+                                for line in rep.stdout.lines() {
+                                    out.push((String::from(line), color::TEXT_PRIMARY));
+                                }
+                                for log_line in &rep.logcat {
+                                    out.push((format!("[logcat] {}", log_line), color::TERM_CYAN));
+                                }
+                                if let Some(title) = &rep.activity_title {
+                                    out.push((format!("[Activity] title=\"{}\" ({})", title, rep.main_activity), color::TERM_CYAN));
+                                }
+                                let dex_ver = core::str::from_utf8(&rep.dex_version).unwrap_or("035");
+                                out.push((
+                                    format!(
+                                        "[apk-run] {} pkg={} ver={} dex={} adler32=0x{:08x} steps={} ret={}",
+                                        abs,
+                                        rep.package_name,
+                                        rep.version_name,
+                                        dex_ver,
+                                        rep.dex_adler32,
+                                        rep.instructions_executed,
+                                        rep.return_value
+                                    ),
+                                    color::TERM_GREEN,
+                                ));
+                                crate::serial_println!(
+                                    "[wmos] apk-run exec ok path={} pkg={} steps={} ret={}",
+                                    abs,
+                                    rep.package_name,
+                                    rep.instructions_executed,
+                                    rep.return_value
+                                );
+                            }
+                            Err(e) => {
+                                out.push((format!("apk-run: {}: {}", abs, e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                }
             }
             "mdfind" => {
                 let ok = crate::fs::spotlight::spotlight_selftest();
@@ -10314,7 +10594,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v79.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v80.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

@@ -1,15 +1,19 @@
 //! Ring-3 `syscall`/`sysret` Linux-compatible ABI + SSE2/x87 enablement + `SandboxPolicy` quotas.
 
+use alloc::collections::VecDeque;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
-use core::ptr::{copy_nonoverlapping, write_bytes};
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::mem::size_of;
+use core::ptr::{copy_nonoverlapping, read_volatile, write_bytes, write_volatile};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::arch::{apic, cpu, pit, rtc};
 use crate::auth;
 use crate::fs;
+use crate::mem::pmm;
 use crate::mem::vmm::{self, UserAddressSpace};
 use crate::serial_println;
 use crate::task;
@@ -56,9 +60,14 @@ const SYS_CONNECT: u64 = 42;
 const SYS_ACCEPT: u64 = 43;
 const SYS_SENDTO: u64 = 44;
 const SYS_RECVFROM: u64 = 45;
+const SYS_SENDMSG: u64 = 46;
+const SYS_RECVMSG: u64 = 47;
 const SYS_BIND: u64 = 49;
 const SYS_LISTEN: u64 = 50;
+const SYS_GETSOCKNAME: u64 = 51;
 const SYS_SOCKETPAIR: u64 = 53;
+const SYS_SETSOCKOPT: u64 = 54;
+const SYS_GETSOCKOPT: u64 = 55;
 const SYS_CLONE: u64 = 56;
 const SYS_FORK: u64 = 57;
 const SYS_EXIT: u64 = 60;
@@ -66,6 +75,9 @@ const SYS_WAIT4: u64 = 61;
 const SYS_KILL: u64 = 62;
 const SYS_UNAME: u64 = 63;
 const SYS_FCNTL: u64 = 72;
+const SYS_FSYNC: u64 = 74;
+const SYS_FDATASYNC: u64 = 75;
+const SYS_FTRUNCATE: u64 = 77;
 const SYS_GETCWD: u64 = 79;
 const SYS_RENAME: u64 = 82;
 const SYS_MKDIR: u64 = 83;
@@ -96,6 +108,9 @@ const SYS_EXIT_GROUP: u64 = 231;
 const SYS_EPOLL_WAIT: u64 = 232;
 const SYS_EPOLL_CTL: u64 = 233;
 const SYS_TGKILL: u64 = 234;
+const SYS_INOTIFY_INIT: u64 = 253;
+const SYS_INOTIFY_ADD_WATCH: u64 = 254;
+const SYS_INOTIFY_RM_WATCH: u64 = 255;
 const SYS_OPENAT: u64 = 257;
 const SYS_MKDIRAT: u64 = 258;
 const SYS_NEWFSTATAT: u64 = 262;
@@ -105,14 +120,26 @@ const SYS_FACCESSAT: u64 = 269;
 const SYS_PPOLL: u64 = 271;
 const SYS_SET_ROBUST_LIST: u64 = 273;
 const SYS_EPOLL_PWAIT: u64 = 281;
+const SYS_SIGNALFD: u64 = 282;
+const SYS_TIMERFD_CREATE: u64 = 283;
+const SYS_EVENTFD: u64 = 284;
+const SYS_TIMERFD_SETTIME: u64 = 286;
+const SYS_TIMERFD_GETTIME: u64 = 287;
 const SYS_ACCEPT4: u64 = 288;
+const SYS_SIGNALFD4: u64 = 289;
+const SYS_EVENTFD2: u64 = 290;
 const SYS_EPOLL_CREATE1: u64 = 291;
 const SYS_PIPE2: u64 = 293;
+const SYS_INOTIFY_INIT1: u64 = 294;
 const SYS_PRLIMIT64: u64 = 302;
 const SYS_SCHED_GETCPU: u64 = 309;
 const SYS_GETRANDOM: u64 = 318;
+const SYS_MEMFD_CREATE: u64 = 319;
 const SYS_STATX: u64 = 332;
 const SYS_RSEQ: u64 = 334;
+const SYS_IO_URING_SETUP: u64 = 425;
+const SYS_IO_URING_ENTER: u64 = 426;
+const SYS_IO_URING_REGISTER: u64 = 427;
 const SYS_WMOS_SPAWN: u64 = 450;
 const SYS_WMOS_WIN_OPEN: u64 = 510;
 const SYS_WMOS_WIN_PRESENT: u64 = 511;
@@ -122,6 +149,12 @@ const SYS_WMOS_CLIPBOARD: u64 = 514;
 const SYS_WMOS_WIN_IME: u64 = 515;
 
 const AF_UNIX: u64 = 1;
+const AF_NETLINK: u64 = 16;
+const NETLINK_ROUTE: u32 = 0;
+const SOL_SOCKET: i32 = 1;
+const SCM_RIGHTS: i32 = 1;
+const MSG_CTRUNC: i32 = 0x08;
+
 const POLLIN: u16 = 0x0001;
 const POLLOUT: u16 = 0x0004;
 const POLLHUP: u16 = 0x0010;
@@ -130,19 +163,26 @@ const EPOLL_CTL_DEL: u64 = 2;
 const EPOLL_CTL_MOD: u64 = 3;
 const CLONE_VM: u64 = 0x0000_0100;
 const CLONE_SETTLS: u64 = 0x0008_0000;
+const EPROTONOSUPPORT: i64 = -93;
+const EOPNOTSUPP: i64 = -95;
 const EAFNOSUPPORT: i64 = -97;
 const EADDRINUSE: i64 = -98;
 const ECONNREFUSED: i64 = -111;
 const ENOTCONN: i64 = -107;
+const ECANCELED: i64 = -125;
 
 const ARCH_SET_FS: u64 = 0x1002;
 const ARCH_GET_FS: u64 = 0x1003;
 
+#[allow(dead_code)]
+const PROT_READ: u64 = 0x1;
 const PROT_WRITE: u64 = 0x2;
 const PROT_EXEC: u64 = 0x4;
+const MAP_SHARED: u64 = 0x01;
 const MAP_FIXED: u64 = 0x10;
 const MAP_ANONYMOUS: u64 = 0x20;
 
+const EPERM: i64 = -1;
 const ENOENT: i64 = -2;
 const ESRCH: i64 = -3;
 const EBADF: i64 = -9;
@@ -154,6 +194,7 @@ const EEXIST: i64 = -17;
 const ENOTDIR: i64 = -20;
 const EISDIR: i64 = -21;
 const EINVAL: i64 = -22;
+const EMFILE: i64 = -24;
 const ENOTTY: i64 = -25;
 const EPIPE: i64 = -32;
 const ENOSYS: i64 = -38;
@@ -166,9 +207,349 @@ const USER_MAX_DYNAMIC_BYTES: u64 = 64 * 1024 * 1024;
 const SYSCALL_STACK_SIZE: usize = 32 * 1024;
 const MAX_NEST_DEPTH: usize = 4;
 const MAX_USER_STDOUT_BYTES: usize = 256 * 1024;
-const MAX_OPEN_FDS: usize = 32;
+const MAX_OPEN_FDS: usize = 64;
 const MAX_PIPE_BYTES: usize = 65536;
 const MAX_WRITE_FILE_BYTES: usize = 24 * 1024 * 1024;
+const MAX_MEMFD_BYTES: usize = 16 * 1024 * 1024;
+const MAX_IO_URING_RINGS: usize = 8;
+
+// fcntl commands & memfd flags/seals
+const F_DUPFD: u64 = 0;
+const F_GETFD: u64 = 1;
+const F_SETFD: u64 = 2;
+const F_GETFL: u64 = 3;
+const F_SETFL: u64 = 4;
+const F_DUPFD_CLOEXEC: u64 = 1030;
+/// Linux `fcntl(2)` command to add seals to a `memfd`.
+#[allow(dead_code)]
+pub const F_ADD_SEALS: u64 = 1033;
+/// Linux `fcntl(2)` command to query seals on a `memfd`.
+#[allow(dead_code)]
+pub const F_GET_SEALS: u64 = 1034;
+
+/// `memfd_create` close-on-exec flag.
+#[allow(dead_code)]
+pub const MFD_CLOEXEC: u32 = 0x0001;
+/// `memfd_create` allow-sealing flag.
+#[allow(dead_code)]
+pub const MFD_ALLOW_SEALING: u32 = 0x0002;
+
+/// Prevent adding further seals.
+#[allow(dead_code)]
+pub const F_SEAL_SEAL: u32 = 0x0001;
+/// Prevent shrinking via `ftruncate`.
+#[allow(dead_code)]
+pub const F_SEAL_SHRINK: u32 = 0x0002;
+/// Prevent growing via `write` / `ftruncate`.
+#[allow(dead_code)]
+pub const F_SEAL_GROW: u32 = 0x0004;
+/// Prevent modifying bytes via `write` / `pwrite64` / `MAP_SHARED` `PROT_WRITE`.
+#[allow(dead_code)]
+pub const F_SEAL_WRITE: u32 = 0x0008;
+const F_SEAL_FUTURE_WRITE: u32 = 0x0010;
+const ALL_VALID_SEALS: u32 =
+    F_SEAL_SEAL | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_FUTURE_WRITE;
+
+// inotify event masks & init flags
+#[allow(dead_code)]
+pub const IN_ACCESS: u32 = 0x0000_0001;
+#[allow(dead_code)]
+pub const IN_MODIFY: u32 = 0x0000_0002;
+#[allow(dead_code)]
+pub const IN_ATTRIB: u32 = 0x0000_0004;
+#[allow(dead_code)]
+pub const IN_CLOSE_WRITE: u32 = 0x0000_0008;
+#[allow(dead_code)]
+pub const IN_CLOSE_NOWRITE: u32 = 0x0000_0010;
+#[allow(dead_code)]
+pub const IN_OPEN: u32 = 0x0000_0020;
+#[allow(dead_code)]
+pub const IN_MOVED_FROM: u32 = 0x0000_0040;
+#[allow(dead_code)]
+pub const IN_MOVED_TO: u32 = 0x0000_0080;
+#[allow(dead_code)]
+pub const IN_CREATE: u32 = 0x0000_0100;
+#[allow(dead_code)]
+pub const IN_DELETE: u32 = 0x0000_0200;
+#[allow(dead_code)]
+pub const IN_DELETE_SELF: u32 = 0x0000_0400;
+#[allow(dead_code)]
+pub const IN_MOVE_SELF: u32 = 0x0000_0800;
+#[allow(dead_code)]
+pub const IN_Q_OVERFLOW: u32 = 0x0000_4000;
+#[allow(dead_code)]
+pub const IN_MASK_ADD: u32 = 0x2000_0000;
+#[allow(dead_code)]
+pub const IN_ISDIR: u32 = 0x4000_0000;
+#[allow(dead_code)]
+pub const IN_NONBLOCK: u32 = 0x0000_0800;
+#[allow(dead_code)]
+pub const IN_CLOEXEC: u32 = 0x0008_0000;
+
+// eventfd2 / signalfd4 / timerfd flags
+#[allow(dead_code)]
+pub const EFD_SEMAPHORE: u32 = 0x0000_0001;
+#[allow(dead_code)]
+pub const EFD_NONBLOCK: u32 = 0x0000_0800;
+#[allow(dead_code)]
+pub const EFD_CLOEXEC: u32 = 0x0008_0000;
+#[allow(dead_code)]
+pub const SFD_NONBLOCK: u32 = 0x0000_0800;
+#[allow(dead_code)]
+pub const SFD_CLOEXEC: u32 = 0x0008_0000;
+#[allow(dead_code)]
+pub const TFD_NONBLOCK: u32 = 0x0000_0800;
+#[allow(dead_code)]
+pub const TFD_CLOEXEC: u32 = 0x0008_0000;
+#[allow(dead_code)]
+pub const TFD_TIMER_ABSTIME: u32 = 0x0000_0001;
+#[allow(dead_code)]
+pub const TFD_TIMER_CANCEL_ON_SET: u32 = 0x0000_0002;
+
+// io_uring opcodes, mmap offsets, setup/enter/register constants
+#[allow(dead_code)]
+pub const IORING_OP_NOP: u8 = 0;
+#[allow(dead_code)]
+pub const IORING_OP_READV: u8 = 1;
+#[allow(dead_code)]
+pub const IORING_OP_WRITEV: u8 = 2;
+#[allow(dead_code)]
+pub const IORING_OP_FSYNC: u8 = 3;
+#[allow(dead_code)]
+pub const IORING_OP_READ_FIXED: u8 = 4;
+#[allow(dead_code)]
+pub const IORING_OP_WRITE_FIXED: u8 = 5;
+#[allow(dead_code)]
+pub const IORING_OP_POLL_ADD: u8 = 6;
+#[allow(dead_code)]
+pub const IORING_OP_CLOSE: u8 = 19;
+#[allow(dead_code)]
+pub const IORING_OP_READ: u8 = 22;
+#[allow(dead_code)]
+pub const IORING_OP_WRITE: u8 = 23;
+
+#[allow(dead_code)]
+pub const IOSQE_FIXED_FILE: u8 = 1 << 0;
+#[allow(dead_code)]
+pub const IOSQE_IO_LINK: u8 = 1 << 2;
+
+#[allow(dead_code)]
+pub const IORING_SETUP_CQSIZE: u32 = 1 << 3;
+#[allow(dead_code)]
+pub const IORING_SETUP_CLAMP: u32 = 1 << 4;
+#[allow(dead_code)]
+pub const IORING_FEAT_SINGLE_MMAP: u32 = 1 << 0;
+#[allow(dead_code)]
+pub const IORING_FEAT_NODROP: u32 = 1 << 1;
+#[allow(dead_code)]
+pub const IORING_FEAT_SUBMIT_STABLE: u32 = 1 << 2;
+#[allow(dead_code)]
+pub const IORING_FEAT_RW_CUR_POS: u32 = 1 << 3;
+#[allow(dead_code)]
+pub const IORING_FEAT_FAST_POLL: u32 = 1 << 5;
+
+#[allow(dead_code)]
+pub const IORING_ENTER_GETEVENTS: u32 = 1 << 0;
+
+#[allow(dead_code)]
+pub const IORING_OFF_SQ_RING: u64 = 0;
+#[allow(dead_code)]
+pub const IORING_OFF_CQ_RING: u64 = 0x0800_0000;
+#[allow(dead_code)]
+pub const IORING_OFF_SQES: u64 = 0x1000_0000;
+
+#[allow(dead_code)]
+pub const IORING_REGISTER_BUFFERS: u32 = 0;
+#[allow(dead_code)]
+pub const IORING_UNREGISTER_BUFFERS: u32 = 1;
+#[allow(dead_code)]
+pub const IORING_REGISTER_FILES: u32 = 2;
+#[allow(dead_code)]
+pub const IORING_UNREGISTER_FILES: u32 = 3;
+#[allow(dead_code)]
+pub const IORING_REGISTER_FILES_UPDATE: u32 = 6;
+
+/// Linux `struct io_sqring_offsets` (40 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IoSqringOffsets {
+    pub head: u32,
+    pub tail: u32,
+    pub ring_mask: u32,
+    pub ring_entries: u32,
+    pub flags: u32,
+    pub dropped: u32,
+    pub array: u32,
+    pub resv1: u32,
+    pub user_addr: u64,
+}
+
+/// Linux `struct io_cqring_offsets` (40 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IoCqringOffsets {
+    pub head: u32,
+    pub tail: u32,
+    pub ring_mask: u32,
+    pub ring_entries: u32,
+    pub overflow: u32,
+    pub cqes: u32,
+    pub flags: u32,
+    pub resv1: u32,
+    pub user_addr: u64,
+}
+
+/// Linux `struct io_uring_params` (120 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IoUringParams {
+    pub sq_entries: u32,
+    pub cq_entries: u32,
+    pub flags: u32,
+    pub sq_thread_cpu: u32,
+    pub sq_thread_idle: u32,
+    pub features: u32,
+    pub wq_fd: u32,
+    pub resv: [u32; 3],
+    pub sq_off: IoSqringOffsets,
+    pub cq_off: IoCqringOffsets,
+}
+
+/// Linux `struct io_uring_sqe` (64 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IoUringSqe {
+    pub opcode: u8,
+    pub flags: u8,
+    pub ioprio: u16,
+    pub fd: i32,
+    pub off: u64,
+    pub addr: u64,
+    pub len: u32,
+    pub rw_flags: u32,
+    pub user_data: u64,
+    pub buf_index: u16,
+    pub personality: u16,
+    pub splice_fd_in: i32,
+    pub pad2: [u64; 2],
+}
+
+/// Linux `struct io_uring_cqe` (16 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IoUringCqe {
+    pub user_data: u64,
+    pub res: i32,
+    pub flags: u32,
+}
+
+/// Linux `struct signalfd_siginfo` (128 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignalfdSiginfo {
+    pub ssi_signo: u32,
+    pub ssi_errno: i32,
+    pub ssi_code: i32,
+    pub ssi_pid: u32,
+    pub ssi_uid: u32,
+    pub ssi_fd: i32,
+    pub ssi_tid: u32,
+    pub ssi_band: u32,
+    pub ssi_overrun: u32,
+    pub ssi_trapno: u32,
+    pub ssi_status: i32,
+    pub ssi_int: i32,
+    pub ssi_ptr: u64,
+    pub ssi_utime: u64,
+    pub ssi_stime: u64,
+    pub ssi_addr: u64,
+    pub ssi_addr_lsb: u16,
+    pub pad2: u16,
+    pub ssi_syscall: i32,
+    pub ssi_call_addr: u64,
+    pub ssi_arch: u32,
+    pub pad: [u8; 28],
+}
+
+impl SignalfdSiginfo {
+    pub const fn zeroed() -> Self {
+        Self {
+            ssi_signo: 0,
+            ssi_errno: 0,
+            ssi_code: 0,
+            ssi_pid: 0,
+            ssi_uid: 0,
+            ssi_fd: 0,
+            ssi_tid: 0,
+            ssi_band: 0,
+            ssi_overrun: 0,
+            ssi_trapno: 0,
+            ssi_status: 0,
+            ssi_int: 0,
+            ssi_ptr: 0,
+            ssi_utime: 0,
+            ssi_stime: 0,
+            ssi_addr: 0,
+            ssi_addr_lsb: 0,
+            pad2: 0,
+            ssi_syscall: 0,
+            ssi_call_addr: 0,
+            ssi_arch: 0,
+            pad: [0u8; 28],
+        }
+    }
+}
+
+/// Linux `struct timespec` (16 bytes on x86_64).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinuxTimespec {
+    pub tv_sec: i64,
+    pub tv_nsec: i64,
+}
+
+/// Linux `struct itimerspec` (32 bytes on x86_64).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinuxItimerspec {
+    pub it_interval: LinuxTimespec,
+    pub it_value: LinuxTimespec,
+}
+
+/// Linux x86_64 `struct msghdr` (56 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinuxMsgHdr {
+    pub msg_name: u64,
+    pub msg_namelen: u32,
+    pub pad0: u32,
+    pub msg_iov: u64,
+    pub msg_iovlen: u64,
+    pub msg_control: u64,
+    pub msg_controllen: u64,
+    pub msg_flags: i32,
+    pub pad1: i32,
+}
+
+/// Linux x86_64 `struct cmsghdr` header (16 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinuxCmsgHdr {
+    pub cmsg_len: u64,
+    pub cmsg_level: i32,
+    pub cmsg_type: i32,
+}
+
+const _: () = assert!(size_of::<IoSqringOffsets>() == 40);
+const _: () = assert!(size_of::<IoCqringOffsets>() == 40);
+const _: () = assert!(size_of::<IoUringParams>() == 120);
+const _: () = assert!(size_of::<IoUringSqe>() == 64);
+const _: () = assert!(size_of::<IoUringCqe>() == 16);
+const _: () = assert!(size_of::<SignalfdSiginfo>() == 128);
+const _: () = assert!(size_of::<LinuxTimespec>() == 16);
+const _: () = assert!(size_of::<LinuxItimerspec>() == 32);
+const _: () = assert!(size_of::<LinuxMsgHdr>() == 56);
+const _: () = assert!(size_of::<LinuxCmsgHdr>() == 16);
 const O_WRONLY: u64 = 0x1;
 const O_RDWR: u64 = 0x2;
 const O_CREAT: u64 = 0x40;
@@ -263,7 +644,14 @@ enum OpenFileKind {
     PipeRead(usize),
     PipeWrite(usize),
     UnixSocket(usize),
+    NetlinkSocket(usize),
     Epoll(usize),
+    Memfd(usize),
+    Inotify(u32),
+    EventFd(usize),
+    SignalFd(usize),
+    TimerFd(usize),
+    IoUring(usize),
     StdoutDup,
 }
 
@@ -271,6 +659,37 @@ enum OpenFileKind {
 struct OpenFile {
     kind: OpenFileKind,
     pos: usize,
+    fd_flags: u32,
+    fl_flags: u32,
+    path: Option<String>,
+}
+
+impl OpenFile {
+    fn new(kind: OpenFileKind, pos: usize) -> Self {
+        Self {
+            kind,
+            pos,
+            fd_flags: 0,
+            fl_flags: 0,
+            path: None,
+        }
+    }
+
+    fn with_meta(
+        kind: OpenFileKind,
+        pos: usize,
+        fd_flags: u32,
+        fl_flags: u32,
+        path: Option<String>,
+    ) -> Self {
+        Self {
+            kind,
+            pos,
+            fd_flags,
+            fl_flags,
+            path,
+        }
+    }
 }
 
 struct PipeChannel {
@@ -287,13 +706,402 @@ struct UnixSocket {
     peer: Option<usize>,
     rx_buf: Vec<u8>,
     rx_pos: usize,
+    scm_queue: VecDeque<Vec<OpenFile>>,
     closed: bool,
+}
+
+struct NetlinkSocket {
+    proc_slot: Option<usize>,
+    protocol: u32,
+    port_pid: u32,
+    groups: u32,
+    bound: bool,
+    rx_queue: VecDeque<Vec<u8>>,
+    closed: bool,
+}
+
+struct MemfdObject {
+    #[allow(dead_code)]
+    name: String,
+    #[allow(dead_code)]
+    flags: u32,
+    seals: u32,
+    data: Vec<u8>,
+    ref_count: usize,
+}
+
+struct EventFdObject {
+    counter: u64,
+    semaphore: bool,
+    #[allow(dead_code)]
+    nonblock: bool,
+    ref_count: usize,
+}
+
+struct SignalFdObject {
+    mask: u64,
+    #[allow(dead_code)]
+    nonblock: bool,
+    ref_count: usize,
+}
+
+struct TimerFdObject {
+    #[allow(dead_code)]
+    clock_id: u32,
+    #[allow(dead_code)]
+    nonblock: bool,
+    armed: bool,
+    deadline_ns: u64,
+    interval_ns: u64,
+    pending_exp: u64,
+    ref_count: usize,
+}
+
+impl TimerFdObject {
+    fn is_expired_at(&self, now_ns: u64) -> bool {
+        self.pending_exp > 0 || (self.armed && now_ns >= self.deadline_ns)
+    }
+
+    fn remaining_ns_at(&self, now_ns: u64) -> u64 {
+        if !self.armed {
+            return 0;
+        }
+        if now_ns >= self.deadline_ns {
+            1
+        } else {
+            self.deadline_ns - now_ns
+        }
+    }
+
+    fn consume_expirations(&mut self, now_ns: u64) -> u64 {
+        if self.armed && now_ns >= self.deadline_ns {
+            if self.interval_ns == 0 {
+                self.pending_exp = self.pending_exp.saturating_add(1);
+                self.armed = false;
+                self.deadline_ns = 0;
+            } else {
+                let elapsed = now_ns - self.deadline_ns;
+                let periods = (elapsed / self.interval_ns).saturating_add(1);
+                self.pending_exp = self.pending_exp.saturating_add(periods);
+                self.deadline_ns = self
+                    .deadline_ns
+                    .saturating_add(periods.saturating_mul(self.interval_ns));
+            }
+        }
+        let out = self.pending_exp;
+        self.pending_exp = 0;
+        out
+    }
+}
+
+/// In-kernel `io_uring` ring instance backed by shared physical page frames.
+pub struct IoUringInstance {
+    ring_frames: Vec<u64>,
+    sqe_frames: Vec<u64>,
+    sq_entries: u32,
+    cq_entries: u32,
+    sq_off_array: usize,
+    cq_off_cqes: usize,
+    fixed_bufs: Vec<(u64, u64)>,
+    fixed_files: Vec<i32>,
+    link_failed: bool,
+    ref_count: usize,
+}
+
+impl IoUringInstance {
+    fn release_frames(&mut self) {
+        for phys in self.ring_frames.drain(..) {
+            pmm::free_frame(phys);
+        }
+        for phys in self.sqe_frames.drain(..) {
+            pmm::free_frame(phys);
+        }
+    }
 }
 
 struct EpollEntry {
     fd: i32,
     events: u32,
     data: u64,
+}
+
+// ============================================================================
+// Kernel-wide IRQ-safe Inotify Watch Table & /proc/net/netlink Registry
+// ============================================================================
+
+const MAX_INOTIFY_INSTANCES: usize = 128;
+const MAX_INOTIFY_QUEUE_EVENTS: usize = 512;
+const MAX_NETLINK_PROC_ROWS: usize = 16;
+
+struct InotifyWatchEntry {
+    inotify_fd: i32,
+    wd: i32,
+    path: String,
+    mask: u32,
+}
+
+struct InotifyQueuedEvent {
+    wd: i32,
+    mask: u32,
+    cookie: u32,
+    name: String,
+}
+
+struct InotifySlot {
+    id: u32,
+    ref_count: usize,
+    next_wd: i32,
+    #[allow(dead_code)]
+    nonblock: bool,
+    watches: Vec<InotifyWatchEntry>,
+    queue: VecDeque<InotifyQueuedEvent>,
+}
+
+struct InotifyGlobalLock {
+    locked: AtomicBool,
+    next_id: UnsafeCell<u32>,
+    slots: UnsafeCell<Option<Vec<InotifySlot>>>,
+}
+
+unsafe impl Sync for InotifyGlobalLock {}
+
+static INOTIFY_GLOBAL: InotifyGlobalLock = InotifyGlobalLock {
+    locked: AtomicBool::new(false),
+    next_id: UnsafeCell::new(1),
+    slots: UnsafeCell::new(None),
+};
+
+static NEXT_INOTIFY_COOKIE: AtomicU32 = AtomicU32::new(1);
+
+struct InotifyGuard<'a> {
+    lock: &'a InotifyGlobalLock,
+    saved_if: bool,
+}
+
+impl<'a> InotifyGuard<'a> {
+    fn acquire(lock: &'a InotifyGlobalLock) -> Self {
+        let rflags: u64;
+        unsafe {
+            asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+        }
+        let saved_if = (rflags & 0x200) != 0;
+        cpu::cli();
+        while lock
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self { lock, saved_if }
+    }
+
+    fn slots_mut(&mut self) -> &mut Vec<InotifySlot> {
+        unsafe { (*self.lock.slots.get()).get_or_insert_with(Vec::new) }
+    }
+
+    fn alloc_id(&mut self) -> u32 {
+        unsafe {
+            let p = self.lock.next_id.get();
+            let id = *p;
+            *p = id.wrapping_add(1).max(1);
+            id
+        }
+    }
+}
+
+impl Drop for InotifyGuard<'_> {
+    fn drop(&mut self) {
+        self.lock.locked.store(false, Ordering::Release);
+        if self.saved_if {
+            cpu::sti();
+        }
+    }
+}
+
+/// Emits a Linux `inotify` event for normalized VFS path `norm_path` across all matching watches.
+pub fn notify_vfs_inotify(norm_path: &str, mask: u32, cookie: u32) {
+    if mask == 0 {
+        return;
+    }
+    let clean = norm_path.trim_matches('/');
+    let (parent_dir, child_name) = match clean.rsplit_once('/') {
+        Some((p, c)) => (p, c),
+        None => ("", clean),
+    };
+
+    let mut g = InotifyGuard::acquire(&INOTIFY_GLOBAL);
+    for slot in g.slots_mut().iter_mut() {
+        for w in &slot.watches {
+            let _ = w.inotify_fd;
+            if (w.mask & mask) == 0 {
+                continue;
+            }
+            let ev_mask = (mask & w.mask) | (mask & IN_ISDIR);
+            let push_name = if w.path == clean {
+                Some(String::new())
+            } else if !clean.is_empty() && w.path == parent_dir {
+                Some(String::from(child_name))
+            } else {
+                None
+            };
+            if let Some(ev_name) = push_name {
+                if slot.queue.len() < MAX_INOTIFY_QUEUE_EVENTS {
+                    slot.queue.push_back(InotifyQueuedEvent {
+                        wd: w.wd,
+                        mask: ev_mask,
+                        cookie,
+                        name: ev_name,
+                    });
+                } else if slot.queue.back().map_or(true, |last| last.mask != IN_Q_OVERFLOW) {
+                    slot.queue.pop_back();
+                    slot.queue.push_back(InotifyQueuedEvent {
+                        wd: -1,
+                        mask: IN_Q_OVERFLOW,
+                        cookie: 0,
+                        name: String::new(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn inotify_has_events(inst_id: u32) -> bool {
+    let mut g = InotifyGuard::acquire(&INOTIFY_GLOBAL);
+    g.slots_mut()
+        .iter()
+        .any(|s| s.id == inst_id && !s.queue.is_empty())
+}
+
+fn inotify_inc_ref(inst_id: u32) {
+    let mut g = InotifyGuard::acquire(&INOTIFY_GLOBAL);
+    if let Some(s) = g.slots_mut().iter_mut().find(|s| s.id == inst_id) {
+        s.ref_count = s.ref_count.saturating_add(1);
+    }
+}
+
+fn inotify_dec_ref(inst_id: u32) {
+    let mut g = InotifyGuard::acquire(&INOTIFY_GLOBAL);
+    let slots = g.slots_mut();
+    if let Some(pos) = slots.iter().position(|s| s.id == inst_id) {
+        if slots[pos].ref_count <= 1 {
+            slots.remove(pos);
+        } else {
+            slots[pos].ref_count -= 1;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct NetlinkProcRow {
+    in_use: bool,
+    protocol: u32,
+    port_pid: u32,
+    groups: u32,
+    rmem: u32,
+    inode: u32,
+}
+
+impl NetlinkProcRow {
+    const fn empty() -> Self {
+        Self {
+            in_use: false,
+            protocol: 0,
+            port_pid: 0,
+            groups: 0,
+            rmem: 0,
+            inode: 0,
+        }
+    }
+}
+
+struct NetlinkProcTable {
+    locked: AtomicBool,
+    next_inode: UnsafeCell<u32>,
+    rows: UnsafeCell<[NetlinkProcRow; MAX_NETLINK_PROC_ROWS]>,
+}
+
+unsafe impl Sync for NetlinkProcTable {}
+
+static NETLINK_PROC: NetlinkProcTable = NetlinkProcTable {
+    locked: AtomicBool::new(false),
+    next_inode: UnsafeCell::new(100),
+    rows: UnsafeCell::new([NetlinkProcRow::empty(); MAX_NETLINK_PROC_ROWS]),
+};
+
+fn with_netlink_proc<R>(f: impl FnOnce(&mut [NetlinkProcRow; MAX_NETLINK_PROC_ROWS], &mut u32) -> R) -> R {
+    let rflags: u64;
+    unsafe {
+        asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+    }
+    let saved_if = (rflags & 0x200) != 0;
+    cpu::cli();
+    while NETLINK_PROC
+        .locked
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    let res = unsafe { f(&mut *NETLINK_PROC.rows.get(), &mut *NETLINK_PROC.next_inode.get()) };
+    NETLINK_PROC.locked.store(false, Ordering::Release);
+    if saved_if {
+        cpu::sti();
+    }
+    res
+}
+
+/// Formats live `/proc/net/netlink` table entries matching Linux `netlink_seq_show`.
+pub fn format_proc_net_netlink() -> String {
+    let mut out = String::from(
+        "sk       Eth Pid    Groups   Rmem     Wmem     Dump     Locks     Drops     Inode\n\
+         ffff800000000001 0   0      00000000 0        0        0 2        0        1\n",
+    );
+    let snap = with_netlink_proc(|rows, _| *rows);
+    for (idx, r) in snap.iter().enumerate() {
+        if r.in_use {
+            let sk = 0xFFFF_8000_0001_0000u64 + ((idx as u64) << 8);
+            out.push_str(&format!(
+                "{:016x} {:<3} {:<6} {:08x} {:<8} 0        0 2        0        {}\n",
+                sk, r.protocol, r.port_pid, r.groups, r.rmem, r.inode
+            ));
+        }
+    }
+    out
+}
+
+static MONO_LAST_TICK: AtomicU64 = AtomicU64::new(0);
+static MONO_TICK_BASE_TSC: AtomicU64 = AtomicU64::new(0);
+static MONO_LAST_NS: AtomicU64 = AtomicU64::new(0);
+
+fn monotonic_now_ns() -> u64 {
+    let tick = pit::ticks();
+    let tsc = cpu::rdtsc();
+    let prev_tick = MONO_LAST_TICK.load(Ordering::Acquire);
+    if tick != prev_tick
+        && MONO_LAST_TICK
+            .compare_exchange(prev_tick, tick, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    {
+        MONO_TICK_BASE_TSC.store(tsc, Ordering::Release);
+    }
+    let mut base_tsc = MONO_TICK_BASE_TSC.load(Ordering::Acquire);
+    if base_tsc == 0 {
+        MONO_TICK_BASE_TSC.store(tsc, Ordering::Release);
+        base_tsc = tsc;
+    }
+    let tick_ns = tick.saturating_mul(1_000_000_000 / pit::HZ);
+    let sub_ns = (tsc.wrapping_sub(base_tsc) / 2).min((1_000_000_000 / pit::HZ) - 1);
+    let cand = tick_ns.saturating_add(sub_ns);
+    let mut prev = MONO_LAST_NS.load(Ordering::Acquire);
+    loop {
+        let next = cand.max(prev);
+        match MONO_LAST_NS.compare_exchange_weak(prev, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return next,
+            Err(obs) => prev = obs,
+        }
+    }
 }
 
 pub(crate) struct UserRuntime {
@@ -319,7 +1127,13 @@ pub(crate) struct UserRuntime {
     files: [Option<OpenFile>; MAX_OPEN_FDS],
     pipes: Vec<PipeChannel>,
     unix_socks: Vec<UnixSocket>,
+    netlink_socks: Vec<NetlinkSocket>,
     epolls: Vec<Vec<EpollEntry>>,
+    memfds: Vec<MemfdObject>,
+    eventfds: Vec<EventFdObject>,
+    signalfds: Vec<SignalFdObject>,
+    timerfds: Vec<TimerFdObject>,
+    io_urings: [Option<IoUringInstance>; MAX_IO_URING_RINGS],
     pub vmas: Vec<UserVma>,
     pub signals: crate::user::signal::SignalState,
     pub demand_faults: u64,
@@ -364,7 +1178,13 @@ impl UserRuntime {
             files: [const { None }; MAX_OPEN_FDS],
             pipes: Vec::new(),
             unix_socks: Vec::new(),
+            netlink_socks: Vec::new(),
             epolls: Vec::new(),
+            memfds: Vec::new(),
+            eventfds: Vec::new(),
+            signalfds: Vec::new(),
+            timerfds: Vec::new(),
+            io_urings: [const { None }; MAX_IO_URING_RINGS],
             vmas: Vec::new(),
             signals: crate::user::signal::SignalState::new(),
             demand_faults: 0,
@@ -373,9 +1193,12 @@ impl UserRuntime {
     }
 
     pub(crate) fn finish_and_take_stdout(&mut self) -> String {
-        for fd_slot in self.files.iter_mut() {
-            if let Some(OpenFile { kind: OpenFileKind::WriteFile { path, buf }, .. }) = fd_slot.take() {
-                let _ = fs::write(&path, &buf);
+        for fd in 3..(3 + MAX_OPEN_FDS) {
+            close_fd_slot(self, fd as u64);
+        }
+        for ring_opt in self.io_urings.iter_mut() {
+            if let Some(mut ring) = ring_opt.take() {
+                ring.release_frames();
             }
         }
         if self.log_stdout && !self.line_buf.is_empty() {
@@ -976,13 +1799,73 @@ fn handle_sys_write(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
         return EBADF;
     }
     let slot = (fd as usize) - 3;
+    let memfd_id_opt = match &rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::Memfd(mid), .. }) => Some(*mid),
+        _ => None,
+    };
+    if let Some(mid) = memfd_id_opt {
+        let cur_pos = rt.files[slot].as_ref().map_or(0, |f| f.pos);
+        let Some(m) = rt.memfds.get_mut(mid) else {
+            return EBADF;
+        };
+        if (m.seals & F_SEAL_WRITE) != 0 {
+            return EPERM;
+        }
+        let end = cur_pos.saturating_add(slice.len());
+        if end > MAX_MEMFD_BYTES {
+            return ENOMEM;
+        }
+        if end > m.data.len() {
+            if (m.seals & F_SEAL_GROW) != 0 {
+                return EPERM;
+            }
+            m.data.resize(end, 0);
+        }
+        m.data[cur_pos..end].copy_from_slice(slice);
+        if let Some(f) = &mut rt.files[slot] {
+            f.pos = end;
+        }
+        return slice.len() as i64;
+    }
+    let efd_id_opt = match &rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::EventFd(eid), .. }) => Some(*eid),
+        _ => None,
+    };
+    if let Some(eid) = efd_id_opt {
+        if slice.len() < 8 {
+            return EINVAL;
+        }
+        let addend = u64::from_le_bytes([
+            slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+        ]);
+        if addend == u64::MAX {
+            return EINVAL;
+        }
+        let Some(efd) = rt.eventfds.get_mut(eid) else {
+            return EBADF;
+        };
+        if addend > 0 {
+            if efd.counter > (u64::MAX - 1) - addend {
+                return EAGAIN;
+            }
+            efd.counter += addend;
+        }
+        return 8;
+    }
+    let nl_id_opt = match &rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::NetlinkSocket(nid), .. }) => Some(*nid),
+        _ => None,
+    };
+    if let Some(nid) = nl_id_opt {
+        return handle_netlink_send(rt, nid, slice);
+    }
     match &mut rt.files[slot] {
         Some(OpenFile { kind: OpenFileKind::StdoutDup, .. }) => {
             emit_user_stdout(rt, slice);
             max_write as i64
         }
         Some(OpenFile { kind: OpenFileKind::DevNull, .. }) => max_write as i64,
-        Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, pos }) => {
+        Some(OpenFile { kind: OpenFileKind::WriteFile { path, buf }, pos, .. }) => {
             let end = (*pos).saturating_add(slice.len());
             if end > MAX_WRITE_FILE_BYTES {
                 return ENOMEM;
@@ -992,6 +1875,8 @@ fn handle_sys_write(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
             }
             buf[*pos..end].copy_from_slice(slice);
             *pos = end;
+            let notify_path = path.clone();
+            notify_vfs_inotify(&notify_path, IN_MODIFY, 0);
             slice.len() as i64
         }
         Some(OpenFile { kind: OpenFileKind::PipeWrite(pid), .. }) => {
@@ -1138,17 +2023,105 @@ fn handle_sys_read(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
         }
         return EBADF;
     }
+    let nl_id_opt = match &rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::NetlinkSocket(nid), .. }) => Some(*nid),
+        _ => None,
+    };
+    if let Some(nid) = nl_id_opt {
+        return handle_netlink_recv_into(rt, nid, dst);
+    }
+    let memfd_id_opt = match &rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::Memfd(mid), .. }) => Some(*mid),
+        _ => None,
+    };
+    if let Some(mid) = memfd_id_opt {
+        let cur_pos = rt.files[slot].as_ref().map_or(0, |f| f.pos);
+        let Some(m) = rt.memfds.get(mid) else {
+            return EBADF;
+        };
+        if cur_pos >= m.data.len() {
+            return 0;
+        }
+        let avail = (m.data.len() - cur_pos).min(dst.len());
+        dst[..avail].copy_from_slice(&m.data[cur_pos..cur_pos + avail]);
+        if let Some(f) = &mut rt.files[slot] {
+            f.pos = cur_pos + avail;
+        }
+        return avail as i64;
+    }
+    let ino_id_opt = match &rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::Inotify(iid), .. }) => Some(*iid),
+        _ => None,
+    };
+    if let Some(iid) = ino_id_opt {
+        return handle_inotify_read(iid, dst);
+    }
+    let efd_id_opt = match &rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::EventFd(eid), .. }) => Some(*eid),
+        _ => None,
+    };
+    if let Some(eid) = efd_id_opt {
+        if dst.len() < 8 {
+            return EINVAL;
+        }
+        let Some(efd) = rt.eventfds.get_mut(eid) else {
+            return EBADF;
+        };
+        if efd.counter == 0 {
+            return EAGAIN;
+        }
+        let val = if efd.semaphore {
+            efd.counter -= 1;
+            1
+        } else {
+            let c = efd.counter;
+            efd.counter = 0;
+            c
+        };
+        dst[..8].copy_from_slice(&val.to_le_bytes());
+        return 8;
+    }
+    let sfd_id_opt = match &rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::SignalFd(sid), .. }) => Some(*sid),
+        _ => None,
+    };
+    if let Some(sid) = sfd_id_opt {
+        return handle_signalfd_read(rt, sid, dst);
+    }
+    let tfd_id_opt = match &rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::TimerFd(tid), .. }) => Some(*tid),
+        _ => None,
+    };
+    if let Some(tid) = tfd_id_opt {
+        if dst.len() < 8 {
+            return EINVAL;
+        }
+        let Some(tfd) = rt.timerfds.get_mut(tid) else {
+            return EBADF;
+        };
+        let exp = tfd.consume_expirations(monotonic_now_ns());
+        if exp == 0 {
+            return EAGAIN;
+        }
+        dst[..8].copy_from_slice(&exp.to_le_bytes());
+        return 8;
+    }
     match &mut rt.files[slot] {
         Some(OpenFile { kind: OpenFileKind::Dir { .. }, .. }) => EISDIR,
         Some(OpenFile { kind: OpenFileKind::DevNull, .. }) => 0,
-        Some(OpenFile { kind: OpenFileKind::Buffer(buf), pos })
-        | Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, pos }) => {
+        Some(OpenFile { kind: OpenFileKind::Buffer(buf), pos, path, .. })
+        | Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, pos, path, .. }) => {
             if *pos >= buf.len() {
                 return 0;
             }
             let avail = (buf.len() - *pos).min(dst.len());
             dst[..avail].copy_from_slice(&buf[*pos..*pos + avail]);
             *pos += avail;
+            if avail > 0 {
+                if let Some(p) = path.clone() {
+                    notify_vfs_inotify(&p, IN_ACCESS, 0);
+                }
+            }
             avail as i64
         }
         _ => EBADF,
@@ -1172,14 +2145,31 @@ fn handle_sys_pread64(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64, off: i6
     let slot = (fd as usize) - 3;
     let dst = unsafe { core::slice::from_raw_parts_mut(ptr as *mut u8, max_read as usize) };
     match &rt.files[slot] {
-        Some(OpenFile { kind: OpenFileKind::Buffer(buf), .. })
-        | Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, .. }) => {
+        Some(OpenFile { kind: OpenFileKind::Memfd(mid), .. }) => {
+            let Some(m) = rt.memfds.get(*mid) else {
+                return EBADF;
+            };
+            let start = off as usize;
+            if start >= m.data.len() {
+                return 0;
+            }
+            let avail = (m.data.len() - start).min(dst.len());
+            dst[..avail].copy_from_slice(&m.data[start..start + avail]);
+            avail as i64
+        }
+        Some(OpenFile { kind: OpenFileKind::Buffer(buf), path, .. })
+        | Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, path, .. }) => {
             let start = off as usize;
             if start >= buf.len() {
                 return 0;
             }
             let avail = (buf.len() - start).min(dst.len());
             dst[..avail].copy_from_slice(&buf[start..start + avail]);
+            if avail > 0 {
+                if let Some(p) = path.as_deref() {
+                    notify_vfs_inotify(p, IN_ACCESS, 0);
+                }
+            }
             avail as i64
         }
         _ => EBADF,
@@ -1202,8 +2192,33 @@ fn handle_sys_pwrite64(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64, off: i
     }
     let slot = (fd as usize) - 3;
     let slice = unsafe { core::slice::from_raw_parts(ptr as *const u8, max_write as usize) };
+    let memfd_id_opt = match &rt.files[slot] {
+        Some(OpenFile { kind: OpenFileKind::Memfd(mid), .. }) => Some(*mid),
+        _ => None,
+    };
+    if let Some(mid) = memfd_id_opt {
+        let Some(m) = rt.memfds.get_mut(mid) else {
+            return EBADF;
+        };
+        if (m.seals & F_SEAL_WRITE) != 0 {
+            return EPERM;
+        }
+        let start = off as usize;
+        let end = start.saturating_add(slice.len());
+        if end > MAX_MEMFD_BYTES {
+            return ENOMEM;
+        }
+        if end > m.data.len() {
+            if (m.seals & F_SEAL_GROW) != 0 {
+                return EPERM;
+            }
+            m.data.resize(end, 0);
+        }
+        m.data[start..end].copy_from_slice(slice);
+        return slice.len() as i64;
+    }
     match &mut rt.files[slot] {
-        Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, .. }) => {
+        Some(OpenFile { kind: OpenFileKind::WriteFile { path, buf }, .. }) => {
             let start = off as usize;
             let end = start.saturating_add(slice.len());
             if end > MAX_WRITE_FILE_BYTES {
@@ -1213,6 +2228,8 @@ fn handle_sys_pwrite64(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64, off: i
                 buf.resize(end, 0);
             }
             buf[start..end].copy_from_slice(slice);
+            let notify_path = path.clone();
+            notify_vfs_inotify(&notify_path, IN_MODIFY, 0);
             slice.len() as i64
         }
         _ => EBADF,
@@ -1297,6 +2314,7 @@ fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64, flags: u64, allow_w
     let has_creat = (flags & O_CREAT) != 0;
     let is_append = (flags & O_APPEND) != 0;
     let mut init_pos = 0usize;
+    let mut tracked_path: Option<String> = None;
     let kind = if raw_path == "/dev/null" {
         OpenFileKind::DevNull
     } else if raw_path == "/dev/urandom" || raw_path == "/dev/random" {
@@ -1314,8 +2332,9 @@ fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64, flags: u64, allow_w
         if !check_tcc_file_access(&rt.app_id, &norm) {
             return EACCES;
         }
+        let existed = fs::file_size(&norm).is_some();
         let initial = if (flags & O_TRUNC) != 0 {
-            if !has_creat && fs::file_size(&norm).is_none() {
+            if !has_creat && !existed {
                 return ENOENT;
             }
             Vec::new()
@@ -1329,6 +2348,15 @@ fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64, flags: u64, allow_w
         } else {
             return ENOENT;
         };
+        if !existed && has_creat {
+            let _ = fs::write(&norm, &initial);
+            notify_vfs_inotify(&norm, IN_CREATE, 0);
+        } else if (flags & O_TRUNC) != 0 {
+            let _ = fs::write(&norm, &initial);
+            notify_vfs_inotify(&norm, IN_MODIFY, 0);
+        }
+        notify_vfs_inotify(&norm, IN_OPEN, 0);
+        tracked_path = Some(norm.clone());
         OpenFileKind::WriteFile {
             path: norm,
             buf: initial,
@@ -1341,6 +2369,8 @@ fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64, flags: u64, allow_w
             return EACCES;
         }
         if norm.is_empty() || fs::is_dir(&norm) {
+            notify_vfs_inotify(&norm, IN_OPEN | IN_ISDIR, 0);
+            tracked_path = Some(norm.clone());
             OpenFileKind::Dir {
                 entries: collect_dir_entries(&norm),
             }
@@ -1351,6 +2381,8 @@ fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64, flags: u64, allow_w
                 ENOENT
             };
         } else if let Some(data) = fs::read(&norm) {
+            notify_vfs_inotify(&norm, IN_OPEN, 0);
+            tracked_path = Some(norm);
             OpenFileKind::Buffer(data)
         } else {
             return ENOENT;
@@ -1358,7 +2390,13 @@ fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64, flags: u64, allow_w
     };
     for (i, slot) in rt.files.iter_mut().enumerate() {
         if slot.is_none() {
-            *slot = Some(OpenFile { kind, pos: init_pos });
+            *slot = Some(OpenFile::with_meta(
+                kind,
+                init_pos,
+                0,
+                flags as u32,
+                tracked_path,
+            ));
             return (i + 3) as i64;
         }
     }
@@ -1366,7 +2404,7 @@ fn handle_sys_open_path(rt: &mut UserRuntime, path_ptr: u64, flags: u64, allow_w
 }
 
 fn write_linux_stat(buf_ptr: u64, mode: u32, size: u64) -> i64 {
-    if !verify_user_range(buf_ptr, 144, 144) {
+    if !verify_user_write_range(buf_ptr, 144, 144) {
         return EFAULT;
     }
     unsafe {
@@ -1396,6 +2434,10 @@ fn handle_sys_fstat(rt: &UserRuntime, fd: u64, stat_ptr: u64) -> i64 {
         }
         Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, .. }) => {
             write_linux_stat(stat_ptr, 0o100644, buf.len() as u64)
+        }
+        Some(OpenFile { kind: OpenFileKind::Memfd(mid), .. }) => {
+            let sz = rt.memfds.get(*mid).map_or(0, |m| m.data.len() as u64);
+            write_linux_stat(stat_ptr, 0o100666, sz)
         }
         Some(OpenFile { kind: OpenFileKind::Dir { .. }, .. }) => {
             write_linux_stat(stat_ptr, 0o040755, 0)
@@ -1455,7 +2497,10 @@ fn handle_sys_unlink_path(app_id: &str, path_ptr: u64, allow_write: bool) -> i64
         return EACCES;
     }
     match fs::remove(&norm) {
-        Ok(()) => 0,
+        Ok(()) => {
+            notify_vfs_inotify(&norm, IN_DELETE, 0);
+            0
+        }
         Err(_) => ENOENT,
     }
 }
@@ -1479,8 +2524,14 @@ fn handle_sys_rename_path(app_id: &str, old_ptr: u64, new_ptr: u64, allow_write:
     if !check_tcc_file_access(app_id, &old_norm) || !check_tcc_file_access(app_id, &new_norm) {
         return EACCES;
     }
+    let is_dir_flag = if fs::is_dir(&old_norm) { IN_ISDIR } else { 0 };
     match fs::rename(&old_norm, &new_norm) {
-        Ok(()) => 0,
+        Ok(()) => {
+            let cookie = NEXT_INOTIFY_COOKIE.fetch_add(1, Ordering::Relaxed).max(1);
+            notify_vfs_inotify(&old_norm, IN_MOVED_FROM | is_dir_flag, cookie);
+            notify_vfs_inotify(&new_norm, IN_MOVED_TO | is_dir_flag, cookie);
+            0
+        }
         Err(_) => ENOENT,
     }
 }
@@ -1580,7 +2631,10 @@ fn handle_sys_mkdir_path(app_id: &str, path_ptr: u64, allow_write: bool) -> i64 
         return EEXIST;
     }
     match fs::mkdir(&norm) {
-        Ok(()) => 0,
+        Ok(()) => {
+            notify_vfs_inotify(&norm, IN_CREATE | IN_ISDIR, 0);
+            0
+        }
         Err("Read-only kiosk mode") => EACCES,
         Err("File exists at path") => EEXIST,
         Err(_) => ENOENT,
@@ -1604,7 +2658,10 @@ fn handle_sys_rmdir_path(app_id: &str, path_ptr: u64, allow_write: bool) -> i64 
         return EACCES;
     }
     match fs::rmdir(&norm) {
-        Ok(()) => 0,
+        Ok(()) => {
+            notify_vfs_inotify(&norm, IN_DELETE | IN_ISDIR, 0);
+            0
+        }
         Err("Directory not empty") => ENOTEMPTY,
         Err("Directory not found") => ENOENT,
         Err(_) => EINVAL,
@@ -1623,7 +2680,7 @@ fn handle_sys_getdents64(rt: &mut UserRuntime, fd: u64, dirp: u64, count: u64) -
         return EFAULT;
     }
     let slot = (fd as usize) - 3;
-    let Some(OpenFile { kind: OpenFileKind::Dir { entries }, pos }) = &mut rt.files[slot] else {
+    let Some(OpenFile { kind: OpenFileKind::Dir { entries }, pos, .. }) = &mut rt.files[slot] else {
         return ENOTDIR;
     };
     let mut written = 0usize;
@@ -1659,9 +2716,32 @@ fn handle_sys_lseek(rt: &mut UserRuntime, fd: u64, offset: i64, whence: u64) -> 
     if fd < 3 || idx >= MAX_OPEN_FDS {
         return EBADF;
     }
+    let memfd_len = match &rt.files[idx] {
+        Some(OpenFile { kind: OpenFileKind::Memfd(mid), .. }) => {
+            Some(rt.memfds.get(*mid).map_or(0, |m| m.data.len()))
+        }
+        _ => None,
+    };
+    if let Some(m_len) = memfd_len {
+        let Some(f) = &mut rt.files[idx] else {
+            return EBADF;
+        };
+        let base: i64 = match whence {
+            0 => 0,
+            1 => f.pos as i64,
+            2 => m_len as i64,
+            _ => return EINVAL,
+        };
+        let next = base.saturating_add(offset);
+        if next < 0 {
+            return EINVAL;
+        }
+        f.pos = next as usize;
+        return f.pos as i64;
+    }
     let (buf_len, pos) = match &mut rt.files[idx] {
-        Some(OpenFile { kind: OpenFileKind::Buffer(buf), pos }) => (buf.len(), pos),
-        Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, pos }) => (buf.len(), pos),
+        Some(OpenFile { kind: OpenFileKind::Buffer(buf), pos, .. }) => (buf.len(), pos),
+        Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, pos, .. }) => (buf.len(), pos),
         _ => return EBADF,
     };
     let base: i64 = match whence {
@@ -1728,9 +2808,25 @@ fn handle_sys_mmap(
         if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
             return EBADF;
         }
+        let uring_id_opt = match &rt.files[(fd as usize) - 3] {
+            Some(OpenFile { kind: OpenFileKind::IoUring(uid), .. }) => Some(*uid),
+            _ => None,
+        };
+        if let Some(uid) = uring_id_opt {
+            return handle_io_uring_mmap(rt, uid, target, aligned_len, writable, offset);
+        }
         let src_bytes: Vec<u8> = match &rt.files[(fd as usize) - 3] {
             Some(OpenFile { kind: OpenFileKind::Buffer(buf), .. }) => buf.clone(),
             Some(OpenFile { kind: OpenFileKind::WriteFile { buf, .. }, .. }) => buf.clone(),
+            Some(OpenFile { kind: OpenFileKind::Memfd(mid), .. }) => {
+                let Some(m) = rt.memfds.get(*mid) else {
+                    return EBADF;
+                };
+                if (flags & MAP_SHARED) != 0 && writable && (m.seals & F_SEAL_WRITE) != 0 {
+                    return EPERM;
+                }
+                m.data.clone()
+            }
             _ => return EINVAL,
         };
         if rt.map_range_perms(target, target.saturating_add(aligned_len), writable, executable).is_err() {
@@ -1901,38 +2997,119 @@ fn alloc_fd_slot(rt: &mut UserRuntime, file: OpenFile) -> Option<usize> {
     None
 }
 
+fn release_open_file(rt: &mut UserRuntime, old: OpenFile) {
+    match old.kind {
+        OpenFileKind::WriteFile { path, buf } => {
+            let _ = fs::write(&path, &buf);
+            notify_vfs_inotify(&path, IN_CLOSE_WRITE, 0);
+        }
+        OpenFileKind::Buffer(_) => {
+            if let Some(p) = old.path.as_deref() {
+                notify_vfs_inotify(p, IN_CLOSE_NOWRITE, 0);
+            }
+        }
+        OpenFileKind::Dir { .. } => {
+            if let Some(p) = old.path.as_deref() {
+                notify_vfs_inotify(p, IN_CLOSE_NOWRITE | IN_ISDIR, 0);
+            }
+        }
+        OpenFileKind::PipeRead(pid) => {
+            if let Some(ch) = rt.pipes.get_mut(pid) {
+                ch.readers = ch.readers.saturating_sub(1);
+            }
+        }
+        OpenFileKind::PipeWrite(pid) => {
+            if let Some(ch) = rt.pipes.get_mut(pid) {
+                ch.writers = ch.writers.saturating_sub(1);
+            }
+        }
+        OpenFileKind::UnixSocket(sid) => {
+            let drained_scm: Vec<Vec<OpenFile>> = if let Some(s) = rt.unix_socks.get_mut(sid) {
+                s.closed = true;
+                s.listening = false;
+                s.bound_path = None;
+                s.scm_queue.drain(..).collect()
+            } else {
+                Vec::new()
+            };
+            for batch in drained_scm {
+                for f in batch {
+                    release_open_file(rt, f);
+                }
+            }
+        }
+        OpenFileKind::NetlinkSocket(nid) => {
+            if let Some(nl) = rt.netlink_socks.get_mut(nid) {
+                nl.closed = true;
+                nl.rx_queue.clear();
+                if let Some(pslot) = nl.proc_slot.take() {
+                    with_netlink_proc(|rows, _| {
+                        if pslot < MAX_NETLINK_PROC_ROWS {
+                            rows[pslot] = NetlinkProcRow::empty();
+                        }
+                    });
+                }
+            }
+        }
+        OpenFileKind::Memfd(mid) => {
+            if let Some(m) = rt.memfds.get_mut(mid) {
+                m.ref_count = m.ref_count.saturating_sub(1);
+                if m.ref_count == 0 {
+                    m.data.clear();
+                }
+            }
+        }
+        OpenFileKind::Inotify(iid) => {
+            inotify_dec_ref(iid);
+        }
+        OpenFileKind::EventFd(eid) => {
+            if let Some(e) = rt.eventfds.get_mut(eid) {
+                e.ref_count = e.ref_count.saturating_sub(1);
+            }
+        }
+        OpenFileKind::SignalFd(sid) => {
+            if let Some(s) = rt.signalfds.get_mut(sid) {
+                s.ref_count = s.ref_count.saturating_sub(1);
+            }
+        }
+        OpenFileKind::TimerFd(tid) => {
+            if let Some(t) = rt.timerfds.get_mut(tid) {
+                t.ref_count = t.ref_count.saturating_sub(1);
+                if t.ref_count == 0 {
+                    t.armed = false;
+                }
+            }
+        }
+        OpenFileKind::IoUring(uid) => {
+            if uid < MAX_IO_URING_RINGS {
+                let should_drop = match &mut rt.io_urings[uid] {
+                    Some(ring) => {
+                        ring.ref_count = ring.ref_count.saturating_sub(1);
+                        ring.ref_count == 0
+                    }
+                    None => false,
+                };
+                if should_drop {
+                    if let Some(mut ring) = rt.io_urings[uid].take() {
+                        ring.release_frames();
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn close_fd_slot(rt: &mut UserRuntime, fd: u64) {
     if fd >= 3 && (fd as usize) < 3 + MAX_OPEN_FDS {
         if let Some(old) = rt.files[(fd as usize) - 3].take() {
-            match old.kind {
-                OpenFileKind::WriteFile { path, buf } => {
-                    let _ = fs::write(&path, &buf);
-                }
-                OpenFileKind::PipeRead(pid) => {
-                    if let Some(ch) = rt.pipes.get_mut(pid) {
-                        ch.readers = ch.readers.saturating_sub(1);
-                    }
-                }
-                OpenFileKind::PipeWrite(pid) => {
-                    if let Some(ch) = rt.pipes.get_mut(pid) {
-                        ch.writers = ch.writers.saturating_sub(1);
-                    }
-                }
-                OpenFileKind::UnixSocket(sid) => {
-                    if let Some(s) = rt.unix_socks.get_mut(sid) {
-                        s.closed = true;
-                        s.listening = false;
-                        s.bound_path = None;
-                    }
-                }
-                _ => {}
-            }
+            release_open_file(rt, old);
         }
     }
 }
 
 fn handle_sys_pipe(rt: &mut UserRuntime, fds_ptr: u64) -> i64 {
-    if !verify_user_range(fds_ptr, 8, 8) {
+    if !verify_user_write_range(fds_ptr, 8, 8) {
         return EFAULT;
     }
     let pipe_id = rt.pipes.len();
@@ -1942,23 +3119,11 @@ fn handle_sys_pipe(rt: &mut UserRuntime, fds_ptr: u64) -> i64 {
         readers: 1,
         writers: 1,
     });
-    let Some(rfd) = alloc_fd_slot(
-        rt,
-        OpenFile {
-            kind: OpenFileKind::PipeRead(pipe_id),
-            pos: 0,
-        },
-    ) else {
+    let Some(rfd) = alloc_fd_slot(rt, OpenFile::new(OpenFileKind::PipeRead(pipe_id), 0)) else {
         rt.pipes.pop();
         return ENOMEM;
     };
-    let Some(wfd) = alloc_fd_slot(
-        rt,
-        OpenFile {
-            kind: OpenFileKind::PipeWrite(pipe_id),
-            pos: 0,
-        },
-    ) else {
+    let Some(wfd) = alloc_fd_slot(rt, OpenFile::new(OpenFileKind::PipeWrite(pipe_id), 0)) else {
         close_fd_slot(rt, rfd as u64);
         rt.pipes.pop();
         return ENOMEM;
@@ -1972,10 +3137,7 @@ fn handle_sys_pipe(rt: &mut UserRuntime, fds_ptr: u64) -> i64 {
 
 fn clone_fd_entry(rt: &mut UserRuntime, oldfd: u64) -> Option<OpenFile> {
     if oldfd == 1 || oldfd == 2 {
-        return Some(OpenFile {
-            kind: OpenFileKind::StdoutDup,
-            pos: 0,
-        });
+        return Some(OpenFile::new(OpenFileKind::StdoutDup, 0));
     }
     if oldfd < 3 || (oldfd as usize) >= 3 + MAX_OPEN_FDS {
         return None;
@@ -1990,6 +3152,34 @@ fn clone_fd_entry(rt: &mut UserRuntime, oldfd: u64) -> Option<OpenFile> {
         OpenFileKind::PipeWrite(pid) => {
             if let Some(ch) = rt.pipes.get_mut(pid) {
                 ch.writers = ch.writers.saturating_add(1);
+            }
+        }
+        OpenFileKind::Memfd(mid) => {
+            if let Some(m) = rt.memfds.get_mut(mid) {
+                m.ref_count = m.ref_count.saturating_add(1);
+            }
+        }
+        OpenFileKind::Inotify(iid) => {
+            inotify_inc_ref(iid);
+        }
+        OpenFileKind::EventFd(eid) => {
+            if let Some(e) = rt.eventfds.get_mut(eid) {
+                e.ref_count = e.ref_count.saturating_add(1);
+            }
+        }
+        OpenFileKind::SignalFd(sid) => {
+            if let Some(s) = rt.signalfds.get_mut(sid) {
+                s.ref_count = s.ref_count.saturating_add(1);
+            }
+        }
+        OpenFileKind::TimerFd(tid) => {
+            if let Some(t) = rt.timerfds.get_mut(tid) {
+                t.ref_count = t.ref_count.saturating_add(1);
+            }
+        }
+        OpenFileKind::IoUring(uid) => {
+            if let Some(Some(ring)) = rt.io_urings.get_mut(uid) {
+                ring.ref_count = ring.ref_count.saturating_add(1);
             }
         }
         _ => {}
@@ -2084,7 +3274,7 @@ fn handle_sys_uname(buf_ptr: u64) -> i64 {
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v79.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v80.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
@@ -2101,6 +3291,7 @@ fn new_unix_sock(rt: &mut UserRuntime) -> usize {
         peer: None,
         rx_buf: Vec::new(),
         rx_pos: 0,
+        scm_queue: VecDeque::new(),
         closed: false,
     });
     id
@@ -2168,7 +3359,10 @@ fn fd_ready_mask(rt: &UserRuntime, fd: i32) -> u16 {
         OpenFileKind::UnixSocket(sid) => {
             if let Some(s) = rt.unix_socks.get(*sid) {
                 let mut m = 0u16;
-                if s.rx_pos < s.rx_buf.len() || (s.listening && !s.pending.is_empty()) {
+                if s.rx_pos < s.rx_buf.len()
+                    || !s.scm_queue.is_empty()
+                    || (s.listening && !s.pending.is_empty())
+                {
                     m |= POLLIN;
                 }
                 if let Some(peer_id) = s.peer {
@@ -2185,27 +3379,120 @@ fn fd_ready_mask(rt: &UserRuntime, fd: i32) -> u16 {
                 0
             }
         }
+        OpenFileKind::NetlinkSocket(nid) => {
+            if let Some(nl) = rt.netlink_socks.get(*nid) {
+                let mut m = POLLOUT;
+                if !nl.rx_queue.is_empty() {
+                    m |= POLLIN;
+                }
+                m
+            } else {
+                0
+            }
+        }
+        OpenFileKind::Memfd(mid) => {
+            if let Some(m) = rt.memfds.get(*mid) {
+                let mut mask = if f.pos < m.data.len() { POLLIN } else { 0 };
+                if (m.seals & F_SEAL_WRITE) == 0 {
+                    mask |= POLLOUT;
+                }
+                mask
+            } else {
+                0
+            }
+        }
+        OpenFileKind::Inotify(iid) => {
+            if inotify_has_events(*iid) { POLLIN } else { 0 }
+        }
+        OpenFileKind::EventFd(eid) => {
+            if let Some(e) = rt.eventfds.get(*eid) {
+                let mut m = 0u16;
+                if e.counter > 0 {
+                    m |= POLLIN;
+                }
+                if e.counter < u64::MAX - 1 {
+                    m |= POLLOUT;
+                }
+                m
+            } else {
+                0
+            }
+        }
+        OpenFileKind::SignalFd(sid) => {
+            if let Some(s) = rt.signalfds.get(*sid) {
+                if (rt.signals.pending_mask & s.mask) != 0 { POLLIN } else { 0 }
+            } else {
+                0
+            }
+        }
+        OpenFileKind::TimerFd(tid) => {
+            if let Some(t) = rt.timerfds.get(*tid) {
+                if t.is_expired_at(monotonic_now_ns()) { POLLIN } else { 0 }
+            } else {
+                0
+            }
+        }
+        OpenFileKind::IoUring(uid) => {
+            if let Some(Some(ring)) = rt.io_urings.get(*uid) {
+                if io_uring_cq_ready(ring) > 0 { POLLIN } else { 0 }
+            } else {
+                0
+            }
+        }
         OpenFileKind::Buffer(buf) => {
             if f.pos < buf.len() { POLLIN } else { 0 }
         }
-        OpenFileKind::WriteFile { .. } | OpenFileKind::StdoutDup | OpenFileKind::DevNull => POLLOUT,
+        OpenFileKind::WriteFile { .. } => POLLIN | POLLOUT,
+        OpenFileKind::StdoutDup | OpenFileKind::DevNull => POLLOUT,
         OpenFileKind::Dir { .. } | OpenFileKind::DevRandom => POLLIN,
         OpenFileKind::Epoll(_) => 0,
     }
 }
 
-fn handle_sys_socket(rt: &mut UserRuntime, domain: u64) -> i64 {
+fn handle_sys_socket(rt: &mut UserRuntime, domain: u64, _sock_type: u64, protocol: u64) -> i64 {
+    if domain == AF_NETLINK {
+        if protocol as u32 != NETLINK_ROUTE {
+            return EPROTONOSUPPORT;
+        }
+        let port_pid = rt.pid;
+        let proc_slot = with_netlink_proc(|rows, next_ino| {
+            for (idx, row) in rows.iter_mut().enumerate() {
+                if !row.in_use {
+                    let ino = *next_ino;
+                    *next_ino = next_ino.wrapping_add(1).max(100);
+                    *row = NetlinkProcRow {
+                        in_use: true,
+                        protocol: protocol as u32,
+                        port_pid,
+                        groups: 0,
+                        rmem: 0,
+                        inode: ino,
+                    };
+                    return Some(idx);
+                }
+            }
+            None
+        });
+        let nid = rt.netlink_socks.len();
+        rt.netlink_socks.push(NetlinkSocket {
+            proc_slot,
+            protocol: protocol as u32,
+            port_pid,
+            groups: 0,
+            bound: false,
+            rx_queue: VecDeque::new(),
+            closed: false,
+        });
+        return match alloc_fd_slot(rt, OpenFile::new(OpenFileKind::NetlinkSocket(nid), 0)) {
+            Some(fd) => fd as i64,
+            None => ENOMEM,
+        };
+    }
     if domain != AF_UNIX {
         return EAFNOSUPPORT;
     }
     let sid = new_unix_sock(rt);
-    match alloc_fd_slot(
-        rt,
-        OpenFile {
-            kind: OpenFileKind::UnixSocket(sid),
-            pos: 0,
-        },
-    ) {
+    match alloc_fd_slot(rt, OpenFile::new(OpenFileKind::UnixSocket(sid), 0)) {
         Some(fd) => fd as i64,
         None => ENOMEM,
     }
@@ -2215,17 +3502,17 @@ fn handle_sys_socketpair(rt: &mut UserRuntime, domain: u64, sv_ptr: u64) -> i64 
     if domain != AF_UNIX {
         return EAFNOSUPPORT;
     }
-    if !verify_user_range(sv_ptr, 8, 8) {
+    if !verify_user_write_range(sv_ptr, 8, 8) {
         return EFAULT;
     }
     let s0 = new_unix_sock(rt);
     let s1 = new_unix_sock(rt);
     rt.unix_socks[s0].peer = Some(s1);
     rt.unix_socks[s1].peer = Some(s0);
-    let Some(fd0) = alloc_fd_slot(rt, OpenFile { kind: OpenFileKind::UnixSocket(s0), pos: 0 }) else {
+    let Some(fd0) = alloc_fd_slot(rt, OpenFile::new(OpenFileKind::UnixSocket(s0), 0)) else {
         return ENOMEM;
     };
-    let Some(fd1) = alloc_fd_slot(rt, OpenFile { kind: OpenFileKind::UnixSocket(s1), pos: 0 }) else {
+    let Some(fd1) = alloc_fd_slot(rt, OpenFile::new(OpenFileKind::UnixSocket(s1), 0)) else {
         close_fd_slot(rt, fd0 as u64);
         return ENOMEM;
     };
@@ -2237,12 +3524,43 @@ fn handle_sys_socketpair(rt: &mut UserRuntime, domain: u64, sv_ptr: u64) -> i64 
 }
 
 fn handle_sys_bind(rt: &mut UserRuntime, fd: u64, addr_ptr: u64, addrlen: u64) -> i64 {
-    let Some(path) = read_sockaddr_un_path(addr_ptr, addrlen) else {
-        return EINVAL;
-    };
     if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
         return EBADF;
     }
+    let nl_id_opt = match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::NetlinkSocket(nid), .. }) => Some(*nid),
+        _ => None,
+    };
+    if let Some(nid) = nl_id_opt {
+        if addrlen < 12 || !verify_user_range(addr_ptr, 12, 128) {
+            return EINVAL;
+        }
+        let family = unsafe { core::ptr::read_unaligned(addr_ptr as *const u16) };
+        if family as u64 != AF_NETLINK {
+            return EINVAL;
+        }
+        let req_pid = unsafe { core::ptr::read_unaligned((addr_ptr + 4) as *const u32) };
+        let req_groups = unsafe { core::ptr::read_unaligned((addr_ptr + 8) as *const u32) };
+        let eff_pid = if req_pid == 0 { rt.pid } else { req_pid };
+        let Some(nl) = rt.netlink_socks.get_mut(nid) else {
+            return EBADF;
+        };
+        nl.port_pid = eff_pid;
+        nl.groups = req_groups;
+        nl.bound = true;
+        if let Some(pslot) = nl.proc_slot {
+            with_netlink_proc(|rows, _| {
+                if pslot < MAX_NETLINK_PROC_ROWS && rows[pslot].in_use {
+                    rows[pslot].port_pid = eff_pid;
+                    rows[pslot].groups = req_groups;
+                }
+            });
+        }
+        return 0;
+    }
+    let Some(path) = read_sockaddr_un_path(addr_ptr, addrlen) else {
+        return EINVAL;
+    };
     let Some(OpenFile { kind: OpenFileKind::UnixSocket(sid), .. }) = &rt.files[(fd as usize) - 3] else {
         return EBADF;
     };
@@ -2312,13 +3630,7 @@ fn handle_sys_accept(rt: &mut UserRuntime, fd: u64) -> i64 {
         Some(s) if s.listening => return EAGAIN,
         _ => return EINVAL,
     };
-    match alloc_fd_slot(
-        rt,
-        OpenFile {
-            kind: OpenFileKind::UnixSocket(acc_sid),
-            pos: 0,
-        },
-    ) {
+    match alloc_fd_slot(rt, OpenFile::new(OpenFileKind::UnixSocket(acc_sid), 0)) {
         Some(new_fd) => new_fd as i64,
         None => ENOMEM,
     }
@@ -2328,7 +3640,7 @@ fn handle_sys_poll(rt: &UserRuntime, fds_ptr: u64, nfds: u64) -> i64 {
     if nfds == 0 {
         return 0;
     }
-    if nfds > 64 || !verify_user_range(fds_ptr, nfds * 8, 512) {
+    if nfds > 64 || !verify_user_write_range(fds_ptr, nfds * 8, 512) {
         return EFAULT;
     }
     let mut ready = 0i64;
@@ -2351,7 +3663,7 @@ fn handle_sys_poll(rt: &UserRuntime, fds_ptr: u64, nfds: u64) -> i64 {
 fn handle_sys_epoll_create(rt: &mut UserRuntime) -> i64 {
     let id = rt.epolls.len();
     rt.epolls.push(Vec::new());
-    match alloc_fd_slot(rt, OpenFile { kind: OpenFileKind::Epoll(id), pos: 0 }) {
+    match alloc_fd_slot(rt, OpenFile::new(OpenFileKind::Epoll(id), 0)) {
         Some(fd) => fd as i64,
         None => ENOMEM,
     }
@@ -2400,7 +3712,7 @@ fn handle_sys_epoll_wait(rt: &UserRuntime, epfd: u64, events_ptr: u64, maxevents
         return EINVAL;
     }
     let cap = (maxevents as u64).min(64);
-    if !verify_user_range(events_ptr, cap * 12, 768) {
+    if !verify_user_write_range(events_ptr, cap * 12, 768) {
         return EFAULT;
     }
     if epfd < 3 || (epfd as usize) >= 3 + MAX_OPEN_FDS {
@@ -2881,6 +4193,1979 @@ fn handle_sys_win_poll(win_id: u64, ev_ptr: u64) -> i64 {
     }
 }
 
+// ============================================================================
+// Linux ABI v80 Expansion: inotify, memfd+seals, SCM_RIGHTS, AF_NETLINK,
+// eventfd2 / signalfd4 / timerfd, and io_uring (425 / 426 / 427)
+// ============================================================================
+
+fn handle_inotify_read(inst_id: u32, dst: &mut [u8]) -> i64 {
+    let mut g = InotifyGuard::acquire(&INOTIFY_GLOBAL);
+    let Some(slot) = g.slots_mut().iter_mut().find(|s| s.id == inst_id) else {
+        return EBADF;
+    };
+    if slot.queue.is_empty() {
+        return EAGAIN;
+    }
+    let mut written = 0usize;
+    while let Some(front) = slot.queue.front() {
+        let name_bytes = front.name.as_bytes();
+        let padded_name_len = if name_bytes.is_empty() {
+            0usize
+        } else {
+            (name_bytes.len() + 1 + 3) & !3
+        };
+        let rec_len = 16 + padded_name_len;
+        if written + rec_len > dst.len() {
+            if written == 0 {
+                return EINVAL;
+            }
+            break;
+        }
+        let Some(ev) = slot.queue.pop_front() else {
+            break;
+        };
+        let nb = ev.name.as_bytes();
+        dst[written..written + 4].copy_from_slice(&ev.wd.to_le_bytes());
+        dst[written + 4..written + 8].copy_from_slice(&ev.mask.to_le_bytes());
+        dst[written + 8..written + 12].copy_from_slice(&ev.cookie.to_le_bytes());
+        dst[written + 12..written + 16].copy_from_slice(&(padded_name_len as u32).to_le_bytes());
+        if padded_name_len > 0 {
+            let name_off = written + 16;
+            dst[name_off..name_off + nb.len()].copy_from_slice(nb);
+            for b in &mut dst[name_off + nb.len()..written + rec_len] {
+                *b = 0;
+            }
+        }
+        written += rec_len;
+    }
+    written as i64
+}
+
+fn handle_sys_inotify_init1(rt: &mut UserRuntime, flags: u64) -> i64 {
+    let valid = (IN_NONBLOCK | IN_CLOEXEC) as u64;
+    if (flags & !valid) != 0 {
+        return EINVAL;
+    }
+    let nonblock = (flags & (IN_NONBLOCK as u64)) != 0;
+    let cloexec = (flags & (IN_CLOEXEC as u64)) != 0;
+    let inst_id = {
+        let mut g = InotifyGuard::acquire(&INOTIFY_GLOBAL);
+        if g.slots_mut().len() >= MAX_INOTIFY_INSTANCES {
+            return EMFILE;
+        }
+        let id = g.alloc_id();
+        g.slots_mut().push(InotifySlot {
+            id,
+            ref_count: 1,
+            next_wd: 1,
+            nonblock,
+            watches: Vec::new(),
+            queue: VecDeque::new(),
+        });
+        id
+    };
+    let file = OpenFile::with_meta(
+        OpenFileKind::Inotify(inst_id),
+        0,
+        if cloexec { 1 } else { 0 },
+        flags as u32,
+        None,
+    );
+    match alloc_fd_slot(rt, file) {
+        Some(fd) => fd as i64,
+        None => {
+            inotify_dec_ref(inst_id);
+            ENOMEM
+        }
+    }
+}
+
+fn handle_sys_inotify_add_watch(rt: &UserRuntime, fd: u64, path_ptr: u64, mask: u32) -> i64 {
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let Some(OpenFile { kind: OpenFileKind::Inotify(inst_id), .. }) = &rt.files[(fd as usize) - 3]
+    else {
+        return EBADF;
+    };
+    let eff_mask = mask & !IN_MASK_ADD;
+    if eff_mask == 0 {
+        return EINVAL;
+    }
+    let Some(raw) = read_user_cstr(path_ptr, 256) else {
+        return EFAULT;
+    };
+    let Some(norm) = resolve_user_path(&raw) else {
+        return ENOENT;
+    };
+    if !norm.is_empty() && !fs::is_dir(&norm) && fs::file_size(&norm).is_none() {
+        return ENOENT;
+    }
+    let inst_id = *inst_id;
+    let mut g = InotifyGuard::acquire(&INOTIFY_GLOBAL);
+    let Some(slot) = g.slots_mut().iter_mut().find(|s| s.id == inst_id) else {
+        return EBADF;
+    };
+    if let Some(existing) = slot.watches.iter_mut().find(|w| w.path == norm) {
+        if (mask & IN_MASK_ADD) != 0 {
+            existing.mask |= eff_mask;
+        } else {
+            existing.mask = eff_mask;
+        }
+        existing.inotify_fd = fd as i32;
+        return existing.wd as i64;
+    }
+    if slot.watches.len() >= 65536 || slot.next_wd == i32::MAX {
+        return ENOMEM;
+    }
+    let wd = slot.next_wd;
+    slot.next_wd += 1;
+    slot.watches.push(InotifyWatchEntry {
+        inotify_fd: fd as i32,
+        wd,
+        path: norm,
+        mask: eff_mask,
+    });
+    wd as i64
+}
+
+fn handle_sys_inotify_rm_watch(rt: &UserRuntime, fd: u64, wd: i32) -> i64 {
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    if wd <= 0 {
+        return EINVAL;
+    }
+    let Some(OpenFile { kind: OpenFileKind::Inotify(inst_id), .. }) = &rt.files[(fd as usize) - 3]
+    else {
+        return EBADF;
+    };
+    let inst_id = *inst_id;
+    let mut g = InotifyGuard::acquire(&INOTIFY_GLOBAL);
+    let Some(slot) = g.slots_mut().iter_mut().find(|s| s.id == inst_id) else {
+        return EBADF;
+    };
+    let Some(pos) = slot.watches.iter().position(|w| w.wd == wd) else {
+        return EINVAL;
+    };
+    slot.watches.remove(pos);
+    0
+}
+
+fn handle_sys_memfd_create(rt: &mut UserRuntime, name_ptr: u64, flags: u32) -> i64 {
+    if (flags & !(MFD_CLOEXEC | MFD_ALLOW_SEALING)) != 0 {
+        return EINVAL;
+    }
+    let Some(name) = read_user_cstr(name_ptr, 250) else {
+        return EFAULT;
+    };
+    let initial_seals = if (flags & MFD_ALLOW_SEALING) != 0 {
+        0
+    } else {
+        F_SEAL_SEAL
+    };
+    let mid = rt.memfds.len();
+    rt.memfds.push(MemfdObject {
+        name,
+        flags,
+        seals: initial_seals,
+        data: Vec::new(),
+        ref_count: 1,
+    });
+    let fd_flags = if (flags & MFD_CLOEXEC) != 0 { 1 } else { 0 };
+    let file = OpenFile::with_meta(
+        OpenFileKind::Memfd(mid),
+        0,
+        fd_flags,
+        O_RDWR as u32,
+        None,
+    );
+    match alloc_fd_slot(rt, file) {
+        Some(fd) => fd as i64,
+        None => {
+            if let Some(m) = rt.memfds.get_mut(mid) {
+                m.ref_count = 0;
+            }
+            ENOMEM
+        }
+    }
+}
+
+fn handle_sys_fcntl(rt: &mut UserRuntime, fd: u64, cmd: u64, arg: u64) -> i64 {
+    if fd <= 2 {
+        return match cmd {
+            F_DUPFD | F_DUPFD_CLOEXEC => {
+                if arg >= (3 + MAX_OPEN_FDS) as u64 {
+                    return EINVAL;
+                }
+                let Some(mut cloned) = clone_fd_entry(rt, fd) else {
+                    return EBADF;
+                };
+                if cmd == F_DUPFD_CLOEXEC {
+                    cloned.fd_flags |= 1;
+                }
+                let min_slot = (arg as usize).saturating_sub(3);
+                for i in min_slot..MAX_OPEN_FDS {
+                    if rt.files[i].is_none() {
+                        rt.files[i] = Some(cloned);
+                        return (i + 3) as i64;
+                    }
+                }
+                release_open_file(rt, cloned);
+                EMFILE
+            }
+            F_ADD_SEALS | F_GET_SEALS => EINVAL,
+            _ => 0,
+        };
+    }
+    let idx = (fd as usize) - 3;
+    if idx >= MAX_OPEN_FDS || rt.files[idx].is_none() {
+        return EBADF;
+    }
+    match cmd {
+        F_DUPFD | F_DUPFD_CLOEXEC => {
+            if arg >= (3 + MAX_OPEN_FDS) as u64 {
+                return EINVAL;
+            }
+            let Some(mut cloned) = clone_fd_entry(rt, fd) else {
+                return EBADF;
+            };
+            if cmd == F_DUPFD_CLOEXEC {
+                cloned.fd_flags |= 1;
+            }
+            let min_slot = (arg as usize).saturating_sub(3);
+            for i in min_slot..MAX_OPEN_FDS {
+                if rt.files[i].is_none() {
+                    rt.files[i] = Some(cloned);
+                    return (i + 3) as i64;
+                }
+            }
+            release_open_file(rt, cloned);
+            EMFILE
+        }
+        F_GETFD => rt.files[idx].as_ref().map_or(EBADF, |f| f.fd_flags as i64),
+        F_SETFD => {
+            if let Some(f) = &mut rt.files[idx] {
+                f.fd_flags = (arg as u32) & 1;
+                0
+            } else {
+                EBADF
+            }
+        }
+        F_GETFL => rt.files[idx].as_ref().map_or(EBADF, |f| f.fl_flags as i64),
+        F_SETFL => {
+            if let Some(f) = &mut rt.files[idx] {
+                f.fl_flags = arg as u32;
+                0
+            } else {
+                EBADF
+            }
+        }
+        F_ADD_SEALS => {
+            let Some(OpenFile { kind: OpenFileKind::Memfd(mid), .. }) = &rt.files[idx] else {
+                return EINVAL;
+            };
+            let seals = arg as u32;
+            if (arg >> 32) != 0 || (seals & !ALL_VALID_SEALS) != 0 {
+                return EINVAL;
+            }
+            let Some(m) = rt.memfds.get_mut(*mid) else {
+                return EBADF;
+            };
+            if (m.seals & F_SEAL_SEAL) != 0 {
+                return EPERM;
+            }
+            m.seals |= seals;
+            0
+        }
+        F_GET_SEALS => {
+            let Some(OpenFile { kind: OpenFileKind::Memfd(mid), .. }) = &rt.files[idx] else {
+                return EINVAL;
+            };
+            rt.memfds.get(*mid).map_or(EBADF, |m| m.seals as i64)
+        }
+        _ => 0,
+    }
+}
+
+fn handle_sys_ftruncate(rt: &mut UserRuntime, fd: u64, length: i64) -> i64 {
+    if length < 0 {
+        return EINVAL;
+    }
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let idx = (fd as usize) - 3;
+    let new_len = length as usize;
+    let memfd_id_opt = match &rt.files[idx] {
+        Some(OpenFile { kind: OpenFileKind::Memfd(mid), .. }) => Some(*mid),
+        _ => None,
+    };
+    if let Some(mid) = memfd_id_opt {
+        if new_len > MAX_MEMFD_BYTES {
+            return ENOMEM;
+        }
+        let Some(m) = rt.memfds.get_mut(mid) else {
+            return EBADF;
+        };
+        if (m.seals & F_SEAL_WRITE) != 0 {
+            return EPERM;
+        }
+        let cur_len = m.data.len();
+        if new_len < cur_len && (m.seals & F_SEAL_SHRINK) != 0 {
+            return EPERM;
+        }
+        if new_len > cur_len && (m.seals & F_SEAL_GROW) != 0 {
+            return EPERM;
+        }
+        m.data.resize(new_len, 0);
+        return 0;
+    }
+    match &mut rt.files[idx] {
+        Some(OpenFile { kind: OpenFileKind::WriteFile { path, buf }, .. }) => {
+            if new_len > MAX_WRITE_FILE_BYTES {
+                return ENOMEM;
+            }
+            buf.resize(new_len, 0);
+            let p = path.clone();
+            notify_vfs_inotify(&p, IN_MODIFY, 0);
+            0
+        }
+        Some(_) => EINVAL,
+        None => EBADF,
+    }
+}
+
+fn handle_sys_fsync(rt: &mut UserRuntime, fd: u64) -> i64 {
+    if fd == 1 || fd == 2 {
+        return 0;
+    }
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::WriteFile { path, buf }, .. }) => {
+            let _ = fs::write(path, buf);
+            0
+        }
+        Some(_) => 0,
+        None => EBADF,
+    }
+}
+
+// ---- AF_NETLINK (NETLINK_ROUTE = 0) RTM_GETLINK / RTM_GETADDR framing ----
+
+const NLMSG_ERROR: u16 = 2;
+const NLMSG_DONE: u16 = 3;
+const RTM_NEWLINK: u16 = 16;
+const RTM_GETLINK: u16 = 18;
+const RTM_NEWADDR: u16 = 20;
+const RTM_GETADDR: u16 = 22;
+const NLM_F_MULTI: u16 = 0x0002;
+const NLM_F_ROOT: u16 = 0x0100;
+
+const IFLA_ADDRESS: u16 = 1;
+const IFLA_IFNAME: u16 = 3;
+const IFLA_MTU: u16 = 4;
+
+const IFA_ADDRESS: u16 = 1;
+const IFA_LOCAL: u16 = 2;
+const IFA_LABEL: u16 = 3;
+
+const ARPHRD_ETHER: u16 = 1;
+const ARPHRD_LOOPBACK: u16 = 772;
+const IFF_UP: u32 = 1 << 0;
+const IFF_BROADCAST: u32 = 1 << 1;
+const IFF_LOOPBACK: u32 = 1 << 3;
+const IFF_RUNNING: u32 = 1 << 6;
+const IFF_MULTICAST: u32 = 1 << 12;
+
+fn nl_align4(n: usize) -> usize {
+    (n + 3) & !3
+}
+
+fn nl_push_attr(buf: &mut Vec<u8>, nla_type: u16, payload: &[u8]) {
+    let raw_len = 4 + payload.len();
+    let aligned = nl_align4(raw_len);
+    buf.extend_from_slice(&(raw_len as u16).to_le_bytes());
+    buf.extend_from_slice(&nla_type.to_le_bytes());
+    buf.extend_from_slice(payload);
+    for _ in raw_len..aligned {
+        buf.push(0);
+    }
+}
+
+fn nl_push_msg(out: &mut Vec<u8>, msg_type: u16, flags: u16, seq: u32, pid: u32, body: &[u8]) {
+    let aligned_body = nl_align4(body.len());
+    let total_len = 16 + aligned_body;
+    out.extend_from_slice(&(total_len as u32).to_le_bytes());
+    out.extend_from_slice(&msg_type.to_le_bytes());
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.extend_from_slice(&pid.to_le_bytes());
+    out.extend_from_slice(body);
+    for _ in body.len()..aligned_body {
+        out.push(0);
+    }
+}
+
+fn netmask_prefix_len(mask: [u8; 4]) -> u8 {
+    let v = u32::from_be_bytes(mask);
+    if v == 0 {
+        24
+    } else {
+        (v.leading_ones() as u8).clamp(1, 32)
+    }
+}
+
+fn build_netlink_route_reply(req: &[u8], port_pid: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    if req.len() < 16 {
+        let mut err_body = Vec::with_capacity(20);
+        err_body.extend_from_slice(&(EINVAL as i32).to_le_bytes());
+        err_body.resize(20, 0);
+        nl_push_msg(&mut out, NLMSG_ERROR, 0, 0, port_pid, &err_body);
+        return out;
+    }
+    let nlmsg_len = u32::from_le_bytes([req[0], req[1], req[2], req[3]]) as usize;
+    let nlmsg_type = u16::from_le_bytes([req[4], req[5]]);
+    let nlmsg_flags = u16::from_le_bytes([req[6], req[7]]);
+    let nlmsg_seq = u32::from_le_bytes([req[8], req[9], req[10], req[11]]);
+    if nlmsg_len < 16 || nlmsg_len > req.len() {
+        let mut err_body = Vec::with_capacity(20);
+        err_body.extend_from_slice(&(EINVAL as i32).to_le_bytes());
+        err_body.extend_from_slice(&req[..16]);
+        nl_push_msg(&mut out, NLMSG_ERROR, 0, nlmsg_seq, port_pid, &err_body);
+        return out;
+    }
+
+    let live_mac = {
+        let m = crate::net::local_mac();
+        if m == [0; 6] {
+            [0x52, 0x54, 0x00, 0x12, 0x34, 0x56]
+        } else {
+            m
+        }
+    };
+    let cfg = crate::net::config();
+    let live_ip = if cfg.ip == [0; 4] {
+        [10, 0, 2, 15]
+    } else {
+        cfg.ip
+    };
+    let eth_prefix = netmask_prefix_len(cfg.netmask);
+    let _ = nlmsg_flags & NLM_F_ROOT;
+
+    match nlmsg_type {
+        RTM_GETLINK => {
+            // 1. Loopback interface "lo" (index 1)
+            let mut b_lo = Vec::with_capacity(64);
+            b_lo.push(0); // ifi_family = AF_UNSPEC
+            b_lo.push(0); // ifi_pad
+            b_lo.extend_from_slice(&ARPHRD_LOOPBACK.to_le_bytes());
+            b_lo.extend_from_slice(&1i32.to_le_bytes());
+            b_lo.extend_from_slice(&(IFF_UP | IFF_LOOPBACK | IFF_RUNNING).to_le_bytes());
+            b_lo.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+            nl_push_attr(&mut b_lo, IFLA_IFNAME, b"lo\0");
+            nl_push_attr(&mut b_lo, IFLA_ADDRESS, &[0, 0, 0, 0, 0, 0]);
+            nl_push_attr(&mut b_lo, IFLA_MTU, &65536u32.to_le_bytes());
+            nl_push_msg(&mut out, RTM_NEWLINK, NLM_F_MULTI, nlmsg_seq, port_pid, &b_lo);
+
+            // 2. Ethernet interface "eth0" (index 2)
+            let mut b_eth = Vec::with_capacity(64);
+            b_eth.push(0);
+            b_eth.push(0);
+            b_eth.extend_from_slice(&ARPHRD_ETHER.to_le_bytes());
+            b_eth.extend_from_slice(&2i32.to_le_bytes());
+            b_eth.extend_from_slice(
+                &(IFF_UP | IFF_BROADCAST | IFF_RUNNING | IFF_MULTICAST).to_le_bytes(),
+            );
+            b_eth.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+            nl_push_attr(&mut b_eth, IFLA_IFNAME, b"eth0\0");
+            nl_push_attr(&mut b_eth, IFLA_ADDRESS, &live_mac);
+            nl_push_attr(&mut b_eth, IFLA_MTU, &1500u32.to_le_bytes());
+            nl_push_msg(&mut out, RTM_NEWLINK, NLM_F_MULTI, nlmsg_seq, port_pid, &b_eth);
+
+            // 3. NLMSG_DONE terminator
+            nl_push_msg(
+                &mut out,
+                NLMSG_DONE,
+                NLM_F_MULTI,
+                nlmsg_seq,
+                port_pid,
+                &0i32.to_le_bytes(),
+            );
+        }
+        RTM_GETADDR => {
+            // 1. Loopback IPv4 127.0.0.1/8 on "lo" (index 1)
+            let mut a_lo = Vec::with_capacity(48);
+            a_lo.push(2); // AF_INET
+            a_lo.push(8); // prefixlen
+            a_lo.push(0x80); // IFA_F_PERMANENT
+            a_lo.push(254); // RT_SCOPE_HOST
+            a_lo.extend_from_slice(&1u32.to_le_bytes());
+            nl_push_attr(&mut a_lo, IFA_ADDRESS, &[127, 0, 0, 1]);
+            nl_push_attr(&mut a_lo, IFA_LOCAL, &[127, 0, 0, 1]);
+            nl_push_attr(&mut a_lo, IFA_LABEL, b"lo\0");
+            nl_push_msg(&mut out, RTM_NEWADDR, NLM_F_MULTI, nlmsg_seq, port_pid, &a_lo);
+
+            // 2. Primary IPv4 on "eth0" (index 2)
+            let mut a_eth = Vec::with_capacity(48);
+            a_eth.push(2); // AF_INET
+            a_eth.push(eth_prefix);
+            a_eth.push(0x80);
+            a_eth.push(0); // RT_SCOPE_UNIVERSE
+            a_eth.extend_from_slice(&2u32.to_le_bytes());
+            nl_push_attr(&mut a_eth, IFA_ADDRESS, &live_ip);
+            nl_push_attr(&mut a_eth, IFA_LOCAL, &live_ip);
+            nl_push_attr(&mut a_eth, IFA_LABEL, b"eth0\0");
+            nl_push_msg(&mut out, RTM_NEWADDR, NLM_F_MULTI, nlmsg_seq, port_pid, &a_eth);
+
+            // 3. NLMSG_DONE terminator
+            nl_push_msg(
+                &mut out,
+                NLMSG_DONE,
+                NLM_F_MULTI,
+                nlmsg_seq,
+                port_pid,
+                &0i32.to_le_bytes(),
+            );
+        }
+        _ => {
+            let mut err_body = Vec::with_capacity(20);
+            err_body.extend_from_slice(&(EOPNOTSUPP as i32).to_le_bytes());
+            err_body.extend_from_slice(&req[..16]);
+            nl_push_msg(&mut out, NLMSG_ERROR, 0, nlmsg_seq, port_pid, &err_body);
+        }
+    }
+    out
+}
+
+fn sync_netlink_proc_rmem(nl: &NetlinkSocket) {
+    if let Some(pslot) = nl.proc_slot {
+        let rmem: usize = nl.rx_queue.iter().map(|m| m.len()).sum();
+        with_netlink_proc(|rows, _| {
+            if pslot < MAX_NETLINK_PROC_ROWS && rows[pslot].in_use {
+                rows[pslot].rmem = rmem as u32;
+                rows[pslot].protocol = nl.protocol;
+            }
+        });
+    }
+}
+
+fn handle_netlink_send(rt: &mut UserRuntime, nid: usize, req: &[u8]) -> i64 {
+    let Some(nl) = rt.netlink_socks.get_mut(nid) else {
+        return EBADF;
+    };
+    if nl.closed {
+        return EBADF;
+    }
+    let reply = build_netlink_route_reply(req, nl.port_pid);
+    if !reply.is_empty() {
+        nl.rx_queue.push_back(reply);
+        sync_netlink_proc_rmem(nl);
+    }
+    req.len() as i64
+}
+
+fn handle_netlink_recv_into(rt: &mut UserRuntime, nid: usize, dst: &mut [u8]) -> i64 {
+    let Some(nl) = rt.netlink_socks.get_mut(nid) else {
+        return EBADF;
+    };
+    let Some(front) = nl.rx_queue.pop_front() else {
+        return EAGAIN;
+    };
+    if front.len() <= dst.len() {
+        let n = front.len();
+        dst[..n].copy_from_slice(&front);
+        sync_netlink_proc_rmem(nl);
+        return n as i64;
+    }
+    // Split on Netlink nlmsghdr boundary if caller supplied a small buffer
+    let mut split = 0usize;
+    while split + 16 <= front.len() {
+        let mlen = nl_align4(u32::from_le_bytes([
+            front[split],
+            front[split + 1],
+            front[split + 2],
+            front[split + 3],
+        ]) as usize);
+        if mlen < 16 || split + mlen > front.len() || split + mlen > dst.len() {
+            break;
+        }
+        split += mlen;
+    }
+    if split == 0 {
+        let n = dst.len();
+        dst.copy_from_slice(&front[..n]);
+        sync_netlink_proc_rmem(nl);
+        return n as i64;
+    }
+    dst[..split].copy_from_slice(&front[..split]);
+    nl.rx_queue.push_front(front[split..].to_vec());
+    sync_netlink_proc_rmem(nl);
+    split as i64
+}
+
+fn write_kernel_sockaddr_nl(addr_ptr: u64, cap: u32) -> u32 {
+    if addr_ptr != 0 && cap >= 12 && verify_user_write_range(addr_ptr, 12, 128) {
+        unsafe {
+            write_bytes(addr_ptr as *mut u8, 0, 12);
+            core::ptr::write_unaligned(addr_ptr as *mut u16, AF_NETLINK as u16);
+        }
+        12
+    } else {
+        0
+    }
+}
+
+fn handle_sys_recvfrom(
+    rt: &mut UserRuntime,
+    fd: u64,
+    buf_ptr: u64,
+    len: u64,
+    src_addr: u64,
+    addrlen_ptr: u64,
+) -> i64 {
+    let n = handle_sys_read(rt, fd, buf_ptr, len);
+    if n >= 0 && src_addr != 0 && addrlen_ptr != 0 && fd >= 3 && (fd as usize) < 3 + MAX_OPEN_FDS {
+        let is_nl = matches!(
+            rt.files[(fd as usize) - 3],
+            Some(OpenFile { kind: OpenFileKind::NetlinkSocket(_), .. })
+        );
+        if is_nl && verify_user_write_range(addrlen_ptr, 4, 4) {
+            let cap = unsafe { core::ptr::read_unaligned(addrlen_ptr as *const u32) };
+            let _ = write_kernel_sockaddr_nl(src_addr, cap);
+            unsafe {
+                core::ptr::write_unaligned(addrlen_ptr as *mut u32, 12);
+            }
+        }
+    }
+    n
+}
+
+fn handle_sys_getsockname(rt: &UserRuntime, fd: u64, addr_ptr: u64, addrlen_ptr: u64) -> i64 {
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    if !verify_user_write_range(addrlen_ptr, 4, 4) {
+        return EFAULT;
+    }
+    let cap = unsafe { core::ptr::read_unaligned(addrlen_ptr as *const u32) };
+    match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::NetlinkSocket(nid), .. }) => {
+            let Some(nl) = rt.netlink_socks.get(*nid) else {
+                return EBADF;
+            };
+            let write_len = (cap as u64).min(12);
+            if write_len > 0 {
+                if !verify_user_write_range(addr_ptr, write_len, 128) {
+                    return EFAULT;
+                }
+                let mut raw = [0u8; 12];
+                raw[0..2].copy_from_slice(&(AF_NETLINK as u16).to_le_bytes());
+                raw[4..8].copy_from_slice(&nl.port_pid.to_le_bytes());
+                raw[8..12].copy_from_slice(&nl.groups.to_le_bytes());
+                unsafe {
+                    copy_nonoverlapping(raw.as_ptr(), addr_ptr as *mut u8, write_len as usize);
+                }
+            }
+            unsafe {
+                core::ptr::write_unaligned(addrlen_ptr as *mut u32, 12);
+            }
+            0
+        }
+        Some(OpenFile { kind: OpenFileKind::UnixSocket(_), .. }) => {
+            if cap >= 2 && verify_user_write_range(addr_ptr, 2, 128) {
+                unsafe {
+                    core::ptr::write_unaligned(addr_ptr as *mut u16, AF_UNIX as u16);
+                }
+            }
+            unsafe {
+                core::ptr::write_unaligned(addrlen_ptr as *mut u32, 2);
+            }
+            0
+        }
+        _ => EBADF,
+    }
+}
+
+fn handle_sys_setsockopt(rt: &UserRuntime, fd: u64) -> i64 {
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile {
+            kind: OpenFileKind::UnixSocket(_) | OpenFileKind::NetlinkSocket(_),
+            ..
+        }) => 0,
+        _ => EBADF,
+    }
+}
+
+// ---- AF_UNIX SCM_RIGHTS sendmsg (46) / recvmsg (47) ----
+
+fn handle_sys_sendmsg(rt: &mut UserRuntime, fd: u64, msg_ptr: u64, _flags: u64) -> i64 {
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let msg_sz = size_of::<LinuxMsgHdr>() as u64;
+    if !verify_user_range(msg_ptr, msg_sz, msg_sz) {
+        return EFAULT;
+    }
+    let hdr = unsafe { core::ptr::read_unaligned(msg_ptr as *const LinuxMsgHdr) };
+    if hdr.msg_iovlen > 64 {
+        return EINVAL;
+    }
+    if hdr.msg_iovlen > 0 && !verify_user_range(hdr.msg_iov, hdr.msg_iovlen * 16, 4096) {
+        return EFAULT;
+    }
+
+    let mut payload = Vec::new();
+    for i in 0..hdr.msg_iovlen {
+        let ep = (hdr.msg_iov + i * 16) as *const u64;
+        let base = unsafe { core::ptr::read_unaligned(ep) };
+        let len = unsafe { core::ptr::read_unaligned(ep.add(1)) };
+        if len == 0 {
+            continue;
+        }
+        if len > 65536
+            || payload.len().saturating_add(len as usize) > MAX_PIPE_BYTES
+            || !verify_user_range(base, len, 65536)
+        {
+            return EFAULT;
+        }
+        let s = unsafe { core::slice::from_raw_parts(base as *const u8, len as usize) };
+        payload.extend_from_slice(s);
+    }
+
+    let nl_id_opt = match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::NetlinkSocket(nid), .. }) => Some(*nid),
+        _ => None,
+    };
+    if let Some(nid) = nl_id_opt {
+        return handle_netlink_send(rt, nid, &payload);
+    }
+
+    let Some(OpenFile { kind: OpenFileKind::UnixSocket(sid), .. }) = &rt.files[(fd as usize) - 3]
+    else {
+        return EBADF;
+    };
+    let sid = *sid;
+    let Some(peer_id) = rt.unix_socks.get(sid).and_then(|s| s.peer) else {
+        return ENOTCONN;
+    };
+    if rt.unix_socks.get(peer_id).map_or(true, |p| p.closed) {
+        return EPIPE;
+    }
+
+    let mut scm_files: Vec<OpenFile> = Vec::new();
+    if hdr.msg_control != 0 && hdr.msg_controllen > 0 {
+        if hdr.msg_controllen < 16
+            || hdr.msg_controllen > 4096
+            || !verify_user_range(hdr.msg_control, hdr.msg_controllen, 4096)
+        {
+            return EINVAL;
+        }
+        let ctrl_len = hdr.msg_controllen as usize;
+        let mut off = 0usize;
+        while off + 16 <= ctrl_len {
+            let cmsg = unsafe {
+                core::ptr::read_unaligned((hdr.msg_control + off as u64) as *const LinuxCmsgHdr)
+            };
+            let clen = cmsg.cmsg_len as usize;
+            if clen < 16 || off + clen > ctrl_len {
+                for f in scm_files {
+                    release_open_file(rt, f);
+                }
+                return EINVAL;
+            }
+            if cmsg.cmsg_level == SOL_SOCKET && cmsg.cmsg_type == SCM_RIGHTS {
+                let data_bytes = clen - 16;
+                if (data_bytes & 3) != 0 || data_bytes / 4 > MAX_OPEN_FDS {
+                    for f in scm_files {
+                        release_open_file(rt, f);
+                    }
+                    return EINVAL;
+                }
+                let fd_count = data_bytes / 4;
+                let fds_base = hdr.msg_control + (off as u64) + 16;
+                for k in 0..fd_count {
+                    let raw_fd = unsafe {
+                        core::ptr::read_unaligned((fds_base + (k as u64) * 4) as *const i32)
+                    };
+                    if raw_fd < 0 {
+                        for f in scm_files {
+                            release_open_file(rt, f);
+                        }
+                        return EBADF;
+                    }
+                    let Some(mut cloned) = clone_fd_entry(rt, raw_fd as u64) else {
+                        for f in scm_files {
+                            release_open_file(rt, f);
+                        }
+                        return EBADF;
+                    };
+                    if matches!(cloned.kind, OpenFileKind::Memfd(_)) {
+                        cloned.pos = 0;
+                    }
+                    scm_files.push(cloned);
+                }
+            }
+            off += (clen + 7) & !7;
+        }
+    }
+
+    let Some(peer) = rt.unix_socks.get_mut(peer_id) else {
+        for f in scm_files {
+            release_open_file(rt, f);
+        }
+        return EPIPE;
+    };
+    let avail_cap = MAX_PIPE_BYTES.saturating_sub(peer.rx_buf.len().saturating_sub(peer.rx_pos));
+    let take = payload.len().min(avail_cap);
+    if take == 0 && !payload.is_empty() && scm_files.is_empty() {
+        return EAGAIN;
+    }
+    peer.rx_buf.extend_from_slice(&payload[..take]);
+    if !scm_files.is_empty() {
+        peer.scm_queue.push_back(scm_files);
+    }
+    take as i64
+}
+
+fn handle_sys_recvmsg(rt: &mut UserRuntime, fd: u64, msg_ptr: u64, _flags: u64) -> i64 {
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let msg_sz = size_of::<LinuxMsgHdr>() as u64;
+    if !verify_user_write_range(msg_ptr, msg_sz, msg_sz) {
+        return EFAULT;
+    }
+    let mut hdr = unsafe { core::ptr::read_unaligned(msg_ptr as *const LinuxMsgHdr) };
+    if hdr.msg_iovlen > 64 {
+        return EINVAL;
+    }
+    if hdr.msg_iovlen > 0 && !verify_user_range(hdr.msg_iov, hdr.msg_iovlen * 16, 4096) {
+        return EFAULT;
+    }
+
+    let mut iovs: Vec<(u64, usize)> = Vec::new();
+    let mut total_cap = 0usize;
+    for i in 0..hdr.msg_iovlen {
+        let ep = (hdr.msg_iov + i * 16) as *const u64;
+        let base = unsafe { core::ptr::read_unaligned(ep) };
+        let len = unsafe { core::ptr::read_unaligned(ep.add(1)) };
+        if len == 0 {
+            continue;
+        }
+        let capped = (len as usize).min(65536);
+        if !verify_user_write_range(base, capped as u64, 65536) {
+            return EFAULT;
+        }
+        total_cap = total_cap.saturating_add(capped);
+        iovs.push((base, capped));
+    }
+
+    let nl_id_opt = match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::NetlinkSocket(nid), .. }) => Some(*nid),
+        _ => None,
+    };
+    if let Some(nid) = nl_id_opt {
+        let mut tmp = alloc::vec![0u8; total_cap.min(65536)];
+        let n = handle_netlink_recv_into(rt, nid, &mut tmp);
+        if n < 0 {
+            return n;
+        }
+        let mut copied = 0usize;
+        let got = n as usize;
+        for (base, cap) in iovs {
+            if copied >= got {
+                break;
+            }
+            let chunk = cap.min(got - copied);
+            unsafe {
+                copy_nonoverlapping(tmp.as_ptr().add(copied), base as *mut u8, chunk);
+            }
+            copied += chunk;
+        }
+        if hdr.msg_name != 0 && hdr.msg_namelen >= 12 {
+            hdr.msg_namelen = write_kernel_sockaddr_nl(hdr.msg_name, hdr.msg_namelen);
+        }
+        hdr.msg_controllen = 0;
+        hdr.msg_flags = 0;
+        unsafe {
+            core::ptr::write_unaligned(msg_ptr as *mut LinuxMsgHdr, hdr);
+        }
+        return n;
+    }
+
+    let Some(OpenFile { kind: OpenFileKind::UnixSocket(sid), .. }) = &rt.files[(fd as usize) - 3]
+    else {
+        return EBADF;
+    };
+    let sid = *sid;
+    let peer_closed = rt
+        .unix_socks
+        .get(sid)
+        .and_then(|s| s.peer)
+        .and_then(|pid| rt.unix_socks.get(pid))
+        .map_or(true, |p| p.closed);
+
+    let (bytes_out, scm_batch_opt) = {
+        let Some(sock) = rt.unix_socks.get_mut(sid) else {
+            return EBADF;
+        };
+        let avail = sock.rx_buf.len().saturating_sub(sock.rx_pos);
+        if avail == 0 && sock.scm_queue.is_empty() {
+            return if peer_closed { 0 } else { EAGAIN };
+        }
+        let take = avail.min(total_cap);
+        let chunk = sock.rx_buf[sock.rx_pos..sock.rx_pos + take].to_vec();
+        sock.rx_pos += take;
+        if sock.rx_pos >= sock.rx_buf.len() {
+            sock.rx_buf.clear();
+            sock.rx_pos = 0;
+        }
+        let batch = sock.scm_queue.pop_front();
+        (chunk, batch)
+    };
+
+    let mut copied = 0usize;
+    for (base, cap) in iovs {
+        if copied >= bytes_out.len() {
+            break;
+        }
+        let chunk = cap.min(bytes_out.len() - copied);
+        unsafe {
+            copy_nonoverlapping(bytes_out.as_ptr().add(copied), base as *mut u8, chunk);
+        }
+        copied += chunk;
+    }
+
+    hdr.msg_flags = 0;
+    if let Some(batch) = scm_batch_opt {
+        if hdr.msg_control != 0
+            && hdr.msg_controllen >= 20
+            && verify_user_write_range(hdr.msg_control, hdr.msg_controllen.min(4096), 4096)
+        {
+            let ctrl_cap = (hdr.msg_controllen as usize).min(4096);
+            let max_fds = (ctrl_cap - 16) / 4;
+            let mut installed_fds: Vec<i32> = Vec::new();
+            for (idx, f) in batch.into_iter().enumerate() {
+                if idx < max_fds {
+                    if let Some(new_fd) = alloc_fd_slot(rt, f) {
+                        installed_fds.push(new_fd as i32);
+                    } else {
+                        hdr.msg_flags |= MSG_CTRUNC;
+                    }
+                } else {
+                    hdr.msg_flags |= MSG_CTRUNC;
+                    release_open_file(rt, f);
+                }
+            }
+            if !installed_fds.is_empty() {
+                let raw_cmsg_len = 16 + installed_fds.len() * 4;
+                let aligned_cmsg_len = ((raw_cmsg_len + 7) & !7).min(ctrl_cap);
+                let out_hdr = LinuxCmsgHdr {
+                    cmsg_len: raw_cmsg_len as u64,
+                    cmsg_level: SOL_SOCKET,
+                    cmsg_type: SCM_RIGHTS,
+                };
+                unsafe {
+                    write_bytes(hdr.msg_control as *mut u8, 0, aligned_cmsg_len);
+                    core::ptr::write_unaligned(hdr.msg_control as *mut LinuxCmsgHdr, out_hdr);
+                    for (k, &nfd) in installed_fds.iter().enumerate() {
+                        core::ptr::write_unaligned(
+                            (hdr.msg_control + 16 + (k as u64) * 4) as *mut i32,
+                            nfd,
+                        );
+                    }
+                }
+                hdr.msg_controllen = aligned_cmsg_len as u64;
+            } else {
+                hdr.msg_controllen = 0;
+            }
+        } else {
+            hdr.msg_flags |= MSG_CTRUNC;
+            hdr.msg_controllen = 0;
+            for f in batch {
+                release_open_file(rt, f);
+            }
+        }
+    } else {
+        hdr.msg_controllen = 0;
+    }
+
+    unsafe {
+        core::ptr::write_unaligned(msg_ptr as *mut LinuxMsgHdr, hdr);
+    }
+    copied as i64
+}
+
+// ---- eventfd2 (290), signalfd4 (289), timerfd (283 / 286 / 287) ----
+
+fn handle_sys_eventfd2(rt: &mut UserRuntime, initval: u32, flags: u32) -> i64 {
+    let valid = EFD_SEMAPHORE | EFD_NONBLOCK | EFD_CLOEXEC;
+    if (flags & !valid) != 0 {
+        return EINVAL;
+    }
+    let eid = rt.eventfds.len();
+    rt.eventfds.push(EventFdObject {
+        counter: initval as u64,
+        semaphore: (flags & EFD_SEMAPHORE) != 0,
+        nonblock: (flags & EFD_NONBLOCK) != 0,
+        ref_count: 1,
+    });
+    let fd_flags = if (flags & EFD_CLOEXEC) != 0 { 1 } else { 0 };
+    let file = OpenFile::with_meta(OpenFileKind::EventFd(eid), 0, fd_flags, flags, None);
+    match alloc_fd_slot(rt, file) {
+        Some(fd) => fd as i64,
+        None => {
+            if let Some(e) = rt.eventfds.get_mut(eid) {
+                e.ref_count = 0;
+            }
+            ENOMEM
+        }
+    }
+}
+
+fn handle_sys_signalfd4(
+    rt: &mut UserRuntime,
+    ufd: i32,
+    mask_ptr: u64,
+    sizemask: u64,
+    flags: u32,
+) -> i64 {
+    if sizemask != 8 || (flags & !(SFD_NONBLOCK | SFD_CLOEXEC)) != 0 {
+        return EINVAL;
+    }
+    if !verify_user_range(mask_ptr, 8, 8) {
+        return EFAULT;
+    }
+    let raw_mask = unsafe { core::ptr::read_unaligned(mask_ptr as *const u64) };
+    let uncatchable = (1u64 << 8) | (1u64 << 18); // SIGKILL (9) | SIGSTOP (19)
+    let clean_mask = raw_mask & !uncatchable;
+    if ufd == -1 {
+        let sid = rt.signalfds.len();
+        rt.signalfds.push(SignalFdObject {
+            mask: clean_mask,
+            nonblock: (flags & SFD_NONBLOCK) != 0,
+            ref_count: 1,
+        });
+        let fd_flags = if (flags & SFD_CLOEXEC) != 0 { 1 } else { 0 };
+        let file = OpenFile::with_meta(OpenFileKind::SignalFd(sid), 0, fd_flags, flags, None);
+        return match alloc_fd_slot(rt, file) {
+            Some(fd) => fd as i64,
+            None => {
+                if let Some(s) = rt.signalfds.get_mut(sid) {
+                    s.ref_count = 0;
+                }
+                ENOMEM
+            }
+        };
+    }
+    if ufd < 3 || (ufd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let Some(OpenFile { kind: OpenFileKind::SignalFd(sid), .. }) = &rt.files[(ufd as usize) - 3]
+    else {
+        return EINVAL;
+    };
+    if let Some(s) = rt.signalfds.get_mut(*sid) {
+        s.mask = clean_mask;
+        ufd as i64
+    } else {
+        EBADF
+    }
+}
+
+fn handle_signalfd_read(rt: &mut UserRuntime, sid: usize, dst: &mut [u8]) -> i64 {
+    if dst.len() < 128 {
+        return EINVAL;
+    }
+    let Some(sfd) = rt.signalfds.get(sid) else {
+        return EBADF;
+    };
+    let mask = sfd.mask;
+    let max_recs = dst.len() / 128;
+    let mut written_recs = 0usize;
+    while written_recs < max_recs {
+        let deliverable = rt.signals.pending_mask & mask;
+        if deliverable == 0 {
+            break;
+        }
+        let bit_idx = deliverable.trailing_zeros();
+        let sig = bit_idx + 1;
+        rt.signals.pending_mask &= !(1u64 << bit_idx);
+        let mut info = SignalfdSiginfo::zeroed();
+        info.ssi_signo = sig;
+        info.ssi_code = 0; // SI_USER
+        info.ssi_pid = rt.pid;
+        info.ssi_uid = rt.uid;
+        info.ssi_tid = rt.active_tid;
+        info.ssi_arch = 0xC000_003E; // AUDIT_ARCH_X86_64
+        unsafe {
+            core::ptr::write_unaligned(
+                dst.as_mut_ptr().add(written_recs * 128) as *mut SignalfdSiginfo,
+                info,
+            );
+        }
+        written_recs += 1;
+    }
+    if written_recs == 0 {
+        EAGAIN
+    } else {
+        (written_recs * 128) as i64
+    }
+}
+
+fn timespec_to_ns(ts: LinuxTimespec) -> Option<u64> {
+    if ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1_000_000_000 {
+        return None;
+    }
+    (ts.tv_sec as u64)
+        .checked_mul(1_000_000_000)
+        .and_then(|s| s.checked_add(ts.tv_nsec as u64))
+}
+
+fn ns_to_timespec(ns: u64) -> LinuxTimespec {
+    LinuxTimespec {
+        tv_sec: (ns / 1_000_000_000) as i64,
+        tv_nsec: (ns % 1_000_000_000) as i64,
+    }
+}
+
+fn handle_sys_timerfd_create(rt: &mut UserRuntime, clock_id: u32, flags: u32) -> i64 {
+    if !matches!(clock_id, 0 | 1 | 7) {
+        return EINVAL;
+    }
+    if (flags & !(TFD_NONBLOCK | TFD_CLOEXEC)) != 0 {
+        return EINVAL;
+    }
+    let tid = rt.timerfds.len();
+    rt.timerfds.push(TimerFdObject {
+        clock_id,
+        nonblock: (flags & TFD_NONBLOCK) != 0,
+        armed: false,
+        deadline_ns: 0,
+        interval_ns: 0,
+        pending_exp: 0,
+        ref_count: 1,
+    });
+    let fd_flags = if (flags & TFD_CLOEXEC) != 0 { 1 } else { 0 };
+    let file = OpenFile::with_meta(OpenFileKind::TimerFd(tid), 0, fd_flags, flags, None);
+    match alloc_fd_slot(rt, file) {
+        Some(fd) => fd as i64,
+        None => {
+            if let Some(t) = rt.timerfds.get_mut(tid) {
+                t.ref_count = 0;
+            }
+            ENOMEM
+        }
+    }
+}
+
+fn handle_sys_timerfd_settime(
+    rt: &mut UserRuntime,
+    fd: u64,
+    flags: u32,
+    new_ptr: u64,
+    old_ptr: u64,
+) -> i64 {
+    if (flags & !(TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET)) != 0 {
+        return EINVAL;
+    }
+    if !verify_user_range(new_ptr, 32, 32) {
+        return EFAULT;
+    }
+    if old_ptr != 0 && !verify_user_write_range(old_ptr, 32, 32) {
+        return EFAULT;
+    }
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let Some(OpenFile { kind: OpenFileKind::TimerFd(tid), .. }) = &rt.files[(fd as usize) - 3]
+    else {
+        return EINVAL;
+    };
+    let tid = *tid;
+    let new_spec = unsafe { core::ptr::read_unaligned(new_ptr as *const LinuxItimerspec) };
+    let (Some(interval_ns), Some(value_ns)) = (
+        timespec_to_ns(new_spec.it_interval),
+        timespec_to_ns(new_spec.it_value),
+    ) else {
+        return EINVAL;
+    };
+    let now_ns = monotonic_now_ns();
+    let Some(tfd) = rt.timerfds.get_mut(tid) else {
+        return EBADF;
+    };
+    if old_ptr != 0 {
+        let old_spec = LinuxItimerspec {
+            it_interval: ns_to_timespec(tfd.interval_ns),
+            it_value: ns_to_timespec(tfd.remaining_ns_at(now_ns)),
+        };
+        unsafe {
+            core::ptr::write_unaligned(old_ptr as *mut LinuxItimerspec, old_spec);
+        }
+    }
+    tfd.pending_exp = 0;
+    tfd.interval_ns = interval_ns;
+    if value_ns == 0 {
+        tfd.armed = false;
+        tfd.deadline_ns = 0;
+    } else {
+        tfd.armed = true;
+        tfd.deadline_ns = if (flags & TFD_TIMER_ABSTIME) != 0 {
+            if tfd.clock_id == 0 {
+                let rtc_ns = (rtc::unix_timestamp().max(0) as u64).saturating_mul(1_000_000_000);
+                now_ns.saturating_add(value_ns.saturating_sub(rtc_ns))
+            } else {
+                value_ns
+            }
+        } else {
+            now_ns.saturating_add(value_ns)
+        };
+    }
+    0
+}
+
+fn handle_sys_timerfd_gettime(rt: &UserRuntime, fd: u64, curr_ptr: u64) -> i64 {
+    if !verify_user_write_range(curr_ptr, 32, 32) {
+        return EFAULT;
+    }
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let Some(OpenFile { kind: OpenFileKind::TimerFd(tid), .. }) = &rt.files[(fd as usize) - 3]
+    else {
+        return EINVAL;
+    };
+    let Some(tfd) = rt.timerfds.get(*tid) else {
+        return EBADF;
+    };
+    let now_ns = monotonic_now_ns();
+    let curr_spec = LinuxItimerspec {
+        it_interval: ns_to_timespec(tfd.interval_ns),
+        it_value: ns_to_timespec(tfd.remaining_ns_at(now_ns)),
+    };
+    unsafe {
+        core::ptr::write_unaligned(curr_ptr as *mut LinuxItimerspec, curr_spec);
+    }
+    0
+}
+
+// ---- io_uring (425 setup, 426 enter, 427 register + shared mmap) ----
+
+fn uring_frames_read(frames: &[u64], off: usize, dst: &mut [u8]) -> bool {
+    let hhdm = vmm::hhdm_offset();
+    let mut done = 0usize;
+    while done < dst.len() {
+        let cur = off + done;
+        let page_idx = cur / (PAGE_SIZE as usize);
+        let page_off = cur % (PAGE_SIZE as usize);
+        let Some(&phys) = frames.get(page_idx) else {
+            return false;
+        };
+        let chunk = ((PAGE_SIZE as usize) - page_off).min(dst.len() - done);
+        unsafe {
+            copy_nonoverlapping(
+                ((phys + hhdm) as *const u8).add(page_off),
+                dst.as_mut_ptr().add(done),
+                chunk,
+            );
+        }
+        done += chunk;
+    }
+    true
+}
+
+fn uring_frames_write(frames: &[u64], off: usize, src: &[u8]) -> bool {
+    let hhdm = vmm::hhdm_offset();
+    let mut done = 0usize;
+    while done < src.len() {
+        let cur = off + done;
+        let page_idx = cur / (PAGE_SIZE as usize);
+        let page_off = cur % (PAGE_SIZE as usize);
+        let Some(&phys) = frames.get(page_idx) else {
+            return false;
+        };
+        let chunk = ((PAGE_SIZE as usize) - page_off).min(src.len() - done);
+        unsafe {
+            copy_nonoverlapping(
+                src.as_ptr().add(done),
+                ((phys + hhdm) as *mut u8).add(page_off),
+                chunk,
+            );
+        }
+        done += chunk;
+    }
+    true
+}
+
+fn uring_read_u32(ring: &IoUringInstance, off: usize) -> u32 {
+    let hhdm = vmm::hhdm_offset();
+    let page_idx = off / (PAGE_SIZE as usize);
+    let page_off = off % (PAGE_SIZE as usize);
+    if let Some(&phys) = ring.ring_frames.get(page_idx) {
+        if page_off + 4 <= PAGE_SIZE as usize {
+            return unsafe { read_volatile(((phys + hhdm) as *const u8).add(page_off) as *const u32) };
+        }
+    }
+    let mut b = [0u8; 4];
+    let _ = uring_frames_read(&ring.ring_frames, off, &mut b);
+    u32::from_le_bytes(b)
+}
+
+fn uring_write_u32(ring: &IoUringInstance, off: usize, val: u32) {
+    let hhdm = vmm::hhdm_offset();
+    let page_idx = off / (PAGE_SIZE as usize);
+    let page_off = off % (PAGE_SIZE as usize);
+    if let Some(&phys) = ring.ring_frames.get(page_idx) {
+        if page_off + 4 <= PAGE_SIZE as usize {
+            unsafe {
+                write_volatile(((phys + hhdm) as *mut u8).add(page_off) as *mut u32, val);
+            }
+            return;
+        }
+    }
+    let _ = uring_frames_write(&ring.ring_frames, off, &val.to_le_bytes());
+}
+
+fn io_uring_cq_ready(ring: &IoUringInstance) -> u32 {
+    let cq_head = uring_read_u32(ring, 32);
+    let cq_tail = uring_read_u32(ring, 36);
+    cq_tail.wrapping_sub(cq_head)
+}
+
+fn alloc_zeroed_frames(count: usize) -> Option<Vec<u64>> {
+    let hhdm = vmm::hhdm_offset();
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let Some(phys) = pmm::alloc_frame() else {
+            for p in out {
+                pmm::free_frame(p);
+            }
+            return None;
+        };
+        unsafe {
+            write_bytes((phys + hhdm) as *mut u8, 0, PAGE_SIZE as usize);
+        }
+        out.push(phys);
+    }
+    Some(out)
+}
+
+fn handle_sys_io_uring_setup(rt: &mut UserRuntime, entries: u32, params_ptr: u64) -> i64 {
+    if entries == 0 {
+        return EINVAL;
+    }
+    let params_sz = size_of::<IoUringParams>() as u64;
+    if !verify_user_write_range(params_ptr, params_sz, params_sz) {
+        return EFAULT;
+    }
+    let mut params = unsafe { core::ptr::read_unaligned(params_ptr as *const IoUringParams) };
+    if params.resv != [0, 0, 0] {
+        return EINVAL;
+    }
+    let max_sq = 256u32;
+    if entries > max_sq && (params.flags & IORING_SETUP_CLAMP) == 0 {
+        return EINVAL;
+    }
+    let sq_entries = entries.min(max_sq).next_power_of_two();
+    let cq_raw = if (params.flags & IORING_SETUP_CQSIZE) != 0 {
+        if params.cq_entries == 0 {
+            return EINVAL;
+        }
+        params.cq_entries.min(max_sq * 2)
+    } else {
+        sq_entries.saturating_mul(2)
+    };
+    let cq_entries = cq_raw.next_power_of_two().max(sq_entries);
+
+    let Some(uid) = rt.io_urings.iter().position(|s| s.is_none()) else {
+        return EMFILE;
+    };
+
+    let sq_off_array = 64usize;
+    let cq_off_cqes = (sq_off_array + (sq_entries as usize) * 4 + 15) & !15;
+    let ring_bytes = cq_off_cqes + (cq_entries as usize) * size_of::<IoUringCqe>();
+    let sqe_bytes = (sq_entries as usize) * size_of::<IoUringSqe>();
+    let ring_pages = (ring_bytes + (PAGE_SIZE as usize) - 1) / (PAGE_SIZE as usize);
+    let sqe_pages = (sqe_bytes + (PAGE_SIZE as usize) - 1) / (PAGE_SIZE as usize);
+
+    let Some(ring_frames) = alloc_zeroed_frames(ring_pages.max(1)) else {
+        return ENOMEM;
+    };
+    let Some(sqe_frames) = alloc_zeroed_frames(sqe_pages.max(1)) else {
+        for p in ring_frames {
+            pmm::free_frame(p);
+        }
+        return ENOMEM;
+    };
+
+    let inst = IoUringInstance {
+        ring_frames,
+        sqe_frames,
+        sq_entries,
+        cq_entries,
+        sq_off_array,
+        cq_off_cqes,
+        fixed_bufs: Vec::new(),
+        fixed_files: Vec::new(),
+        link_failed: false,
+        ref_count: 1,
+    };
+
+    // Initialize ring masks, entry counts, and default identity sq_array[i] = i
+    uring_write_u32(&inst, 8, sq_entries - 1);
+    uring_write_u32(&inst, 12, sq_entries);
+    uring_write_u32(&inst, 40, cq_entries - 1);
+    uring_write_u32(&inst, 44, cq_entries);
+    for i in 0..sq_entries {
+        uring_write_u32(&inst, sq_off_array + (i as usize) * 4, i);
+    }
+
+    rt.io_urings[uid] = Some(inst);
+
+    params.sq_entries = sq_entries;
+    params.cq_entries = cq_entries;
+    params.features = IORING_FEAT_SINGLE_MMAP
+        | IORING_FEAT_NODROP
+        | IORING_FEAT_SUBMIT_STABLE
+        | IORING_FEAT_RW_CUR_POS
+        | IORING_FEAT_FAST_POLL;
+    params.sq_off = IoSqringOffsets {
+        head: 0,
+        tail: 4,
+        ring_mask: 8,
+        ring_entries: 12,
+        flags: 16,
+        dropped: 20,
+        array: sq_off_array as u32,
+        resv1: 0,
+        user_addr: 0,
+    };
+    params.cq_off = IoCqringOffsets {
+        head: 32,
+        tail: 36,
+        ring_mask: 40,
+        ring_entries: 44,
+        overflow: 48,
+        cqes: cq_off_cqes as u32,
+        flags: 52,
+        resv1: 0,
+        user_addr: 0,
+    };
+
+    let Some(ring_fd) = alloc_fd_slot(
+        rt,
+        OpenFile::with_meta(OpenFileKind::IoUring(uid), 0, 1, 0, None),
+    ) else {
+        if let Some(mut r) = rt.io_urings[uid].take() {
+            r.release_frames();
+        }
+        return ENOMEM;
+    };
+
+    unsafe {
+        core::ptr::write_unaligned(params_ptr as *mut IoUringParams, params);
+    }
+    ring_fd as i64
+}
+
+fn handle_io_uring_mmap(
+    rt: &mut UserRuntime,
+    uid: usize,
+    target: u64,
+    aligned_len: u64,
+    writable: bool,
+    offset: u64,
+) -> i64 {
+    if uid >= MAX_IO_URING_RINGS {
+        return EBADF;
+    }
+    let frames: Vec<u64> = match &rt.io_urings[uid] {
+        Some(ring) => match offset {
+            IORING_OFF_SQ_RING | IORING_OFF_CQ_RING => ring.ring_frames.clone(),
+            IORING_OFF_SQES => ring.sqe_frames.clone(),
+            _ => return EINVAL,
+        },
+        None => return EBADF,
+    };
+    let req_pages = (aligned_len / PAGE_SIZE) as usize;
+    if req_pages == 0 || frames.is_empty() {
+        return EINVAL;
+    }
+    let map_pages = req_pages.min(frames.len());
+    let end_va = target.saturating_add((map_pages as u64) * PAGE_SIZE);
+    if target < PAGE_SIZE || end_va > USER_ADDR_LIMIT {
+        return ENOMEM;
+    }
+    let us = unsafe { &mut *rt.user_space };
+    for (i, &phys) in frames.iter().take(map_pages).enumerate() {
+        let va = target + (i as u64) * PAGE_SIZE;
+        let _ = us.unmap_user_page(va);
+        pmm::inc_ref(phys);
+        if us.map_user_page_perms(va, phys, writable, false).is_err() {
+            pmm::dec_ref(phys);
+            for j in 0..i {
+                let _ = us.unmap_user_page(target + (j as u64) * PAGE_SIZE);
+            }
+            return ENOMEM;
+        }
+    }
+    target as i64
+}
+
+fn is_seekable_fd(rt: &UserRuntime, fd: i32) -> bool {
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return false;
+    }
+    matches!(
+        rt.files[(fd as usize) - 3],
+        Some(OpenFile {
+            kind: OpenFileKind::Buffer(_)
+                | OpenFileKind::WriteFile { .. }
+                | OpenFileKind::Memfd(_),
+            ..
+        })
+    )
+}
+
+fn execute_one_sqe(
+    rt: &mut UserRuntime,
+    ring_fd: i32,
+    fixed_files: &[i32],
+    fixed_bufs: &[(u64, u64)],
+    sqe: IoUringSqe,
+) -> i32 {
+    if sqe.opcode == IORING_OP_NOP {
+        return 0;
+    }
+    let eff_fd = if (sqe.flags & IOSQE_FIXED_FILE) != 0 {
+        if sqe.fd < 0 {
+            return EBADF as i32;
+        }
+        match fixed_files.get(sqe.fd as usize).copied() {
+            Some(f) if f >= 0 => f,
+            _ => return EBADF as i32,
+        }
+    } else {
+        sqe.fd
+    };
+    if eff_fd < 0 {
+        return EBADF as i32;
+    }
+
+    match sqe.opcode {
+        IORING_OP_READ => {
+            if sqe.off != u64::MAX && is_seekable_fd(rt, eff_fd) {
+                handle_sys_pread64(rt, eff_fd as u64, sqe.addr, sqe.len as u64, sqe.off as i64)
+                    as i32
+            } else {
+                handle_sys_read(rt, eff_fd as u64, sqe.addr, sqe.len as u64) as i32
+            }
+        }
+        IORING_OP_WRITE => {
+            if sqe.off != u64::MAX && is_seekable_fd(rt, eff_fd) {
+                handle_sys_pwrite64(rt, eff_fd as u64, sqe.addr, sqe.len as u64, sqe.off as i64)
+                    as i32
+            } else {
+                handle_sys_write(rt, eff_fd as u64, sqe.addr, sqe.len as u64) as i32
+            }
+        }
+        IORING_OP_READ_FIXED => {
+            let Some(&(b_base, b_len)) = fixed_bufs.get(sqe.buf_index as usize) else {
+                return EFAULT as i32;
+            };
+            if sqe.addr < b_base
+                || sqe.addr.saturating_add(sqe.len as u64) > b_base.saturating_add(b_len)
+            {
+                return EFAULT as i32;
+            }
+            if sqe.off != u64::MAX && is_seekable_fd(rt, eff_fd) {
+                handle_sys_pread64(rt, eff_fd as u64, sqe.addr, sqe.len as u64, sqe.off as i64)
+                    as i32
+            } else {
+                handle_sys_read(rt, eff_fd as u64, sqe.addr, sqe.len as u64) as i32
+            }
+        }
+        IORING_OP_WRITE_FIXED => {
+            let Some(&(b_base, b_len)) = fixed_bufs.get(sqe.buf_index as usize) else {
+                return EFAULT as i32;
+            };
+            if sqe.addr < b_base
+                || sqe.addr.saturating_add(sqe.len as u64) > b_base.saturating_add(b_len)
+            {
+                return EFAULT as i32;
+            }
+            if sqe.off != u64::MAX && is_seekable_fd(rt, eff_fd) {
+                handle_sys_pwrite64(rt, eff_fd as u64, sqe.addr, sqe.len as u64, sqe.off as i64)
+                    as i32
+            } else {
+                handle_sys_write(rt, eff_fd as u64, sqe.addr, sqe.len as u64) as i32
+            }
+        }
+        IORING_OP_READV => {
+            let iovcnt = sqe.len as u64;
+            if sqe.off == u64::MAX || !is_seekable_fd(rt, eff_fd) {
+                return handle_sys_readv(rt, eff_fd as u64, sqe.addr, iovcnt) as i32;
+            }
+            if iovcnt == 0 {
+                return 0;
+            }
+            if iovcnt > 64 || !verify_user_range(sqe.addr, iovcnt * 16, 4096) {
+                return EFAULT as i32;
+            }
+            let mut total = 0i64;
+            let mut cur_off = sqe.off as i64;
+            for i in 0..iovcnt {
+                let ep = (sqe.addr + i * 16) as *const u64;
+                let base = unsafe { core::ptr::read_unaligned(ep) };
+                let len = unsafe { core::ptr::read_unaligned(ep.add(1)) };
+                if len == 0 {
+                    continue;
+                }
+                let n = handle_sys_pread64(rt, eff_fd as u64, base, len, cur_off);
+                if n < 0 {
+                    return (if total > 0 { total } else { n }) as i32;
+                }
+                total += n;
+                cur_off = cur_off.saturating_add(n);
+                if (n as u64) < len {
+                    break;
+                }
+            }
+            total as i32
+        }
+        IORING_OP_WRITEV => {
+            let iovcnt = sqe.len as u64;
+            if sqe.off == u64::MAX || !is_seekable_fd(rt, eff_fd) {
+                return handle_sys_writev(rt, eff_fd as u64, sqe.addr, iovcnt) as i32;
+            }
+            if iovcnt == 0 {
+                return 0;
+            }
+            if iovcnt > 64 || !verify_user_range(sqe.addr, iovcnt * 16, 4096) {
+                return EFAULT as i32;
+            }
+            let mut total = 0i64;
+            let mut cur_off = sqe.off as i64;
+            for i in 0..iovcnt {
+                let ep = (sqe.addr + i * 16) as *const u64;
+                let base = unsafe { core::ptr::read_unaligned(ep) };
+                let len = unsafe { core::ptr::read_unaligned(ep.add(1)) };
+                if len == 0 {
+                    continue;
+                }
+                let n = handle_sys_pwrite64(rt, eff_fd as u64, base, len, cur_off);
+                if n < 0 {
+                    return (if total > 0 { total } else { n }) as i32;
+                }
+                total += n;
+                cur_off = cur_off.saturating_add(n);
+                if (n as u64) < len {
+                    break;
+                }
+            }
+            total as i32
+        }
+        IORING_OP_FSYNC => handle_sys_fsync(rt, eff_fd as u64) as i32,
+        IORING_OP_POLL_ADD => {
+            let ready = fd_ready_mask(rt, eff_fd) as u32;
+            let want = if sqe.rw_flags == 0 {
+                0xFFFF
+            } else {
+                sqe.rw_flags
+            };
+            (ready & (want | (POLLHUP as u32))) as i32
+        }
+        IORING_OP_CLOSE => {
+            if (sqe.flags & IOSQE_FIXED_FILE) != 0 || eff_fd == ring_fd {
+                return EBADF as i32;
+            }
+            if eff_fd < 3
+                || (eff_fd as usize) >= 3 + MAX_OPEN_FDS
+                || rt.files[(eff_fd as usize) - 3].is_none()
+            {
+                return EBADF as i32;
+            }
+            close_fd_slot(rt, eff_fd as u64);
+            0
+        }
+        _ => EINVAL as i32,
+    }
+}
+
+fn handle_sys_io_uring_enter(
+    rt: &mut UserRuntime,
+    fd: u64,
+    to_submit: u32,
+    min_complete: u32,
+    flags: u32,
+) -> i64 {
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let Some(OpenFile { kind: OpenFileKind::IoUring(uid), .. }) = &rt.files[(fd as usize) - 3]
+    else {
+        return EBADF;
+    };
+    let uid = *uid;
+    if uid >= MAX_IO_URING_RINGS || rt.io_urings[uid].is_none() {
+        return EBADF;
+    }
+
+    let (
+        ring_frames,
+        sqe_frames,
+        sq_entries,
+        cq_entries,
+        sq_off_array,
+        cq_off_cqes,
+        fixed_files,
+        fixed_bufs,
+        mut link_failed,
+    ) = {
+        let Some(ring) = &rt.io_urings[uid] else {
+            return EBADF;
+        };
+        (
+            ring.ring_frames.clone(),
+            ring.sqe_frames.clone(),
+            ring.sq_entries,
+            ring.cq_entries,
+            ring.sq_off_array,
+            ring.cq_off_cqes,
+            ring.fixed_files.clone(),
+            ring.fixed_bufs.clone(),
+            ring.link_failed,
+        )
+    };
+
+    let sq_mask = sq_entries - 1;
+    let cq_mask = cq_entries - 1;
+
+    let mut sq_head = {
+        let Some(ring) = &rt.io_urings[uid] else {
+            return EBADF;
+        };
+        uring_read_u32(ring, 0)
+    };
+    let sq_tail = {
+        let Some(ring) = &rt.io_urings[uid] else {
+            return EBADF;
+        };
+        uring_read_u32(ring, 4)
+    };
+
+    let avail = sq_tail.wrapping_sub(sq_head).min(sq_entries);
+    let count = to_submit.min(avail);
+    let mut submitted = 0u32;
+
+    while submitted < count {
+        let arr_off = sq_off_array + ((sq_head & sq_mask) as usize) * 4;
+        let mut idx_bytes = [0u8; 4];
+        let _ = uring_frames_read(&ring_frames, arr_off, &mut idx_bytes);
+        let sqe_idx = u32::from_le_bytes(idx_bytes) & sq_mask;
+
+        let mut sqe_raw = [0u8; size_of::<IoUringSqe>()];
+        let _ = uring_frames_read(
+            &sqe_frames,
+            (sqe_idx as usize) * size_of::<IoUringSqe>(),
+            &mut sqe_raw,
+        );
+        let sqe = unsafe { core::ptr::read_unaligned(sqe_raw.as_ptr() as *const IoUringSqe) };
+
+        sq_head = sq_head.wrapping_add(1);
+        submitted += 1;
+        if let Some(ring) = &rt.io_urings[uid] {
+            uring_write_u32(ring, 0, sq_head);
+        }
+
+        let res = if link_failed {
+            ECANCELED as i32
+        } else {
+            execute_one_sqe(rt, fd as i32, &fixed_files, &fixed_bufs, sqe)
+        };
+
+        if (sqe.flags & IOSQE_IO_LINK) != 0 {
+            if res < 0 {
+                link_failed = true;
+            }
+        } else {
+            link_failed = false;
+        }
+
+        let cqe = IoUringCqe {
+            user_data: sqe.user_data,
+            res,
+            flags: 0,
+        };
+        if let Some(ring) = &rt.io_urings[uid] {
+            let cq_head = uring_read_u32(ring, 32);
+            let cq_tail = uring_read_u32(ring, 36);
+            if cq_tail.wrapping_sub(cq_head) < cq_entries {
+                let cqe_off =
+                    cq_off_cqes + ((cq_tail & cq_mask) as usize) * size_of::<IoUringCqe>();
+                let cqe_bytes = unsafe {
+                    core::slice::from_raw_parts(
+                        &cqe as *const IoUringCqe as *const u8,
+                        size_of::<IoUringCqe>(),
+                    )
+                };
+                let _ = uring_frames_write(&ring_frames, cqe_off, cqe_bytes);
+                uring_write_u32(ring, 36, cq_tail.wrapping_add(1));
+            } else {
+                let ov = uring_read_u32(ring, 48).saturating_add(1);
+                uring_write_u32(ring, 48, ov);
+            }
+        }
+    }
+
+    if let Some(ring) = &mut rt.io_urings[uid] {
+        ring.link_failed = link_failed;
+    }
+
+    if (flags & IORING_ENTER_GETEVENTS) != 0 && min_complete > 0 {
+        let ready = rt.io_urings[uid]
+            .as_ref()
+            .map_or(0, |ring| io_uring_cq_ready(ring));
+        if ready < min_complete && submitted == 0 {
+            return EAGAIN;
+        }
+    }
+    submitted as i64
+}
+
+fn handle_sys_io_uring_register(
+    rt: &mut UserRuntime,
+    fd: u64,
+    opcode: u32,
+    arg: u64,
+    nr_args: u32,
+) -> i64 {
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    let Some(OpenFile { kind: OpenFileKind::IoUring(uid), .. }) = &rt.files[(fd as usize) - 3]
+    else {
+        return EBADF;
+    };
+    let uid = *uid;
+    if uid >= MAX_IO_URING_RINGS || rt.io_urings[uid].is_none() {
+        return EBADF;
+    }
+
+    match opcode {
+        IORING_REGISTER_BUFFERS => {
+            if nr_args == 0 || nr_args > 64 {
+                return EINVAL;
+            }
+            if !verify_user_range(arg, (nr_args as u64) * 16, 4096) {
+                return EFAULT;
+            }
+            let mut bufs = Vec::with_capacity(nr_args as usize);
+            for i in 0..(nr_args as u64) {
+                let ep = (arg + i * 16) as *const u64;
+                let base = unsafe { core::ptr::read_unaligned(ep) };
+                let len = unsafe { core::ptr::read_unaligned(ep.add(1)) };
+                if len > 0 && !verify_user_range(base, len, USER_MAX_DYNAMIC_BYTES) {
+                    return EFAULT;
+                }
+                bufs.push((base, len));
+            }
+            if let Some(ring) = &mut rt.io_urings[uid] {
+                ring.fixed_bufs = bufs;
+            }
+            0
+        }
+        IORING_UNREGISTER_BUFFERS => {
+            if arg != 0 || nr_args != 0 {
+                return EINVAL;
+            }
+            if let Some(ring) = &mut rt.io_urings[uid] {
+                ring.fixed_bufs.clear();
+            }
+            0
+        }
+        IORING_REGISTER_FILES => {
+            if nr_args == 0 || nr_args > 64 {
+                return EINVAL;
+            }
+            if !verify_user_range(arg, (nr_args as u64) * 4, 4096) {
+                return EFAULT;
+            }
+            let mut files = Vec::with_capacity(nr_args as usize);
+            for i in 0..(nr_args as u64) {
+                let f = unsafe { core::ptr::read_unaligned((arg + i * 4) as *const i32) };
+                if f != -1 {
+                    if f < 0
+                        || (f >= 3
+                            && ((f as usize) >= 3 + MAX_OPEN_FDS
+                                || rt.files[(f as usize) - 3].is_none()))
+                    {
+                        return EBADF;
+                    }
+                }
+                files.push(f);
+            }
+            if let Some(ring) = &mut rt.io_urings[uid] {
+                ring.fixed_files = files;
+            }
+            0
+        }
+        IORING_UNREGISTER_FILES => {
+            if arg != 0 || nr_args != 0 {
+                return EINVAL;
+            }
+            if let Some(ring) = &mut rt.io_urings[uid] {
+                ring.fixed_files.clear();
+            }
+            0
+        }
+        IORING_REGISTER_FILES_UPDATE => {
+            if nr_args == 0 || nr_args > 64 || !verify_user_range(arg, 16, 16) {
+                return EINVAL;
+            }
+            let offset = unsafe { core::ptr::read_unaligned(arg as *const u32) } as usize;
+            let fds_ptr = unsafe { core::ptr::read_unaligned((arg + 8) as *const u64) };
+            if !verify_user_range(fds_ptr, (nr_args as u64) * 4, 4096) {
+                return EFAULT;
+            }
+            let cur_len = rt.io_urings[uid]
+                .as_ref()
+                .map_or(0, |ring| ring.fixed_files.len());
+            if offset.saturating_add(nr_args as usize) > cur_len {
+                return EINVAL;
+            }
+            let mut updates = Vec::with_capacity(nr_args as usize);
+            for i in 0..(nr_args as u64) {
+                let f = unsafe { core::ptr::read_unaligned((fds_ptr + i * 4) as *const i32) };
+                if f != -1 {
+                    if f < 0
+                        || (f >= 3
+                            && ((f as usize) >= 3 + MAX_OPEN_FDS
+                                || rt.files[(f as usize) - 3].is_none()))
+                    {
+                        return EBADF;
+                    }
+                }
+                updates.push(f);
+            }
+            if let Some(ring) = &mut rt.io_urings[uid] {
+                for (i, f) in updates.into_iter().enumerate() {
+                    ring.fixed_files[offset + i] = f;
+                }
+            }
+            nr_args as i64
+        }
+        _ => EINVAL,
+    }
+}
+
 /// Dispatches Ring-3 `syscall` requests under the active [`SandboxPolicy`].
 #[no_mangle]
 pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
@@ -2970,7 +6255,25 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
         SYS_RMDIR => handle_sys_rmdir_path(&rt.app_id, a1, policy.allow_write),
         SYS_GETDENTS64 => handle_sys_getdents64(rt, a1, a2, a3),
         SYS_RENAME => handle_sys_rename_path(&rt.app_id, a1, a2, policy.allow_write),
-        SYS_CHMOD | SYS_FCHMOD => 0,
+        SYS_CHMOD => {
+            if let Some(raw) = read_user_cstr(a1, 256) {
+                if let Some(norm) = resolve_user_path(&raw) {
+                    notify_vfs_inotify(&norm, IN_ATTRIB, 0);
+                }
+            }
+            0
+        }
+        SYS_FCHMOD => {
+            if a1 >= 3 && (a1 as usize) < 3 + MAX_OPEN_FDS {
+                if let Some(p) = rt.files[(a1 as usize) - 3]
+                    .as_ref()
+                    .and_then(|f| f.path.clone())
+                {
+                    notify_vfs_inotify(&p, IN_ATTRIB, 0);
+                }
+            }
+            0
+        }
         SYS_READLINK | SYS_READLINKAT => EINVAL,
         SYS_PIPE | SYS_PIPE2 => handle_sys_pipe(rt, a1),
         SYS_SCHED_YIELD => {
@@ -2981,19 +6284,42 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
         SYS_DUP2 => handle_sys_dup2(rt, a1, a2),
         SYS_GETPID | SYS_SET_TID_ADDRESS => rt.pid as i64,
         SYS_GETTID => rt.active_tid as i64,
-        SYS_SOCKET => handle_sys_socket(rt, a1),
+        SYS_SOCKET => handle_sys_socket(rt, a1, a2, a3),
         SYS_CONNECT => handle_sys_connect(rt, a1, a2, a3),
         SYS_ACCEPT | SYS_ACCEPT4 => handle_sys_accept(rt, a1),
         SYS_SENDTO => handle_sys_write(rt, a1, a2, a3),
-        SYS_RECVFROM => handle_sys_read(rt, a1, a2, a3),
+        SYS_RECVFROM => handle_sys_recvfrom(rt, a1, a2, a3, a5, a6),
+        SYS_SENDMSG => handle_sys_sendmsg(rt, a1, a2, a3),
+        SYS_RECVMSG => handle_sys_recvmsg(rt, a1, a2, a3),
         SYS_BIND => handle_sys_bind(rt, a1, a2, a3),
         SYS_LISTEN => handle_sys_listen(rt, a1),
+        SYS_GETSOCKNAME => handle_sys_getsockname(rt, a1, a2, a3),
         SYS_SOCKETPAIR => handle_sys_socketpair(rt, a1, a4),
+        SYS_SETSOCKOPT | SYS_GETSOCKOPT => handle_sys_setsockopt(rt, a1),
         SYS_CLONE => handle_sys_clone(rt, regs, a1, a2, a5),
         SYS_FORK => handle_sys_fork(rt, regs),
         SYS_EPOLL_CREATE | SYS_EPOLL_CREATE1 => handle_sys_epoll_create(rt),
         SYS_EPOLL_CTL => handle_sys_epoll_ctl(rt, a1, a2, a3 as i32, a4),
         SYS_EPOLL_WAIT | SYS_EPOLL_PWAIT => handle_sys_epoll_wait(rt, a1, a2, a3 as i32),
+        SYS_INOTIFY_INIT => handle_sys_inotify_init1(rt, 0),
+        SYS_INOTIFY_INIT1 => handle_sys_inotify_init1(rt, a1),
+        SYS_INOTIFY_ADD_WATCH => handle_sys_inotify_add_watch(rt, a1, a2, a3 as u32),
+        SYS_INOTIFY_RM_WATCH => handle_sys_inotify_rm_watch(rt, a1, a2 as i32),
+        SYS_SIGNALFD => handle_sys_signalfd4(rt, a1 as i32, a2, a3, 0),
+        SYS_SIGNALFD4 => handle_sys_signalfd4(rt, a1 as i32, a2, a3, a4 as u32),
+        SYS_EVENTFD => handle_sys_eventfd2(rt, a1 as u32, 0),
+        SYS_EVENTFD2 => handle_sys_eventfd2(rt, a1 as u32, a2 as u32),
+        SYS_TIMERFD_CREATE => handle_sys_timerfd_create(rt, a1 as u32, a2 as u32),
+        SYS_TIMERFD_SETTIME => handle_sys_timerfd_settime(rt, a1, a2 as u32, a3, a4),
+        SYS_TIMERFD_GETTIME => handle_sys_timerfd_gettime(rt, a1, a2),
+        SYS_MEMFD_CREATE => handle_sys_memfd_create(rt, a1, a2 as u32),
+        SYS_IO_URING_SETUP => handle_sys_io_uring_setup(rt, a1 as u32, a2),
+        SYS_IO_URING_ENTER => {
+            handle_sys_io_uring_enter(rt, a1, a2 as u32, a3 as u32, a4 as u32)
+        }
+        SYS_IO_URING_REGISTER => {
+            handle_sys_io_uring_register(rt, a1, a2 as u32, a3, a4 as u32)
+        }
         SYS_WMOS_WIN_OPEN => handle_sys_win_open(rt, a1, a2, a3),
         SYS_WMOS_WIN_PRESENT => handle_sys_win_present(a1, a2, a3),
         SYS_WMOS_WIN_POLL => handle_sys_win_poll(a1, a2),
@@ -3021,7 +6347,9 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
             0
         }
         SYS_UNAME => handle_sys_uname(a1),
-        SYS_FCNTL => 0,
+        SYS_FCNTL => handle_sys_fcntl(rt, a1, a2, a3),
+        SYS_FSYNC | SYS_FDATASYNC => handle_sys_fsync(rt, a1),
+        SYS_FTRUNCATE => handle_sys_ftruncate(rt, a1, a2 as i64),
         SYS_GETCWD => {
             if a2 < 2 || !verify_user_range(a1, 2, 4096) {
                 return EFAULT;
@@ -3289,4 +6617,1148 @@ pub fn abort_user_from_fault(code: i64) -> ! {
         crate::user::r3sched::on_active_task_exit(code);
     }
     unsafe { syscall_return_to_kernel(code) }
+}
+
+// ============================================================================
+// Wave 3 (v80.0.0) End-to-End Linux ABI Expansion Self-Test
+// ============================================================================
+
+#[allow(dead_code)]
+struct SelftestCr3Guard {
+    caller_cr3: u64,
+    prev_runtime_ptr: usize,
+    prev_policy: SandboxPolicy,
+    prev_syscall_count: u64,
+    saved_if: bool,
+}
+
+impl Drop for SelftestCr3Guard {
+    fn drop(&mut self) {
+        unsafe {
+            USER_RUNTIME_PTR.store(self.prev_runtime_ptr, Ordering::Release);
+            *ACTIVE_POLICY.0.get() = self.prev_policy;
+            SYSCALL_COUNT.store(self.prev_syscall_count, Ordering::Release);
+            vmm::write_cr3(self.caller_cr3);
+        }
+        if self.saved_if {
+            cpu::sti();
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn dispatch_sc(
+    num: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+    a5: u64,
+    a6: u64,
+) -> i64 {
+    let mut regs = SyscallRegs {
+        rax: num,
+        rdi: a1,
+        rsi: a2,
+        rdx: a3,
+        r10: a4,
+        r8: a5,
+        r9: a6,
+        r15: 0,
+        r14: 0,
+        r13: 0,
+        r12: 0,
+        rbx: 0,
+        rbp: 0,
+        r11: 0x202,
+        rcx: 0x1000_0000,
+        user_rsp: 0x1000_7F00,
+    };
+    syscall_dispatch(&mut regs)
+}
+
+#[allow(dead_code)]
+fn write_u_cstr(addr: u64, s: &[u8]) {
+    unsafe {
+        copy_nonoverlapping(s.as_ptr(), addr as *mut u8, s.len());
+        *((addr + s.len() as u64) as *mut u8) = 0;
+    }
+}
+
+/// Runs the Wave 3 (`v80.0.0`) Linux ABI expansion verification across `io_uring`,
+/// `inotify`, `memfd_create` + file sealing + `AF_UNIX` `SCM_RIGHTS`, `AF_NETLINK`
+/// (`RTM_GETLINK` / `RTM_GETADDR`), `eventfd2` / `signalfd4` / `timerfd`, and `/proc/sys`.
+#[allow(dead_code)]
+pub fn linux_abi_v80_selftest() -> bool {
+    // 0. Direct procfs checks before entering isolated user address space
+    let proc_direct_ok = fs::procfs::read_virtual("/proc/sys/kernel/io_uring_disabled").as_deref()
+        == Some(b"0\n".as_slice())
+        && fs::procfs::read_virtual("/proc/sys/fs/inotify/max_user_watches").as_deref()
+            == Some(b"65536\n".as_slice())
+        && fs::procfs::read_virtual("/proc/sys/fs/inotify/max_user_instances").as_deref()
+            == Some(b"128\n".as_slice())
+        && fs::procfs::read_virtual("/proc/net/netlink")
+            .and_then(|b| alloc::string::String::from_utf8(b).ok())
+            .is_some_and(|s| s.starts_with("sk       Eth Pid"));
+    if !proc_direct_ok {
+        return false;
+    }
+
+    let Ok(mut user_space) = UserAddressSpace::create_user_space() else {
+        return false;
+    };
+    const SCRATCH_BASE: u64 = 0x0000_0000_1000_0000;
+    for p in 0..8u64 {
+        if user_space
+            .ensure_user_page(SCRATCH_BASE + p * PAGE_SIZE, true)
+            .is_err()
+        {
+            return false;
+        }
+    }
+
+    let cur_user = auth::current_user();
+    let mut rt = alloc::boxed::Box::new(UserRuntime::new_for_process(
+        8080,
+        1,
+        cur_user.uid,
+        cur_user.gid,
+        &mut user_space as *mut UserAddressSpace,
+        0x0000_0000_1200_0000,
+        &[],
+        false,
+    ));
+
+    let rflags: u64;
+    unsafe {
+        asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+    }
+    let saved_if = (rflags & 0x200) != 0;
+    cpu::cli();
+    let caller_cr3 = vmm::kernel_cr3();
+    let guard = unsafe {
+        let g = SelftestCr3Guard {
+            caller_cr3,
+            prev_runtime_ptr: USER_RUNTIME_PTR.load(Ordering::Acquire),
+            prev_policy: *ACTIVE_POLICY.0.get(),
+            prev_syscall_count: SYSCALL_COUNT.load(Ordering::Acquire),
+            saved_if,
+        };
+        *ACTIVE_POLICY.0.get() = SandboxPolicy::default_unrestricted();
+        SYSCALL_COUNT.store(0, Ordering::Release);
+        vmm::write_cr3(user_space.pml4_phys());
+        USER_RUNTIME_PTR.store(&mut *rt as *mut UserRuntime as usize, Ordering::Release);
+        g
+    };
+
+    // Verify Ring-3 open() + read() on /proc/sys/kernel/io_uring_disabled
+    let proc_path_va = SCRATCH_BASE;
+    let proc_buf_va = SCRATCH_BASE + 0x100;
+    write_u_cstr(proc_path_va, b"/proc/sys/kernel/io_uring_disabled");
+    let pfd = dispatch_sc(SYS_OPEN, proc_path_va, 0, 0, 0, 0, 0);
+    let pn = if pfd >= 3 {
+        let r = dispatch_sc(SYS_READ, pfd as u64, proc_buf_va, 16, 0, 0, 0);
+        let _ = dispatch_sc(SYS_CLOSE, pfd as u64, 0, 0, 0, 0, 0);
+        r
+    } else {
+        -1
+    };
+    let proc_syscall_ok = pn == 2
+        && unsafe { core::slice::from_raw_parts(proc_buf_va as *const u8, 2) } == b"0\n";
+
+    // ========================================================================
+    // 1. io_uring multi-SQE batch read/write/nop/fsync/poll/close + register
+    // ========================================================================
+    let io_uring_ok = {
+        let params_va = SCRATCH_BASE + 0x200;
+        let name_va = SCRATCH_BASE + 0x300;
+        let wbuf_va = SCRATCH_BASE + 0x400;
+        let rbuf_va = SCRATCH_BASE + 0x500;
+        let iov_va = SCRATCH_BASE + 0x600;
+        let fds_va = SCRATCH_BASE + 0x700;
+        let pipe_va = SCRATCH_BASE + 0x780;
+
+        unsafe {
+            write_bytes(params_va as *mut u8, 0, size_of::<IoUringParams>());
+        }
+        let ring_fd = dispatch_sc(SYS_IO_URING_SETUP, 8, params_va, 0, 0, 0, 0);
+        let params = unsafe { core::ptr::read_unaligned(params_va as *const IoUringParams) };
+
+        write_u_cstr(name_va, b"uring_target");
+        let target_fd = dispatch_sc(
+            SYS_MEMFD_CREATE,
+            name_va,
+            (MFD_CLOEXEC | MFD_ALLOW_SEALING) as u64,
+            0,
+            0,
+            0,
+            0,
+        );
+        let pipe_rc = dispatch_sc(SYS_PIPE2, pipe_va, 0, 0, 0, 0, 0);
+        let pipe_r = unsafe { *(pipe_va as *const i32) };
+        let pipe_w = unsafe { *((pipe_va + 4) as *const i32) };
+
+        let ring_map = if ring_fd >= 3 {
+            dispatch_sc(
+                SYS_MMAP,
+                0,
+                PAGE_SIZE,
+                PROT_READ | PROT_WRITE,
+                MAP_SHARED,
+                ring_fd as u64,
+                IORING_OFF_SQ_RING,
+            )
+        } else {
+            -1
+        };
+        let sqe_map = if ring_fd >= 3 {
+            dispatch_sc(
+                SYS_MMAP,
+                0,
+                PAGE_SIZE,
+                PROT_READ | PROT_WRITE,
+                MAP_SHARED,
+                ring_fd as u64,
+                IORING_OFF_SQES,
+            )
+        } else {
+            -1
+        };
+
+        if ring_fd >= 3
+            && target_fd >= 3
+            && pipe_rc == 0
+            && ring_map > 0
+            && sqe_map > 0
+            && params.sq_entries == 8
+            && params.cq_entries == 16
+        {
+            let payload = b"WMOS_URING_V80_OK";
+            unsafe {
+                copy_nonoverlapping(payload.as_ptr(), wbuf_va as *mut u8, payload.len());
+                write_bytes(rbuf_va as *mut u8, 0, 32);
+                *(iov_va as *mut u64) = wbuf_va;
+                *((iov_va + 8) as *mut u64) = 64;
+                *(fds_va as *mut i32) = target_fd as i32;
+            }
+            let reg_b = dispatch_sc(
+                SYS_IO_URING_REGISTER,
+                ring_fd as u64,
+                IORING_REGISTER_BUFFERS as u64,
+                iov_va,
+                1,
+                0,
+                0,
+            );
+            let reg_f = dispatch_sc(
+                SYS_IO_URING_REGISTER,
+                ring_fd as u64,
+                IORING_REGISTER_FILES as u64,
+                fds_va,
+                1,
+                0,
+                0,
+            );
+
+            let sqes: [IoUringSqe; 6] = [
+                IoUringSqe {
+                    opcode: IORING_OP_NOP,
+                    user_data: 0xA001,
+                    ..IoUringSqe::default()
+                },
+                IoUringSqe {
+                    opcode: IORING_OP_WRITE,
+                    flags: IOSQE_FIXED_FILE,
+                    fd: 0,
+                    off: 0,
+                    addr: wbuf_va,
+                    len: payload.len() as u32,
+                    user_data: 0xA002,
+                    ..IoUringSqe::default()
+                },
+                IoUringSqe {
+                    opcode: IORING_OP_FSYNC,
+                    fd: target_fd as i32,
+                    user_data: 0xA003,
+                    ..IoUringSqe::default()
+                },
+                IoUringSqe {
+                    opcode: IORING_OP_READ,
+                    fd: target_fd as i32,
+                    off: 0,
+                    addr: rbuf_va,
+                    len: payload.len() as u32,
+                    user_data: 0xA004,
+                    ..IoUringSqe::default()
+                },
+                IoUringSqe {
+                    opcode: IORING_OP_POLL_ADD,
+                    fd: pipe_w,
+                    rw_flags: POLLOUT as u32,
+                    user_data: 0xA005,
+                    ..IoUringSqe::default()
+                },
+                IoUringSqe {
+                    opcode: IORING_OP_CLOSE,
+                    fd: pipe_r,
+                    user_data: 0xA006,
+                    ..IoUringSqe::default()
+                },
+            ];
+            let ring_u = ring_map as u64;
+            let sqe_u = sqe_map as u64;
+            unsafe {
+                for (idx, s) in sqes.iter().enumerate() {
+                    core::ptr::write_unaligned(
+                        (sqe_u + (idx as u64) * 64) as *mut IoUringSqe,
+                        *s,
+                    );
+                }
+                write_volatile((ring_u + params.sq_off.tail as u64) as *mut u32, 6);
+            }
+            let entered = dispatch_sc(
+                SYS_IO_URING_ENTER,
+                ring_fd as u64,
+                6,
+                6,
+                IORING_ENTER_GETEVENTS as u64,
+                0,
+                0,
+            );
+            let cq_head =
+                unsafe { read_volatile((ring_u + params.cq_off.head as u64) as *const u32) };
+            let cq_tail =
+                unsafe { read_volatile((ring_u + params.cq_off.tail as u64) as *const u32) };
+            let mut cqe_ok = entered == 6 && reg_b == 0 && reg_f == 0 && (cq_tail - cq_head) == 6;
+            if cqe_ok {
+                let expected: [(u64, i32); 6] = [
+                    (0xA001, 0),
+                    (0xA002, payload.len() as i32),
+                    (0xA003, 0),
+                    (0xA004, payload.len() as i32),
+                    (0xA005, POLLOUT as i32),
+                    (0xA006, 0),
+                ];
+                for (k, &(ud, want_res)) in expected.iter().enumerate() {
+                    let cqe = unsafe {
+                        core::ptr::read_unaligned(
+                            (ring_u + params.cq_off.cqes as u64 + (k as u64) * 16)
+                                as *const IoUringCqe,
+                        )
+                    };
+                    if cqe.user_data != ud || cqe.res != want_res {
+                        cqe_ok = false;
+                    }
+                }
+                unsafe {
+                    write_volatile((ring_u + params.cq_off.head as u64) as *mut u32, 6);
+                }
+            }
+            let read_slice =
+                unsafe { core::slice::from_raw_parts(rbuf_va as *const u8, payload.len()) };
+            let data_ok = read_slice == payload;
+
+            // Exercise IORING_OP_WRITEV + IORING_OP_READV
+            let rbuf2_va = SCRATCH_BASE + 0x580;
+            let iov_r_va = SCRATCH_BASE + 0x640;
+            unsafe {
+                write_bytes(rbuf2_va as *mut u8, 0, 32);
+                *(iov_va as *mut u64) = wbuf_va;
+                *((iov_va + 8) as *mut u64) = 9;
+                *(iov_r_va as *mut u64) = rbuf2_va;
+                *((iov_r_va + 8) as *mut u64) = 9;
+                core::ptr::write_unaligned(
+                    (sqe_u + 6 * 64) as *mut IoUringSqe,
+                    IoUringSqe {
+                        opcode: IORING_OP_WRITEV,
+                        fd: target_fd as i32,
+                        off: 32,
+                        addr: iov_va,
+                        len: 1,
+                        user_data: 0xA007,
+                        ..IoUringSqe::default()
+                    },
+                );
+                core::ptr::write_unaligned(
+                    (sqe_u + 7 * 64) as *mut IoUringSqe,
+                    IoUringSqe {
+                        opcode: IORING_OP_READV,
+                        fd: target_fd as i32,
+                        off: 32,
+                        addr: iov_r_va,
+                        len: 1,
+                        user_data: 0xA008,
+                        ..IoUringSqe::default()
+                    },
+                );
+                write_volatile((ring_u + params.sq_off.tail as u64) as *mut u32, 8);
+            }
+            let entered2 = dispatch_sc(
+                SYS_IO_URING_ENTER,
+                ring_fd as u64,
+                2,
+                2,
+                IORING_ENTER_GETEVENTS as u64,
+                0,
+                0,
+            );
+            let vec_slice = unsafe { core::slice::from_raw_parts(rbuf2_va as *const u8, 9) };
+            let vec_ok = entered2 == 2 && vec_slice == &payload[..9];
+
+            let _ = dispatch_sc(SYS_CLOSE, pipe_w as u64, 0, 0, 0, 0, 0);
+            let _ = dispatch_sc(SYS_CLOSE, target_fd as u64, 0, 0, 0, 0, 0);
+            let _ = dispatch_sc(SYS_CLOSE, ring_fd as u64, 0, 0, 0, 0, 0);
+            cqe_ok && data_ok && vec_ok
+        } else {
+            false
+        }
+    };
+
+    // ========================================================================
+    // 2. inotify watch + VFS events + poll/epoll_wait + binary event read
+    // ========================================================================
+    let inotify_ok = {
+        let dir_va = SCRATCH_BASE + 0x1000;
+        let f1_va = SCRATCH_BASE + 0x1100;
+        let f2_va = SCRATCH_BASE + 0x1200;
+        let ev_buf_va = SCRATCH_BASE + 0x1300;
+        let pollfd_va = SCRATCH_BASE + 0x1700;
+        let epev_va = SCRATCH_BASE + 0x1740;
+
+        write_u_cstr(dir_va, b"/tmp_v80_inotify");
+        write_u_cstr(f1_va, b"/tmp_v80_inotify/alpha.txt");
+        write_u_cstr(f2_va, b"/tmp_v80_inotify/beta.txt");
+        let _ = fs::remove_tree("tmp_v80_inotify");
+
+        let mk = dispatch_sc(SYS_MKDIR, dir_va, 0o755, 0, 0, 0, 0);
+        let ifd = dispatch_sc(
+            SYS_INOTIFY_INIT1,
+            (IN_NONBLOCK | IN_CLOEXEC) as u64,
+            0,
+            0,
+            0,
+            0,
+            0,
+        );
+        let watch_mask = IN_ACCESS
+            | IN_MODIFY
+            | IN_ATTRIB
+            | IN_CLOSE_WRITE
+            | IN_OPEN
+            | IN_MOVED_FROM
+            | IN_MOVED_TO
+            | IN_CREATE
+            | IN_DELETE;
+        let wd = if ifd >= 3 {
+            dispatch_sc(
+                SYS_INOTIFY_ADD_WATCH,
+                ifd as u64,
+                dir_va,
+                watch_mask as u64,
+                0,
+                0,
+                0,
+            )
+        } else {
+            -1
+        };
+        let epfd = dispatch_sc(SYS_EPOLL_CREATE1, 0, 0, 0, 0, 0, 0);
+        if epfd >= 3 && ifd >= 3 {
+            unsafe {
+                core::ptr::write_unaligned(epev_va as *mut u32, POLLIN as u32);
+                core::ptr::write_unaligned((epev_va + 4) as *mut u64, 0x77);
+            }
+            let _ = dispatch_sc(
+                SYS_EPOLL_CTL,
+                epfd as u64,
+                EPOLL_CTL_ADD,
+                ifd as u64,
+                epev_va,
+                0,
+                0,
+            );
+        }
+
+        let wfd = dispatch_sc(
+            SYS_OPEN,
+            f1_va,
+            O_CREAT | O_RDWR | O_TRUNC,
+            0o644,
+            0,
+            0,
+            0,
+        );
+        if wfd >= 3 {
+            write_u_cstr(ev_buf_va, b"inotify-v80");
+            let _ = dispatch_sc(SYS_WRITE, wfd as u64, ev_buf_va, 11, 0, 0, 0);
+            let _ = dispatch_sc(SYS_CHMOD, f1_va, 0o600, 0, 0, 0, 0);
+            let _ = dispatch_sc(SYS_CLOSE, wfd as u64, 0, 0, 0, 0, 0);
+        }
+        let _ = dispatch_sc(SYS_RENAME, f1_va, f2_va, 0, 0, 0, 0);
+        let _ = dispatch_sc(SYS_UNLINK, f2_va, 0, 0, 0, 0, 0);
+
+        unsafe {
+            *(pollfd_va as *mut i32) = ifd as i32;
+            *((pollfd_va + 4) as *mut u16) = POLLIN;
+            *((pollfd_va + 6) as *mut u16) = 0;
+        }
+        let poll_ready = dispatch_sc(SYS_POLL, pollfd_va, 1, 0, 0, 0, 0);
+        let ep_ready = if epfd >= 3 {
+            dispatch_sc(SYS_EPOLL_WAIT, epfd as u64, epev_va + 16, 4, 0, 0, 0)
+        } else {
+            0
+        };
+
+        unsafe {
+            write_bytes(ev_buf_va as *mut u8, 0, 512);
+        }
+        let nread = if ifd >= 3 {
+            dispatch_sc(SYS_READ, ifd as u64, ev_buf_va, 512, 0, 0, 0)
+        } else {
+            -1
+        };
+
+        let mut agg_mask = 0u32;
+        let mut from_cookie = 0u32;
+        let mut to_cookie = 0u32;
+        let mut saw_alpha = false;
+        let mut saw_beta = false;
+        let mut all_wd_match = nread >= 16;
+        if nread >= 16 {
+            let raw = unsafe { core::slice::from_raw_parts(ev_buf_va as *const u8, nread as usize) };
+            let mut pos = 0usize;
+            while pos + 16 <= raw.len() {
+                let r_wd = i32::from_le_bytes([raw[pos], raw[pos + 1], raw[pos + 2], raw[pos + 3]]);
+                let r_mask =
+                    u32::from_le_bytes([raw[pos + 4], raw[pos + 5], raw[pos + 6], raw[pos + 7]]);
+                let r_cookie =
+                    u32::from_le_bytes([raw[pos + 8], raw[pos + 9], raw[pos + 10], raw[pos + 11]]);
+                let r_len = u32::from_le_bytes([
+                    raw[pos + 12],
+                    raw[pos + 13],
+                    raw[pos + 14],
+                    raw[pos + 15],
+                ]) as usize;
+                if r_wd != wd as i32 || pos + 16 + r_len > raw.len() {
+                    all_wd_match = false;
+                    break;
+                }
+                agg_mask |= r_mask;
+                if (r_mask & IN_MOVED_FROM) != 0 {
+                    from_cookie = r_cookie;
+                }
+                if (r_mask & IN_MOVED_TO) != 0 {
+                    to_cookie = r_cookie;
+                }
+                if r_len > 0 {
+                    let nb = &raw[pos + 16..pos + 16 + r_len];
+                    let nul = nb.iter().position(|&b| b == 0).unwrap_or(nb.len());
+                    if &nb[..nul] == b"alpha.txt" {
+                        saw_alpha = true;
+                    }
+                    if &nb[..nul] == b"beta.txt" {
+                        saw_beta = true;
+                    }
+                }
+                pos += 16 + r_len;
+            }
+        }
+
+        let rm_rc = if ifd >= 3 && wd > 0 {
+            dispatch_sc(SYS_INOTIFY_RM_WATCH, ifd as u64, wd as u64, 0, 0, 0, 0)
+        } else {
+            -1
+        };
+        if epfd >= 3 {
+            let _ = dispatch_sc(SYS_CLOSE, epfd as u64, 0, 0, 0, 0, 0);
+        }
+        if ifd >= 3 {
+            let _ = dispatch_sc(SYS_CLOSE, ifd as u64, 0, 0, 0, 0, 0);
+        }
+        let _ = dispatch_sc(SYS_RMDIR, dir_va, 0, 0, 0, 0, 0);
+
+        let need_bits = IN_CREATE
+            | IN_OPEN
+            | IN_MODIFY
+            | IN_ATTRIB
+            | IN_CLOSE_WRITE
+            | IN_MOVED_FROM
+            | IN_MOVED_TO
+            | IN_DELETE;
+        mk == 0
+            && wd >= 1
+            && poll_ready == 1
+            && ep_ready == 1
+            && all_wd_match
+            && (agg_mask & need_bits) == need_bits
+            && from_cookie != 0
+            && from_cookie == to_cookie
+            && saw_alpha
+            && saw_beta
+            && rm_rc == 0
+    };
+
+    // ========================================================================
+    // 3. memfd_create + F_ADD_SEALS / F_SEAL_WRITE + AF_UNIX SCM_RIGHTS FD pass
+    // ========================================================================
+    let scm_rights_memfd_ok = {
+        let mname_va = SCRATCH_BASE + 0x2000;
+        let mdata_va = SCRATCH_BASE + 0x2100;
+        let mread_va = SCRATCH_BASE + 0x2200;
+        let sv_va = SCRATCH_BASE + 0x2300;
+        let iov_tx_va = SCRATCH_BASE + 0x2320;
+        let iov_rx_va = SCRATCH_BASE + 0x2340;
+        let tag_tx_va = SCRATCH_BASE + 0x2360;
+        let tag_rx_va = SCRATCH_BASE + 0x2370;
+        let cmsg_tx_va = SCRATCH_BASE + 0x2400;
+        let cmsg_rx_va = SCRATCH_BASE + 0x2440;
+        let msg_tx_va = SCRATCH_BASE + 0x2500;
+        let msg_rx_va = SCRATCH_BASE + 0x2580;
+
+        write_u_cstr(mname_va, b"wayland_shm_v80");
+        let mfd = dispatch_sc(
+            SYS_MEMFD_CREATE,
+            mname_va,
+            (MFD_CLOEXEC | MFD_ALLOW_SEALING) as u64,
+            0,
+            0,
+            0,
+            0,
+        );
+        let shm_bytes = b"WAYLAND_SCM_RIGHTS_SHARED_V80";
+        unsafe {
+            copy_nonoverlapping(shm_bytes.as_ptr(), mdata_va as *mut u8, shm_bytes.len());
+            write_bytes(mread_va as *mut u8, 0, 64);
+        }
+        let wn = if mfd >= 3 {
+            dispatch_sc(SYS_WRITE, mfd as u64, mdata_va, shm_bytes.len() as u64, 0, 0, 0)
+        } else {
+            -1
+        };
+        let want_seals = (F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW) as u64;
+        let seal_rc = if mfd >= 3 {
+            dispatch_sc(SYS_FCNTL, mfd as u64, F_ADD_SEALS, want_seals, 0, 0, 0)
+        } else {
+            -1
+        };
+        let got_seals = if mfd >= 3 {
+            dispatch_sc(SYS_FCNTL, mfd as u64, F_GET_SEALS, 0, 0, 0, 0)
+        } else {
+            -1
+        };
+        let write_blocked = if mfd >= 3 {
+            dispatch_sc(SYS_WRITE, mfd as u64, mdata_va, 4, 0, 0, 0) == EPERM
+        } else {
+            false
+        };
+        let trunc_blocked = if mfd >= 3 {
+            dispatch_sc(SYS_FTRUNCATE, mfd as u64, 4, 0, 0, 0, 0) == EPERM
+        } else {
+            false
+        };
+
+        let sp_rc = dispatch_sc(SYS_SOCKETPAIR, AF_UNIX, 1, 0, sv_va, 0, 0);
+        let u0 = unsafe { *(sv_va as *const i32) };
+        let u1 = unsafe { *((sv_va + 4) as *const i32) };
+
+        if mfd >= 3
+            && wn == shm_bytes.len() as i64
+            && seal_rc == 0
+            && got_seals == want_seals as i64
+            && write_blocked
+            && trunc_blocked
+            && sp_rc == 0
+        {
+            unsafe {
+                *(tag_tx_va as *mut u8) = b'W';
+                *(tag_rx_va as *mut u8) = 0;
+                *(iov_tx_va as *mut u64) = tag_tx_va;
+                *((iov_tx_va + 8) as *mut u64) = 1;
+                *(iov_rx_va as *mut u64) = tag_rx_va;
+                *((iov_rx_va + 8) as *mut u64) = 1;
+
+                write_bytes(cmsg_tx_va as *mut u8, 0, 24);
+                core::ptr::write_unaligned(
+                    cmsg_tx_va as *mut LinuxCmsgHdr,
+                    LinuxCmsgHdr {
+                        cmsg_len: 20,
+                        cmsg_level: SOL_SOCKET,
+                        cmsg_type: SCM_RIGHTS,
+                    },
+                );
+                core::ptr::write_unaligned((cmsg_tx_va + 16) as *mut i32, mfd as i32);
+
+                core::ptr::write_unaligned(
+                    msg_tx_va as *mut LinuxMsgHdr,
+                    LinuxMsgHdr {
+                        msg_name: 0,
+                        msg_namelen: 0,
+                        pad0: 0,
+                        msg_iov: iov_tx_va,
+                        msg_iovlen: 1,
+                        msg_control: cmsg_tx_va,
+                        msg_controllen: 24,
+                        msg_flags: 0,
+                        pad1: 0,
+                    },
+                );
+
+                write_bytes(cmsg_rx_va as *mut u8, 0, 24);
+                core::ptr::write_unaligned(
+                    msg_rx_va as *mut LinuxMsgHdr,
+                    LinuxMsgHdr {
+                        msg_name: 0,
+                        msg_namelen: 0,
+                        pad0: 0,
+                        msg_iov: iov_rx_va,
+                        msg_iovlen: 1,
+                        msg_control: cmsg_rx_va,
+                        msg_controllen: 24,
+                        msg_flags: 0,
+                        pad1: 0,
+                    },
+                );
+            }
+
+            let sent = dispatch_sc(SYS_SENDMSG, u0 as u64, msg_tx_va, 0, 0, 0, 0);
+            // Close original sender FD before recvmsg to prove in-flight kernel object reference!
+            let _ = dispatch_sc(SYS_CLOSE, mfd as u64, 0, 0, 0, 0, 0);
+            let recvd = dispatch_sc(SYS_RECVMSG, u1 as u64, msg_rx_va, 0, 0, 0, 0);
+
+            let rx_hdr = unsafe { core::ptr::read_unaligned(msg_rx_va as *const LinuxMsgHdr) };
+            let rx_cmsg = unsafe { core::ptr::read_unaligned(cmsg_rx_va as *const LinuxCmsgHdr) };
+            let rx_fd = unsafe { core::ptr::read_unaligned((cmsg_rx_va + 16) as *const i32) };
+            let rx_tag = unsafe { *(tag_rx_va as *const u8) };
+
+            let mut transfer_ok = sent == 1
+                && recvd == 1
+                && rx_tag == b'W'
+                && rx_hdr.msg_controllen >= 20
+                && rx_cmsg.cmsg_level == SOL_SOCKET
+                && rx_cmsg.cmsg_type == SCM_RIGHTS
+                && rx_fd >= 3;
+            if transfer_ok {
+                let rx_seals = dispatch_sc(SYS_FCNTL, rx_fd as u64, F_GET_SEALS, 0, 0, 0, 0);
+                let rx_w_err = dispatch_sc(SYS_WRITE, rx_fd as u64, mdata_va, 2, 0, 0, 0);
+                let rx_rn = dispatch_sc(
+                    SYS_READ,
+                    rx_fd as u64,
+                    mread_va,
+                    shm_bytes.len() as u64,
+                    0,
+                    0,
+                    0,
+                );
+                let got_slice = unsafe {
+                    core::slice::from_raw_parts(mread_va as *const u8, shm_bytes.len())
+                };
+                transfer_ok = rx_seals == want_seals as i64
+                    && rx_w_err == EPERM
+                    && rx_rn == shm_bytes.len() as i64
+                    && got_slice == shm_bytes;
+                let _ = dispatch_sc(SYS_CLOSE, rx_fd as u64, 0, 0, 0, 0, 0);
+            }
+            let _ = dispatch_sc(SYS_CLOSE, u0 as u64, 0, 0, 0, 0, 0);
+            let _ = dispatch_sc(SYS_CLOSE, u1 as u64, 0, 0, 0, 0, 0);
+            transfer_ok
+        } else {
+            false
+        }
+    };
+
+    // ========================================================================
+    // 4. AF_NETLINK (NETLINK_ROUTE = 0) RTM_GETLINK & RTM_GETADDR framing
+    // ========================================================================
+    let netlink_rtm_ok = {
+        let sa_va = SCRATCH_BASE + 0x3000;
+        let req_va = SCRATCH_BASE + 0x3040;
+        let resp_va = SCRATCH_BASE + 0x3100;
+        let iov_va = SCRATCH_BASE + 0x3500;
+        let msg_va = SCRATCH_BASE + 0x3540;
+        let peer_sa_va = SCRATCH_BASE + 0x35C0;
+
+        let nlfd = dispatch_sc(SYS_SOCKET, AF_NETLINK, 3, NETLINK_ROUTE as u64, 0, 0, 0);
+        unsafe {
+            write_bytes(sa_va as *mut u8, 0, 12);
+            core::ptr::write_unaligned(sa_va as *mut u16, AF_NETLINK as u16);
+        }
+        let brc = if nlfd >= 3 {
+            dispatch_sc(SYS_BIND, nlfd as u64, sa_va, 12, 0, 0, 0)
+        } else {
+            -1
+        };
+
+        // Check /proc/net/netlink includes the live open socket too
+        let proc_nl_live = fs::procfs::read_virtual("/proc/net/netlink")
+            .and_then(|b| alloc::string::String::from_utf8(b).ok())
+            .is_some_and(|s| s.lines().count() >= 3);
+
+        // Send RTM_GETLINK (18)
+        unsafe {
+            write_bytes(req_va as *mut u8, 0, 32);
+            core::ptr::write_unaligned(req_va as *mut u32, 32); // nlmsg_len
+            core::ptr::write_unaligned((req_va + 4) as *mut u16, RTM_GETLINK);
+            core::ptr::write_unaligned((req_va + 6) as *mut u16, 0x0301); // NLM_F_REQUEST | NLM_F_DUMP
+            core::ptr::write_unaligned((req_va + 8) as *mut u32, 101);
+        }
+        let s1 = if nlfd >= 3 {
+            dispatch_sc(SYS_SENDTO, nlfd as u64, req_va, 32, 0, 0, 0)
+        } else {
+            -1
+        };
+        unsafe {
+            write_bytes(resp_va as *mut u8, 0, 512);
+            *(iov_va as *mut u64) = resp_va;
+            *((iov_va + 8) as *mut u64) = 512;
+            core::ptr::write_unaligned(
+                msg_va as *mut LinuxMsgHdr,
+                LinuxMsgHdr {
+                    msg_name: peer_sa_va,
+                    msg_namelen: 12,
+                    pad0: 0,
+                    msg_iov: iov_va,
+                    msg_iovlen: 1,
+                    msg_control: 0,
+                    msg_controllen: 0,
+                    msg_flags: 0,
+                    pad1: 0,
+                },
+            );
+        }
+        let r1 = if nlfd >= 3 {
+            dispatch_sc(SYS_RECVMSG, nlfd as u64, msg_va, 0, 0, 0, 0)
+        } else {
+            -1
+        };
+
+        let mut saw_lo_link = false;
+        let mut saw_eth_link = false;
+        let mut saw_eth_mac = false;
+        let mut saw_link_done = false;
+        if r1 >= 20 {
+            let buf = unsafe { core::slice::from_raw_parts(resp_va as *const u8, r1 as usize) };
+            let mut off = 0usize;
+            while off + 16 <= buf.len() {
+                let mlen = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+                    as usize;
+                let mtype = u16::from_le_bytes([buf[off + 4], buf[off + 5]]);
+                if mlen < 16 || off + mlen > buf.len() {
+                    break;
+                }
+                if mtype == RTM_NEWLINK && mlen >= 32 {
+                    let mut aoff = off + 32;
+                    let mut ifname: &[u8] = &[];
+                    let mut mac_len = 0usize;
+                    while aoff + 4 <= off + mlen {
+                        let alen =
+                            u16::from_le_bytes([buf[aoff], buf[aoff + 1]]) as usize;
+                        let atype = u16::from_le_bytes([buf[aoff + 2], buf[aoff + 3]]);
+                        if alen < 4 || aoff + alen > off + mlen {
+                            break;
+                        }
+                        let aval = &buf[aoff + 4..aoff + alen];
+                        if atype == IFLA_IFNAME {
+                            let nul = aval.iter().position(|&b| b == 0).unwrap_or(aval.len());
+                            ifname = &aval[..nul];
+                        } else if atype == IFLA_ADDRESS {
+                            mac_len = aval.len();
+                        }
+                        aoff += nl_align4(alen);
+                    }
+                    if ifname == b"lo" {
+                        saw_lo_link = true;
+                    } else if ifname == b"eth0" {
+                        saw_eth_link = true;
+                        if mac_len == 6 {
+                            saw_eth_mac = true;
+                        }
+                    }
+                } else if mtype == NLMSG_DONE {
+                    saw_link_done = true;
+                }
+                off += nl_align4(mlen);
+            }
+        }
+
+        // Send RTM_GETADDR (22)
+        unsafe {
+            write_bytes(req_va as *mut u8, 0, 24);
+            core::ptr::write_unaligned(req_va as *mut u32, 24);
+            core::ptr::write_unaligned((req_va + 4) as *mut u16, RTM_GETADDR);
+            core::ptr::write_unaligned((req_va + 6) as *mut u16, 0x0301);
+            core::ptr::write_unaligned((req_va + 8) as *mut u32, 102);
+        }
+        let s2 = if nlfd >= 3 {
+            dispatch_sc(SYS_SENDTO, nlfd as u64, req_va, 24, 0, 0, 0)
+        } else {
+            -1
+        };
+        unsafe {
+            write_bytes(resp_va as *mut u8, 0, 512);
+        }
+        let r2 = if nlfd >= 3 {
+            dispatch_sc(SYS_RECVMSG, nlfd as u64, msg_va, 0, 0, 0, 0)
+        } else {
+            -1
+        };
+
+        let mut saw_lo_addr = false;
+        let mut saw_eth_addr = false;
+        let mut saw_addr_done = false;
+        if r2 >= 20 {
+            let buf = unsafe { core::slice::from_raw_parts(resp_va as *const u8, r2 as usize) };
+            let mut off = 0usize;
+            while off + 16 <= buf.len() {
+                let mlen = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+                    as usize;
+                let mtype = u16::from_le_bytes([buf[off + 4], buf[off + 5]]);
+                if mlen < 16 || off + mlen > buf.len() {
+                    break;
+                }
+                if mtype == RTM_NEWADDR && mlen >= 24 {
+                    let mut aoff = off + 24;
+                    while aoff + 4 <= off + mlen {
+                        let alen =
+                            u16::from_le_bytes([buf[aoff], buf[aoff + 1]]) as usize;
+                        let atype = u16::from_le_bytes([buf[aoff + 2], buf[aoff + 3]]);
+                        if alen < 4 || aoff + alen > off + mlen {
+                            break;
+                        }
+                        let aval = &buf[aoff + 4..aoff + alen];
+                        if (atype == IFA_LOCAL || atype == IFA_ADDRESS) && aval.len() == 4 {
+                            if aval == [127, 0, 0, 1] {
+                                saw_lo_addr = true;
+                            } else if aval != [0, 0, 0, 0] {
+                                saw_eth_addr = true;
+                            }
+                        }
+                        aoff += nl_align4(alen);
+                    }
+                } else if mtype == NLMSG_DONE {
+                    saw_addr_done = true;
+                }
+                off += nl_align4(mlen);
+            }
+        }
+
+        if nlfd >= 3 {
+            let _ = dispatch_sc(SYS_CLOSE, nlfd as u64, 0, 0, 0, 0, 0);
+        }
+        brc == 0
+            && proc_nl_live
+            && s1 == 32
+            && s2 == 24
+            && saw_lo_link
+            && saw_eth_link
+            && saw_eth_mac
+            && saw_link_done
+            && saw_lo_addr
+            && saw_eth_addr
+            && saw_addr_done
+    };
+
+    // ========================================================================
+    // 5. eventfd2 (290), signalfd4 (289), timerfd (283 / 286 / 287)
+    // ========================================================================
+    let event_timer_sigfd_ok = {
+        let u64_va = SCRATCH_BASE + 0x4000;
+        let mask_va = SCRATCH_BASE + 0x4020;
+        let oldmask_va = SCRATCH_BASE + 0x4030;
+        let sinfo_va = SCRATCH_BASE + 0x4100;
+        let tspec_va = SCRATCH_BASE + 0x4200;
+        let tcurr_va = SCRATCH_BASE + 0x4240;
+
+        // 5a. eventfd2 with EFD_SEMAPHORE | EFD_NONBLOCK
+        let efd = dispatch_sc(
+            SYS_EVENTFD2,
+            0,
+            (EFD_SEMAPHORE | EFD_NONBLOCK) as u64,
+            0,
+            0,
+            0,
+            0,
+        );
+        unsafe {
+            *(u64_va as *mut u64) = 2;
+        }
+        let ew = if efd >= 3 {
+            dispatch_sc(SYS_WRITE, efd as u64, u64_va, 8, 0, 0, 0)
+        } else {
+            -1
+        };
+        let er1 = if efd >= 3 {
+            dispatch_sc(SYS_READ, efd as u64, u64_va, 8, 0, 0, 0)
+        } else {
+            -1
+        };
+        let ev1 = unsafe { *(u64_va as *const u64) };
+        let er2 = if efd >= 3 {
+            dispatch_sc(SYS_READ, efd as u64, u64_va, 8, 0, 0, 0)
+        } else {
+            -1
+        };
+        let ev2 = unsafe { *(u64_va as *const u64) };
+        let er3 = if efd >= 3 {
+            dispatch_sc(SYS_READ, efd as u64, u64_va, 8, 0, 0, 0)
+        } else {
+            0
+        };
+        if efd >= 3 {
+            let _ = dispatch_sc(SYS_CLOSE, efd as u64, 0, 0, 0, 0, 0);
+        }
+        let efd_ok = ew == 8 && er1 == 8 && ev1 == 1 && er2 == 8 && ev2 == 1 && er3 == EAGAIN;
+
+        // 5b. signalfd4 (128-byte SignalfdSiginfo)
+        let sigusr1_bit = 1u64 << (crate::user::signal::SIGUSR1 - 1);
+        unsafe {
+            *(mask_va as *mut u64) = sigusr1_bit;
+            *(oldmask_va as *mut u64) = 0;
+            write_bytes(sinfo_va as *mut u8, 0, 128);
+        }
+        let pm1 = dispatch_sc(
+            SYS_RT_SIGPROCMASK,
+            crate::user::signal::SIG_BLOCK,
+            mask_va,
+            oldmask_va,
+            8,
+            0,
+            0,
+        );
+        let sfd = dispatch_sc(
+            SYS_SIGNALFD4,
+            (-1i32) as u64,
+            mask_va,
+            8,
+            SFD_NONBLOCK as u64,
+            0,
+            0,
+        );
+        let krc = dispatch_sc(
+            SYS_KILL,
+            8080,
+            crate::user::signal::SIGUSR1 as u64,
+            0,
+            0,
+            0,
+            0,
+        );
+        let sr = if sfd >= 3 {
+            dispatch_sc(SYS_READ, sfd as u64, sinfo_va, 128, 0, 0, 0)
+        } else {
+            -1
+        };
+        let sinfo = unsafe { core::ptr::read_unaligned(sinfo_va as *const SignalfdSiginfo) };
+        if sfd >= 3 {
+            let _ = dispatch_sc(SYS_CLOSE, sfd as u64, 0, 0, 0, 0, 0);
+        }
+        let _ = dispatch_sc(
+            SYS_RT_SIGPROCMASK,
+            crate::user::signal::SIG_SETMASK,
+            oldmask_va,
+            0,
+            8,
+            0,
+            0,
+        );
+        let sfd_ok = pm1 == 0
+            && krc == 0
+            && sr == 128
+            && sinfo.ssi_signo == crate::user::signal::SIGUSR1
+            && sinfo.ssi_pid == 8080;
+
+        // 5c. timerfd_create / timerfd_settime / timerfd_gettime
+        let tfd = dispatch_sc(SYS_TIMERFD_CREATE, 1, TFD_NONBLOCK as u64, 0, 0, 0, 0);
+        unsafe {
+            core::ptr::write_unaligned(
+                tspec_va as *mut LinuxItimerspec,
+                LinuxItimerspec {
+                    it_interval: LinuxTimespec { tv_sec: 0, tv_nsec: 0 },
+                    it_value: LinuxTimespec { tv_sec: 5, tv_nsec: 0 },
+                },
+            );
+            write_bytes(tcurr_va as *mut u8, 0, 32);
+        }
+        let ts1 = if tfd >= 3 {
+            dispatch_sc(SYS_TIMERFD_SETTIME, tfd as u64, 0, tspec_va, 0, 0, 0)
+        } else {
+            -1
+        };
+        let tg1 = if tfd >= 3 {
+            dispatch_sc(SYS_TIMERFD_GETTIME, tfd as u64, tcurr_va, 0, 0, 0, 0)
+        } else {
+            -1
+        };
+        let curr_long = unsafe { core::ptr::read_unaligned(tcurr_va as *const LinuxItimerspec) };
+        let tr_early = if tfd >= 3 {
+            dispatch_sc(SYS_READ, tfd as u64, u64_va, 8, 0, 0, 0)
+        } else {
+            0
+        };
+
+        // Re-arm a 100 ns timer and harvest expiration count
+        unsafe {
+            core::ptr::write_unaligned(
+                tspec_va as *mut LinuxItimerspec,
+                LinuxItimerspec {
+                    it_interval: LinuxTimespec { tv_sec: 0, tv_nsec: 0 },
+                    it_value: LinuxTimespec { tv_sec: 0, tv_nsec: 100 },
+                },
+            );
+            *(u64_va as *mut u64) = 0;
+        }
+        let ts2 = if tfd >= 3 {
+            dispatch_sc(SYS_TIMERFD_SETTIME, tfd as u64, 0, tspec_va, tcurr_va, 0, 0)
+        } else {
+            -1
+        };
+        for _ in 0..4096 {
+            core::hint::spin_loop();
+        }
+        let tr_done = if tfd >= 3 {
+            dispatch_sc(SYS_READ, tfd as u64, u64_va, 8, 0, 0, 0)
+        } else {
+            -1
+        };
+        let t_exp = unsafe { *(u64_va as *const u64) };
+        if tfd >= 3 {
+            let _ = dispatch_sc(SYS_CLOSE, tfd as u64, 0, 0, 0, 0, 0);
+        }
+        let tfd_ok = ts1 == 0
+            && tg1 == 0
+            && curr_long.it_value.tv_sec >= 4
+            && tr_early == EAGAIN
+            && ts2 == 0
+            && tr_done == 8
+            && t_exp >= 1;
+
+        efd_ok && sfd_ok && tfd_ok
+    };
+
+    let _ = rt.finish_and_take_stdout();
+    drop(guard);
+    drop(rt);
+    drop(user_space);
+
+    let all_ok = proc_syscall_ok
+        && io_uring_ok
+        && inotify_ok
+        && scm_rights_memfd_ok
+        && netlink_rtm_ok
+        && event_timer_sigfd_ok;
+    if all_ok {
+        serial_println!(
+            "[wmos] linux_abi_v80 selftest ok io_uring=ok inotify=ok scm_rights_memfd=ok netlink_rtm=ok event_timer_sigfd=ok"
+        );
+    } else {
+        serial_println!(
+            "[wmos] linux_abi_v80 selftest fail proc={} io_uring={} inotify={} scm_rights_memfd={} netlink_rtm={} event_timer_sigfd={}",
+            proc_syscall_ok,
+            io_uring_ok,
+            inotify_ok,
+            scm_rights_memfd_ok,
+            netlink_rtm_ok,
+            event_timer_sigfd_ok
+        );
+    }
+    all_ok
 }

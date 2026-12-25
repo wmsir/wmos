@@ -46,6 +46,7 @@ pub const JBD2_FLAG_LAST_TAG: u16 = 0x0008;
 /// Authentic JBD2 incompat feature flags.
 pub const JBD2_FEATURE_INCOMPAT_REVOKE: u32 = 0x0001;
 pub const JBD2_FEATURE_INCOMPAT_64BIT: u32 = 0x0002;
+pub const JBD2_FEATURE_INCOMPAT_CSUM_V2: u32 = 0x0008;
 
 const EXT4_SB_OFFSET: usize = 1024;
 const EXT4_SB_SIZE: usize = 1024;
@@ -102,6 +103,7 @@ pub struct FsckReport {
 #[derive(Clone, Copy)]
 struct JournalTag {
     fs_block: u64,
+    checksum: u16,
     flags: u16,
 }
 
@@ -254,12 +256,33 @@ fn jbd2_next_pos(pos: usize, first: usize, maxlen: usize) -> usize {
     if next >= maxlen { first } else { next }
 }
 
+fn crc32c_update(mut crc: u32, bytes: &[u8]) -> u32 {
+    for &b in bytes {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0x82F6_3B78u32 & mask);
+        }
+    }
+    crc
+}
+
+/// Computes the 16-bit JBD2 v2 descriptor tag checksum (`t_checksum`) over `(j_uuid, sequence, data_block)`.
+pub fn jbd2_tag_csum16(j_uuid: &[u8; 16], seq: u32, journal_data_block: &[u8]) -> u16 {
+    let mut crc = 0xFFFF_FFFFu32;
+    crc = crc32c_update(crc, j_uuid);
+    crc = crc32c_update(crc, &seq.to_be_bytes());
+    crc = crc32c_update(crc, journal_data_block);
+    (!crc) as u16
+}
+
 fn parse_descriptor_tags(block: &[u8], is_64bit: bool) -> Vec<JournalTag> {
     let mut tags = Vec::new();
     let tag_base = if is_64bit { 12 } else { 8 };
     let mut off = 12usize;
     while off + tag_base <= block.len() {
         let lo = be32(block, off) as u64;
+        let checksum = be16(block, off + 4);
         let flags = be16(block, off + 6);
         let hi = if is_64bit {
             be32(block, off + 8) as u64
@@ -267,7 +290,11 @@ fn parse_descriptor_tags(block: &[u8], is_64bit: bool) -> Vec<JournalTag> {
             0
         };
         let fs_block = (hi << 32) | lo;
-        tags.push(JournalTag { fs_block, flags });
+        tags.push(JournalTag {
+            fs_block,
+            checksum,
+            flags,
+        });
         off += tag_base;
         if (flags & JBD2_FLAG_SAME_UUID) == 0 {
             off = off.saturating_add(16);
@@ -337,6 +364,12 @@ pub fn replay_jbd2_journal(
         0
     };
     let is_64bit = (j_incompat & JBD2_FEATURE_INCOMPAT_64BIT) != 0;
+    let has_tag_csum = sb_hdr.block_type == JBD2_SUPERBLOCK_V2
+        && (j_incompat & JBD2_FEATURE_INCOMPAT_CSUM_V2) != 0;
+    let mut j_uuid = [0u8; 16];
+    if sb_e - sb_s >= 64 {
+        j_uuid.copy_from_slice(&image[sb_s + 48..sb_s + 64]);
+    }
 
     if j_first == 0 || j_first >= j_maxlen {
         return Err("JBD2 superblock log bounds invalid");
@@ -410,15 +443,24 @@ pub fn replay_jbd2_journal(
 
                 if !is_empty_checkpoint {
                     let mut truncated = false;
+                    let mut bad_tag_csum = false;
                     for tag in tags {
                         if scanned >= log_capacity {
                             truncated = true;
                             break;
                         }
                         let data_phys = journal_blocks[pos];
-                        if block_range(data_phys, block_size, image.len()).is_none() {
+                        let Some((ds, de)) = block_range(data_phys, block_size, image.len()) else {
                             truncated = true;
                             break;
+                        };
+                        if has_tag_csum {
+                            let expected_csum =
+                                jbd2_tag_csum16(&j_uuid, expected_seq, &image[ds..de]);
+                            if tag.checksum != expected_csum {
+                                bad_tag_csum = true;
+                                break;
+                            }
                         }
                         pending_writes.push(JournalWrite {
                             fs_block: tag.fs_block,
@@ -429,7 +471,10 @@ pub fn replay_jbd2_journal(
                         pos = jbd2_next_pos(pos, j_first, j_maxlen);
                         scanned += 1;
                     }
-                    if truncated {
+                    if truncated || bad_tag_csum {
+                        pending_writes.clear();
+                        pending_revokes.clear();
+                        saw_txn_start = false;
                         discarded_incomplete += 1;
                         break;
                     }
@@ -866,7 +911,72 @@ pub fn fsck_verify_and_repair(image: &mut [u8]) -> FsckReport {
             .min(sb.blocks_per_group as u64) as usize;
         let grp_end = grp_start + grp_blocks as u64;
 
-        // 2a. Repair missing metadata reservations in the group's block bitmap.
+        // 2a. Repair inode bitmap reservations, reclaim dead orphan extents, and clear orphaned dead inode bits.
+        let grp_inodes = sb
+            .inodes_count
+            .saturating_sub(grp * sb.inodes_per_group)
+            .min(sb.inodes_per_group) as usize;
+        let Some((ibs, ibe)) = block_range(ib_blk, sb.block_size, image.len()) else {
+            return FsckReport {
+                superblock_ok: true,
+                replayed_txns,
+                discarded_incomplete_txns,
+                repaired_inconsistencies: repaired,
+                clean: false,
+            };
+        };
+
+        let mut orphan_reclaim_blocks: Vec<u64> = Vec::new();
+        let mut live_data_blocks: Vec<u64> = Vec::new();
+
+        for local_idx in 0..grp_inodes {
+            let ino = grp * sb.inodes_per_group + (local_idx as u32) + 1;
+            let mut allocated = bitmap_get(&image[ibs..ibe], local_idx);
+            let is_reserved_sys = ino == EXT4_ROOT_INO
+                || ((sb.compat & EXT4_COMPAT_HAS_JOURNAL) != 0 && ino == sb.journal_ino);
+
+            if is_reserved_sys && !allocated {
+                bitmap_set(&mut image[ibs..ibe], local_idx);
+                allocated = true;
+                repaired += 1;
+            }
+            if allocated && ino >= sb.first_ino {
+                // Check inode table entry: if i_mode == 0 and i_links_count == 0, reclaim orphan extents and clear bit.
+                let byte_off = local_idx * sb.inode_size;
+                let blk = it_blk + (byte_off / sb.block_size) as u64;
+                let off = byte_off % sb.block_size;
+                let mut is_dead_orphan = false;
+                if let Some((its, ite)) = block_range(blk, sb.block_size, image.len()) {
+                    if off + 32 <= ite - its {
+                        let i_mode = le16(&image[its + off..ite], 0);
+                        let i_links = le16(&image[its + off..ite], 0x1A);
+                        if i_mode == 0 && i_links == 0 {
+                            is_dead_orphan = true;
+                        }
+                    }
+                }
+                if is_dead_orphan {
+                    let dead_blks = collect_inode_blocks(image, &sb, ino);
+                    orphan_reclaim_blocks.extend(dead_blks);
+                    if let Some((its, ite)) = block_range(blk, sb.block_size, image.len()) {
+                        if off + 0x64 <= ite - its {
+                            image[its + off + 0x28..its + off + 0x64].fill(0);
+                        }
+                    }
+                    bitmap_clear(&mut image[ibs..ibe], local_idx);
+                    repaired += 1;
+                    continue;
+                }
+            }
+            if allocated && (ino == EXT4_ROOT_INO || ino >= sb.first_ino) {
+                live_data_blocks.extend(collect_inode_blocks(image, &sb, ino));
+            }
+        }
+        let actual_fi = (0..grp_inodes)
+            .filter(|&bit| !bitmap_get(&image[ibs..ibe], bit))
+            .count() as u32;
+
+        // 2b. Repair missing metadata & live-extent reservations and free orphaned blocks in block bitmap.
         let Some((bbs, bbe)) = block_range(bb_blk, sb.block_size, image.len()) else {
             return FsckReport {
                 superblock_ok: true,
@@ -893,6 +1003,20 @@ pub fn fsck_verify_and_repair(image: &mut [u8]) -> FsckReport {
                 required_meta.push(jb);
             }
         }
+        for &lb in &live_data_blocks {
+            if lb >= grp_start && lb < grp_end && !required_meta.contains(&lb) {
+                required_meta.push(lb);
+            }
+        }
+        for &ob in &orphan_reclaim_blocks {
+            if ob >= grp_start && ob < grp_end && !required_meta.contains(&ob) {
+                let bit = (ob - grp_start) as usize;
+                if bitmap_get(&image[bbs..bbe], bit) {
+                    bitmap_clear(&mut image[bbs..bbe], bit);
+                    repaired += 1;
+                }
+            }
+        }
         for b in required_meta {
             if b >= grp_start && b < grp_end {
                 let bit = (b - grp_start) as usize;
@@ -904,53 +1028,6 @@ pub fn fsck_verify_and_repair(image: &mut [u8]) -> FsckReport {
         }
         let actual_fb = (0..grp_blocks)
             .filter(|&bit| !bitmap_get(&image[bbs..bbe], bit))
-            .count() as u32;
-
-        // 2b. Repair inode bitmap reservations and clear orphaned dead inode bits.
-        let grp_inodes = sb
-            .inodes_count
-            .saturating_sub(grp * sb.inodes_per_group)
-            .min(sb.inodes_per_group) as usize;
-        let Some((ibs, ibe)) = block_range(ib_blk, sb.block_size, image.len()) else {
-            return FsckReport {
-                superblock_ok: true,
-                replayed_txns,
-                discarded_incomplete_txns,
-                repaired_inconsistencies: repaired,
-                clean: false,
-            };
-        };
-
-        for local_idx in 0..grp_inodes {
-            let ino = grp * sb.inodes_per_group + (local_idx as u32) + 1;
-            let allocated = bitmap_get(&image[ibs..ibe], local_idx);
-            let is_reserved_sys = ino == EXT4_ROOT_INO
-                || ((sb.compat & EXT4_COMPAT_HAS_JOURNAL) != 0 && ino == sb.journal_ino);
-
-            if is_reserved_sys && !allocated {
-                bitmap_set(&mut image[ibs..ibe], local_idx);
-                repaired += 1;
-                continue;
-            }
-            if allocated && ino >= sb.first_ino {
-                // Check inode table entry: if i_mode == 0 and i_links_count == 0, clear orphan bitmap bit.
-                let byte_off = local_idx * sb.inode_size;
-                let blk = it_blk + (byte_off / sb.block_size) as u64;
-                let off = byte_off % sb.block_size;
-                if let Some((its, ite)) = block_range(blk, sb.block_size, image.len()) {
-                    if off + 32 <= ite - its {
-                        let i_mode = le16(&image[its + off..ite], 0);
-                        let i_links = le16(&image[its + off..ite], 0x1A);
-                        if i_mode == 0 && i_links == 0 {
-                            bitmap_clear(&mut image[ibs..ibe], local_idx);
-                            repaired += 1;
-                        }
-                    }
-                }
-            }
-        }
-        let actual_fi = (0..grp_inodes)
-            .filter(|&bit| !bitmap_get(&image[ibs..ibe], bit))
             .count() as u32;
 
         // 2c. Reconcile group descriptor free block/inode counts and CRC-16 checksum.
@@ -1247,5 +1324,497 @@ pub fn fsck_selftest() -> bool {
         report.repaired_inconsistencies,
         report.clean
     );
+    true
+}
+
+fn fill_deterministic_block(dst: &mut [u8], seed: u64) {
+    let mut x = seed ^ 0x9E37_79B9_7F4A_7C15;
+    for chunk in dst.chunks_exact_mut(8) {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        chunk.copy_from_slice(&x.to_le_bytes());
+    }
+}
+
+fn build_powerloss_base_image(
+    blk_a: u64,
+    blk_b: u64,
+    payload_a: &[u8],
+    payload_b: &[u8],
+    j_uuid: &[u8; 16],
+) -> Vec<u8> {
+    let block_size = 4096usize;
+    let total_blocks = 64u32;
+    let total_inodes = 32u32;
+    let inode_size = 256usize;
+    let mut image = vec![0u8; (total_blocks as usize) * block_size];
+
+    // Group 0 layout:
+    //   0: boot + ext4 superblock
+    //   1: BGDT
+    //   2: block bitmap
+    //   3: inode bitmap
+    //   4..=5: inode table (32 * 256 = 8192 bytes = 2 blocks)
+    //   8..=19: JBD2 journal (12 blocks)
+    //   20: root directory data block
+    //   blk_a, blk_b: regular file home blocks for inodes 11 and 12
+    let bb_off = 2 * block_size;
+    {
+        let bb = &mut image[bb_off..bb_off + block_size];
+        for b in [0usize, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] {
+            bitmap_set(bb, b);
+        }
+        bitmap_set(bb, blk_a as usize);
+        bitmap_set(bb, blk_b as usize);
+    }
+    let free_blocks = (0..total_blocks as usize)
+        .filter(|&b| !bitmap_get(&image[bb_off..bb_off + block_size], b))
+        .count() as u32;
+
+    let ib_off = 3 * block_size;
+    {
+        let ib = &mut image[ib_off..ib_off + block_size];
+        for bit in 0..10 {
+            bitmap_set(ib, bit);
+        }
+        bitmap_set(ib, 10); // inode 11
+        bitmap_set(ib, 11); // inode 12
+    }
+    let free_inodes = (0..total_inodes as usize)
+        .filter(|&b| !bitmap_get(&image[ib_off..ib_off + block_size], b))
+        .count() as u32;
+
+    {
+        let sb = &mut image[EXT4_SB_OFFSET..EXT4_SB_OFFSET + EXT4_SB_SIZE];
+        put_le32(sb, 0x00, total_inodes);
+        put_le32(sb, 0x04, total_blocks);
+        put_le32(sb, 0x0C, free_blocks);
+        put_le32(sb, 0x10, free_inodes);
+        put_le32(sb, 0x14, 0);
+        put_le32(sb, 0x18, 2);
+        put_le32(sb, 0x20, total_blocks);
+        put_le32(sb, 0x28, total_inodes);
+        put_le16(sb, 0x38, EXT4_SUPER_MAGIC);
+        put_le16(sb, 0x3A, EXT4_VALID_FS);
+        put_le32(sb, 0x4C, 1);
+        put_le32(sb, 0x54, 11);
+        put_le16(sb, 0x58, inode_size as u16);
+        put_le32(sb, 0x5C, EXT4_COMPAT_HAS_JOURNAL);
+        put_le32(sb, 0x60, 0);
+        put_le32(sb, 0x64, EXT4_RO_COMPAT_GDT_CSUM);
+        sb[0x68..0x78].copy_from_slice(b"WMOS-JBD2-V80-FS");
+        put_le32(sb, 0xE0, EXT4_JOURNAL_INO_DEFAULT);
+        put_le32(sb, 0xE8, 0);
+    }
+
+    {
+        let gd = &mut image[block_size..block_size + 32];
+        put_le32(gd, 0x00, 2);
+        put_le32(gd, 0x04, 3);
+        put_le32(gd, 0x08, 4);
+        put_le16(gd, 0x0C, free_blocks as u16);
+        put_le16(gd, 0x0E, free_inodes as u16);
+        put_le16(gd, 0x10, 1);
+    }
+    if let Some(parsed) = parse_superblock(&image) {
+        let csum = compute_gdt_csum(&parsed, 0, &image[block_size..block_size + 32]);
+        put_le16(&mut image[block_size..block_size + 32], 0x1E, csum);
+    }
+
+    write_extent_inode(
+        &mut image,
+        4,
+        block_size,
+        inode_size,
+        EXT4_ROOT_INO,
+        0x41ED,
+        2,
+        block_size as u32,
+        20,
+        1,
+    );
+    write_extent_inode(
+        &mut image,
+        4,
+        block_size,
+        inode_size,
+        EXT4_JOURNAL_INO_DEFAULT,
+        0x8180,
+        1,
+        (12 * block_size) as u32,
+        8,
+        12,
+    );
+    write_extent_inode(
+        &mut image,
+        4,
+        block_size,
+        inode_size,
+        11,
+        0x81A4,
+        1,
+        block_size as u32,
+        blk_a,
+        1,
+    );
+    write_extent_inode(
+        &mut image,
+        4,
+        block_size,
+        inode_size,
+        12,
+        0x81A4,
+        1,
+        block_size as u32,
+        blk_b,
+        1,
+    );
+
+    let off_a = (blk_a as usize) * block_size;
+    let off_b = (blk_b as usize) * block_size;
+    image[off_a..off_a + block_size].copy_from_slice(payload_a);
+    image[off_b..off_b + block_size].copy_from_slice(payload_b);
+
+    // Clean JBD2 Superblock V2 with JBD2_FEATURE_INCOMPAT_CSUM_V2 enabled.
+    {
+        let jsb = &mut image[8 * block_size..9 * block_size];
+        put_be32(jsb, 0, JBD2_MAGIC_NUMBER);
+        put_be32(jsb, 4, JBD2_SUPERBLOCK_V2);
+        put_be32(jsb, 8, 0);
+        put_be32(jsb, 12, block_size as u32);
+        put_be32(jsb, 16, 12);
+        put_be32(jsb, 20, 1);
+        put_be32(jsb, 24, 500);
+        put_be32(jsb, 28, 0);
+        put_be32(jsb, 40, JBD2_FEATURE_INCOMPAT_CSUM_V2);
+        jsb[48..64].copy_from_slice(j_uuid);
+    }
+
+    image
+}
+
+/// Audits that an `ext4` image has 0 leaked allocated blocks, 0 unmarked live blocks, and 0 cross-linked blocks.
+fn verify_zero_leaks_and_crosslinks(image: &[u8]) -> bool {
+    let Some(sb) = parse_superblock(image) else {
+        return false;
+    };
+    let total_blocks = sb.blocks_count as usize;
+    let mut claim_counts = vec![0u16; total_blocks];
+
+    // System metadata blocks in Group 0 (superblock, BGDT, bitmaps, inode table).
+    let Some((gd_blk, gd_off)) = group_desc_offset(&sb, 0) else {
+        return false;
+    };
+    let Some((gds, gde)) = block_range(gd_blk, sb.block_size, image.len()) else {
+        return false;
+    };
+    let bb_blk = le32(&image[gds..gde], gd_off) as usize;
+    let ib_blk = le32(&image[gds..gde], gd_off + 4) as usize;
+    let it_blk = le32(&image[gds..gde], gd_off + 8) as usize;
+    let it_cnt = (sb.inodes_per_group as usize)
+        .saturating_mul(sb.inode_size)
+        .div_ceil(sb.block_size);
+
+    for b in [sb.first_data_block as usize, gd_blk as usize, bb_blk, ib_blk] {
+        if b >= total_blocks {
+            return false;
+        }
+        claim_counts[b] += 1;
+    }
+    for k in 0..it_cnt {
+        if it_blk + k >= total_blocks {
+            return false;
+        }
+        claim_counts[it_blk + k] += 1;
+    }
+
+    let Some((ibs, ibe)) = block_range(ib_blk as u64, sb.block_size, image.len()) else {
+        return false;
+    };
+    for ino in 1..=sb.inodes_count {
+        let allocated = bitmap_get(&image[ibs..ibe], (ino - 1) as usize);
+        if !allocated {
+            continue;
+        }
+        if ino == EXT4_ROOT_INO || ino == sb.journal_ino || ino >= sb.first_ino {
+            let Some(raw) = read_inode_bytes(image, &sb, ino) else {
+                return false;
+            };
+            let i_mode = le16(raw, 0);
+            let i_links = le16(raw, 0x1A);
+            if i_mode == 0 || i_links == 0 {
+                return false;
+            }
+            for blk in collect_inode_blocks(image, &sb, ino) {
+                let idx = blk as usize;
+                if idx >= total_blocks {
+                    return false;
+                }
+                claim_counts[idx] += 1;
+            }
+        }
+    }
+
+    let Some((bbs, bbe)) = block_range(bb_blk as u64, sb.block_size, image.len()) else {
+        return false;
+    };
+    for (blk, &claims) in claim_counts.iter().enumerate() {
+        // Cross-link check: no physical block may be claimed more than once.
+        if claims > 1 {
+            return false;
+        }
+        let bit_set = bitmap_get(&image[bbs..bbe], blk);
+        // Leak / missing-allocation check: bitmap must match exact live claims 1-to-1.
+        if (claims == 1) != bit_set {
+            return false;
+        }
+    }
+    true
+}
+
+/// Runs `cycles` deterministic JBD2 sudden power-loss fault-injection scenarios:
+/// 1. Cut before `JBD2_COMMIT_BLOCK` -> torn uncommitted blocks rolled back cleanly;
+/// 2. Cut after `JBD2_COMMIT_BLOCK` before final home-location write -> JBD2 replay restores exact SHA-256 payload;
+/// 3. Cut with corrupted descriptor tag checksum -> rejected without corrupting home blocks;
+/// 4. Orphan/bitmap reconciliation after replay -> 0 leaked blocks & 0 cross-linked blocks.
+pub fn run_jbd2_powerloss_fault_injection_cycles(cycles: usize) -> bool {
+    if cycles == 0 {
+        return false;
+    }
+    let block_size = 4096usize;
+    let j_uuid: [u8; 16] = *b"WMOS-JBD2-CSUM80";
+
+    for cycle in 0..cycles {
+        let blk_a = 24u64 + ((cycle as u64 * 2) % 32);
+        let blk_b = 24u64 + ((cycle as u64 * 2 + 1) % 32);
+        let seq = 1000u32 + (cycle as u32) * 4;
+
+        let mut pre_a = vec![0u8; block_size];
+        let mut pre_b = vec![0u8; block_size];
+        fill_deterministic_block(&mut pre_a, 0xA100_0000 ^ (cycle as u64));
+        fill_deterministic_block(&mut pre_b, 0xB200_0000 ^ (cycle as u64));
+        let pre_sha_a = crate::crypto::sha256::digest(&pre_a);
+        let pre_sha_b = crate::crypto::sha256::digest(&pre_b);
+
+        let mut image = build_powerloss_base_image(blk_a, blk_b, &pre_a, &pre_b, &j_uuid);
+        let off_a = (blk_a as usize) * block_size;
+        let off_b = (blk_b as usize) * block_size;
+
+        // Mark journal dirty at log slot 1 with sequence `seq`.
+        {
+            let jsb = &mut image[8 * block_size..9 * block_size];
+            put_be32(jsb, 24, seq);
+            put_be32(jsb, 28, 1);
+        }
+
+        match cycle % 4 {
+            0 => {
+                // Scenario 1: Power cut BEFORE JBD2_COMMIT_BLOCK (torn uncommitted blocks in journal).
+                let mut torn_a = vec![0u8; block_size];
+                let mut torn_b = vec![0u8; block_size];
+                fill_deterministic_block(&mut torn_a, 0xDEAD_1111 ^ (cycle as u64));
+                fill_deterministic_block(&mut torn_b, 0xDEAD_2222 ^ (cycle as u64));
+                // Simulate half-written torn sector tail in second journal data block.
+                torn_b[2048..].fill(0xFE);
+
+                let csum_a = jbd2_tag_csum16(&j_uuid, seq, &torn_a);
+                let csum_b = jbd2_tag_csum16(&j_uuid, seq, &torn_b);
+
+                image[10 * block_size..11 * block_size].copy_from_slice(&torn_a);
+                image[11 * block_size..12 * block_size].copy_from_slice(&torn_b);
+                {
+                    let desc = &mut image[9 * block_size..10 * block_size];
+                    put_be32(desc, 0, JBD2_MAGIC_NUMBER);
+                    put_be32(desc, 4, JBD2_DESCRIPTOR_BLOCK);
+                    put_be32(desc, 8, seq);
+                    put_be32(desc, 12, blk_a as u32);
+                    put_be16(desc, 16, csum_a);
+                    put_be16(desc, 18, JBD2_FLAG_SAME_UUID);
+                    put_be32(desc, 20, blk_b as u32);
+                    put_be16(desc, 24, csum_b);
+                    put_be16(desc, 26, JBD2_FLAG_SAME_UUID | JBD2_FLAG_LAST_TAG);
+                }
+                // Slot 4 (phys 12) has NO commit block -> sudden power cut!
+
+                let rep = fsck_verify_and_repair(&mut image);
+                if !rep.superblock_ok
+                    || !rep.clean
+                    || rep.replayed_txns != 0
+                    || rep.discarded_incomplete_txns != 1
+                {
+                    return false;
+                }
+                if crate::crypto::sha256::digest(&image[off_a..off_a + block_size]) != pre_sha_a
+                    || crate::crypto::sha256::digest(&image[off_b..off_b + block_size]) != pre_sha_b
+                {
+                    return false;
+                }
+            }
+            1 => {
+                // Scenario 2: Power cut AFTER JBD2_COMMIT_BLOCK before final home-location write completes.
+                let mut post_a = vec![0u8; block_size];
+                let mut post_b = vec![0u8; block_size];
+                fill_deterministic_block(&mut post_a, 0xC011_A000 ^ (cycle as u64));
+                fill_deterministic_block(&mut post_b, 0xC011_B000 ^ (cycle as u64));
+                // Exercise JBD2_FLAG_ESCAPE handling on post_b.
+                put_be32(&mut post_b, 0, JBD2_MAGIC_NUMBER);
+                let post_sha_a = crate::crypto::sha256::digest(&post_a);
+                let post_sha_b = crate::crypto::sha256::digest(&post_b);
+
+                let mut j_post_b = post_b.clone();
+                put_be32(&mut j_post_b, 0, 0);
+
+                let csum_a = jbd2_tag_csum16(&j_uuid, seq, &post_a);
+                let csum_b = jbd2_tag_csum16(&j_uuid, seq, &j_post_b);
+
+                image[10 * block_size..11 * block_size].copy_from_slice(&post_a);
+                image[11 * block_size..12 * block_size].copy_from_slice(&j_post_b);
+                {
+                    let desc = &mut image[9 * block_size..10 * block_size];
+                    put_be32(desc, 0, JBD2_MAGIC_NUMBER);
+                    put_be32(desc, 4, JBD2_DESCRIPTOR_BLOCK);
+                    put_be32(desc, 8, seq);
+                    put_be32(desc, 12, blk_a as u32);
+                    put_be16(desc, 16, csum_a);
+                    put_be16(desc, 18, JBD2_FLAG_SAME_UUID);
+                    put_be32(desc, 20, blk_b as u32);
+                    put_be16(desc, 24, csum_b);
+                    put_be16(
+                        desc,
+                        26,
+                        JBD2_FLAG_SAME_UUID | JBD2_FLAG_ESCAPE | JBD2_FLAG_LAST_TAG,
+                    );
+                }
+                {
+                    let commit = &mut image[12 * block_size..13 * block_size];
+                    put_be32(commit, 0, JBD2_MAGIC_NUMBER);
+                    put_be32(commit, 4, JBD2_COMMIT_BLOCK);
+                    put_be32(commit, 8, seq);
+                }
+                // Simulate mid-checkpoint torn home write on blk_a (first 512B written, rest stale).
+                image[off_a..off_a + 512].copy_from_slice(&post_a[..512]);
+
+                let rep = fsck_verify_and_repair(&mut image);
+                if !rep.superblock_ok
+                    || !rep.clean
+                    || rep.replayed_txns != 1
+                    || rep.discarded_incomplete_txns != 0
+                {
+                    return false;
+                }
+                if crate::crypto::sha256::digest(&image[off_a..off_a + block_size]) != post_sha_a
+                    || crate::crypto::sha256::digest(&image[off_b..off_b + block_size]) != post_sha_b
+                {
+                    return false;
+                }
+            }
+            2 => {
+                // Scenario 3: Power cut with CORRUPTED descriptor tag checksum -> rejected cleanly.
+                let mut bad_payload = vec![0u8; block_size];
+                fill_deterministic_block(&mut bad_payload, 0xBAD0_C500 ^ (cycle as u64));
+                let valid_csum = jbd2_tag_csum16(&j_uuid, seq, &bad_payload);
+                let corrupted_csum = valid_csum ^ 0x5A5A;
+
+                image[10 * block_size..11 * block_size].copy_from_slice(&bad_payload);
+                {
+                    let desc = &mut image[9 * block_size..10 * block_size];
+                    put_be32(desc, 0, JBD2_MAGIC_NUMBER);
+                    put_be32(desc, 4, JBD2_DESCRIPTOR_BLOCK);
+                    put_be32(desc, 8, seq);
+                    put_be32(desc, 12, blk_a as u32);
+                    put_be16(desc, 16, corrupted_csum);
+                    put_be16(desc, 18, JBD2_FLAG_SAME_UUID | JBD2_FLAG_LAST_TAG);
+                }
+                {
+                    let commit = &mut image[12 * block_size..13 * block_size];
+                    put_be32(commit, 0, JBD2_MAGIC_NUMBER);
+                    put_be32(commit, 4, JBD2_COMMIT_BLOCK);
+                    put_be32(commit, 8, seq);
+                }
+
+                let rep = fsck_verify_and_repair(&mut image);
+                if !rep.superblock_ok
+                    || !rep.clean
+                    || rep.replayed_txns != 0
+                    || rep.discarded_incomplete_txns != 1
+                {
+                    return false;
+                }
+                if crate::crypto::sha256::digest(&image[off_a..off_a + block_size]) != pre_sha_a
+                    || crate::crypto::sha256::digest(&image[off_b..off_b + block_size]) != pre_sha_b
+                {
+                    return false;
+                }
+            }
+            _ => {
+                // Scenario 4: Orphan/bitmap reconciliation after replay -> 0 leaked & 0 cross-linked blocks.
+                let mut post_a = vec![0u8; block_size];
+                fill_deterministic_block(&mut post_a, 0xD47A_4444 ^ (cycle as u64));
+                let post_sha_a = crate::crypto::sha256::digest(&post_a);
+                let csum_a = jbd2_tag_csum16(&j_uuid, seq, &post_a);
+
+                image[10 * block_size..11 * block_size].copy_from_slice(&post_a);
+                {
+                    let desc = &mut image[9 * block_size..10 * block_size];
+                    put_be32(desc, 0, JBD2_MAGIC_NUMBER);
+                    put_be32(desc, 4, JBD2_DESCRIPTOR_BLOCK);
+                    put_be32(desc, 8, seq);
+                    put_be32(desc, 12, blk_a as u32);
+                    put_be16(desc, 16, csum_a);
+                    put_be16(desc, 18, JBD2_FLAG_SAME_UUID | JBD2_FLAG_LAST_TAG);
+                }
+                {
+                    let commit = &mut image[11 * block_size..12 * block_size];
+                    put_be32(commit, 0, JBD2_MAGIC_NUMBER);
+                    put_be32(commit, 4, JBD2_COMMIT_BLOCK);
+                    put_be32(commit, 8, seq);
+                }
+
+                // Pick a free block distinct from blk_a & blk_b to attach to dead orphan inode 13.
+                let mut orphan_blk = 56u64 + ((cycle as u64) % 7);
+                if orphan_blk == blk_a || orphan_blk == blk_b {
+                    orphan_blk = 63;
+                }
+                write_extent_inode(&mut image, 4, block_size, 256, 13, 0, 0, 0, orphan_blk, 1);
+                bitmap_set(&mut image[3 * block_size..4 * block_size], 12); // orphan inode 13 bit set
+                bitmap_set(&mut image[2 * block_size..3 * block_size], orphan_blk as usize); // leaked block bit set
+                bitmap_clear(&mut image[2 * block_size..3 * block_size], blk_a as usize); // live block bit missing
+                {
+                    let sb = &mut image[EXT4_SB_OFFSET..EXT4_SB_OFFSET + EXT4_SB_SIZE];
+                    put_le16(sb, 0x3A, EXT4_VALID_FS | EXT4_ORPHAN_FS);
+                    put_le32(sb, 0xE8, 13);
+                    put_le32(sb, 0x0C, 3); // stale superblock free blocks
+                }
+
+                let rep = fsck_verify_and_repair(&mut image);
+                if !rep.superblock_ok
+                    || !rep.clean
+                    || rep.replayed_txns != 1
+                    || rep.repaired_inconsistencies == 0
+                {
+                    return false;
+                }
+                if crate::crypto::sha256::digest(&image[off_a..off_a + block_size]) != post_sha_a {
+                    return false;
+                }
+            }
+        }
+
+        if !verify_zero_leaks_and_crosslinks(&image) {
+            return false;
+        }
+        // Idempotent second-pass check: 0 additional repairs and clean=true.
+        let rep_idem = fsck_verify_and_repair(&mut image);
+        if !rep_idem.superblock_ok
+            || !rep_idem.clean
+            || rep_idem.replayed_txns != 0
+            || rep_idem.discarded_incomplete_txns != 0
+            || rep_idem.repaired_inconsistencies != 0
+        {
+            return false;
+        }
+    }
+
     true
 }

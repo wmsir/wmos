@@ -534,7 +534,7 @@ pub fn install_to_disk(
 
     // Write bare-metal installation receipt marker for post-reboot verification.
     let receipt = format!(
-        "WMOS v79.0.0 Bare-Metal Installation Receipt\n\
+        "WMOS v80.0.0 Bare-Metal Installation Receipt\n\
          target_bus={}\n\
          target_model={}\n\
          target_sectors={}\n\
@@ -600,7 +600,7 @@ pub fn run_hwcheck(summary: &BootSummary) -> Vec<String> {
     let total = 6usize;
 
     lines.push(String::from(
-        "WMOS v79.0.0 Bare-Metal PC Hardware Readiness Audit",
+        "WMOS v80.0.0 Bare-Metal PC Hardware Readiness Audit",
     ));
     lines.push(String::from(
         "---------------------------------------------------",
@@ -1443,5 +1443,811 @@ pub fn dual_boot_selftest() -> bool {
         return false;
     }
 
+    true
+}
+
+/// Magic header for reversible GPT + NTFS `$Boot` + Windows EFI `BCD` rollback capsules.
+#[allow(dead_code)]
+pub const GPT_BCD_CAPSULE_MAGIC: [u8; 8] = *b"WMBCDKP1";
+
+/// Minimum reserved cluster zone around unmovable NTFS `$MFT` metadata.
+#[allow(dead_code)]
+const NTFS_MFT_GUARD_CLUSTERS: u64 = 64;
+
+/// Parsed Windows NTFS `$Boot` BIOS Parameter Block (512-byte Volume Boot Record).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NtfsBpbInfo {
+    pub bytes_per_sector: u16,
+    pub sectors_per_cluster: u32,
+    pub cluster_size_bytes: u32,
+    pub total_sectors: u64,
+    pub total_clusters: u64,
+    pub mft_lcn: u64,
+    pub mft_mirr_lcn: u64,
+    pub mft_record_bytes: u32,
+    pub volume_serial: u64,
+}
+
+impl NtfsBpbInfo {
+    /// Parses and validates an authentic 512-byte NTFS `$Boot` sector (`"NTFS    "` OEM ID + `0x55AA`).
+    #[allow(dead_code)]
+    pub fn parse(boot_sector: &[u8]) -> Result<Self, &'static str> {
+        if boot_sector.len() < 512 {
+            return Err("NTFS $Boot sector shorter than 512 bytes");
+        }
+        if &boot_sector[3..11] != b"NTFS    " {
+            return Err("Invalid NTFS OEM signature (expected 'NTFS    ')");
+        }
+        if boot_sector[510] != 0x55 || boot_sector[511] != 0xAA {
+            return Err("Invalid NTFS $Boot sector 0x55AA signature");
+        }
+        let reserved_sectors = u16::from_le_bytes([boot_sector[0x0E], boot_sector[0x0F]]);
+        if reserved_sectors != 0 {
+            return Err("NTFS BPB reserved_sectors field must be 0");
+        }
+        let bytes_per_sector = u16::from_le_bytes([boot_sector[0x0B], boot_sector[0x0C]]);
+        if !(512..=4096).contains(&bytes_per_sector) || !bytes_per_sector.is_power_of_two() {
+            return Err("Unsupported NTFS bytes_per_sector in BPB");
+        }
+
+        let raw_spc = boot_sector[0x0D];
+        let (sectors_per_cluster, cluster_size_bytes) =
+            if raw_spc > 0 && raw_spc <= 128 && raw_spc.is_power_of_two() {
+                let spc = raw_spc as u32;
+                (spc, (bytes_per_sector as u32) * spc)
+            } else if (raw_spc as i8) < 0 {
+                let shift = (-(raw_spc as i8)) as u32;
+                if !(9..=21).contains(&shift) {
+                    return Err("NTFS cluster shift out of bounds");
+                }
+                let cs = 1u32 << shift;
+                if cs < bytes_per_sector as u32 {
+                    return Err("NTFS cluster size smaller than sector size");
+                }
+                (cs / (bytes_per_sector as u32), cs)
+            } else {
+                return Err("Invalid NTFS sectors_per_cluster in BPB");
+            };
+
+        let total_sectors = u64::from_le_bytes([
+            boot_sector[0x28],
+            boot_sector[0x29],
+            boot_sector[0x2A],
+            boot_sector[0x2B],
+            boot_sector[0x2C],
+            boot_sector[0x2D],
+            boot_sector[0x2E],
+            boot_sector[0x2F],
+        ]);
+        if total_sectors == 0 {
+            return Err("NTFS total_sectors is zero");
+        }
+        let total_clusters = total_sectors / (sectors_per_cluster as u64);
+        if total_clusters < 128 {
+            return Err("NTFS volume cluster count too small");
+        }
+
+        let mft_lcn = u64::from_le_bytes([
+            boot_sector[0x30],
+            boot_sector[0x31],
+            boot_sector[0x32],
+            boot_sector[0x33],
+            boot_sector[0x34],
+            boot_sector[0x35],
+            boot_sector[0x36],
+            boot_sector[0x37],
+        ]);
+        let mft_mirr_lcn = u64::from_le_bytes([
+            boot_sector[0x38],
+            boot_sector[0x39],
+            boot_sector[0x3A],
+            boot_sector[0x3B],
+            boot_sector[0x3C],
+            boot_sector[0x3D],
+            boot_sector[0x3E],
+            boot_sector[0x3F],
+        ]);
+        if mft_lcn == 0 || mft_lcn >= total_clusters || mft_mirr_lcn == 0 || mft_mirr_lcn >= total_clusters {
+            return Err("NTFS $MFT or $MFTMirr LCN out of volume bounds");
+        }
+
+        let raw_mft_rec = boot_sector[0x40] as i8;
+        let mft_record_bytes = if raw_mft_rec < 0 {
+            let shift = (-raw_mft_rec) as u32;
+            if !(9..=16).contains(&shift) {
+                return Err("NTFS MFT record shift out of bounds");
+            }
+            1u32 << shift
+        } else if raw_mft_rec > 0 {
+            (raw_mft_rec as u32)
+                .checked_mul(cluster_size_bytes)
+                .ok_or("NTFS MFT record byte size overflow")?
+        } else {
+            return Err("NTFS MFT record size is zero");
+        };
+
+        let volume_serial = u64::from_le_bytes([
+            boot_sector[0x48],
+            boot_sector[0x49],
+            boot_sector[0x4A],
+            boot_sector[0x4B],
+            boot_sector[0x4C],
+            boot_sector[0x4D],
+            boot_sector[0x4E],
+            boot_sector[0x4F],
+        ]);
+
+        Ok(Self {
+            bytes_per_sector,
+            sectors_per_cluster,
+            cluster_size_bytes,
+            total_sectors,
+            total_clusters,
+            mft_lcn,
+            mft_mirr_lcn,
+            mft_record_bytes,
+            volume_serial,
+        })
+    }
+}
+
+/// Non-destructive Windows NTFS shrink & tail-cluster relocation plan.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NtfsSafeShrinkPlan {
+    pub bpb: NtfsBpbInfo,
+    pub used_clusters: u64,
+    pub free_clusters: u64,
+    pub highest_used_lcn: u64,
+    pub new_total_clusters: u64,
+    pub new_total_sectors: u64,
+    pub freed_sectors: u64,
+    pub freed_mib: u64,
+    pub tail_clusters_to_relocate: u64,
+    pub relocation_pairs: Vec<(u64, u64)>,
+    pub mft_protected_ok: bool,
+    pub aligned_1mib: bool,
+}
+
+#[inline]
+fn ntfs_bitmap_is_set(bitmap: &[u8], lcn: u64) -> bool {
+    let byte = (lcn / 8) as usize;
+    let bit = (lcn % 8) as u8;
+    byte < bitmap.len() && (bitmap[byte] & (1u8 << bit)) != 0
+}
+
+#[inline]
+fn is_ntfs_unmovable_cluster(bpb: &NtfsBpbInfo, lcn: u64) -> bool {
+    lcn == 0
+        || (lcn >= bpb.mft_lcn && lcn < bpb.mft_lcn.saturating_add(NTFS_MFT_GUARD_CLUSTERS))
+        || (lcn >= bpb.mft_mirr_lcn && lcn < bpb.mft_mirr_lcn.saturating_add(4))
+}
+
+/// Analyzes an NTFS `$Boot` BPB and `$Bitmap` cluster allocation bitmap to compute a 1 MiB-aligned
+/// non-destructive shrink boundary, guarding unmovable `$MFT`/`$MFTMirr` extents and planning
+/// deterministic tail-cluster relocation pairs `(src_tail_lcn, dst_lower_lcn)`.
+#[allow(dead_code)]
+pub fn analyze_ntfs_safe_shrink(
+    boot_sector: &[u8],
+    cluster_bitmap: &[u8],
+    target_free_mib: u64,
+) -> Result<NtfsSafeShrinkPlan, &'static str> {
+    if target_free_mib == 0 {
+        return Err("Requested NTFS shrink target_free_mib must be > 0");
+    }
+    let bpb = NtfsBpbInfo::parse(boot_sector)?;
+    let covered_clusters = (cluster_bitmap.len() as u64).saturating_mul(8);
+    if covered_clusters < bpb.total_clusters {
+        return Err("NTFS $Bitmap buffer does not cover total volume clusters");
+    }
+
+    let mut used_clusters = 0u64;
+    let mut highest_used_lcn = 0u64;
+    for lcn in 0..bpb.total_clusters {
+        if ntfs_bitmap_is_set(cluster_bitmap, lcn) {
+            used_clusters += 1;
+            highest_used_lcn = lcn;
+        }
+    }
+    let free_clusters = bpb.total_clusters.saturating_sub(used_clusters);
+
+    let target_bytes = target_free_mib
+        .checked_mul(1024 * 1024)
+        .ok_or("Requested NTFS shrink size overflow")?;
+    let shrink_clusters = target_bytes.div_ceil(bpb.cluster_size_bytes as u64);
+    if shrink_clusters >= bpb.total_clusters {
+        return Err("Requested NTFS shrink exceeds total volume capacity");
+    }
+
+    let sectors_per_mib = (1_048_576u64 / (bpb.bytes_per_sector as u64)).max(1);
+    let candidate_clusters = bpb.total_clusters - shrink_clusters;
+    let candidate_sectors = candidate_clusters.saturating_mul(bpb.sectors_per_cluster as u64);
+    let new_total_sectors = (candidate_sectors / sectors_per_mib) * sectors_per_mib;
+    let new_total_clusters = new_total_sectors / (bpb.sectors_per_cluster as u64);
+    if new_total_clusters < 128 || new_total_sectors == 0 {
+        return Err("Shrunk NTFS volume would fall below minimum cluster threshold");
+    }
+
+    // Hard guard against unmovable $MFT and $MFTMirr metadata zones.
+    if bpb.mft_lcn.saturating_add(NTFS_MFT_GUARD_CLUSTERS) > new_total_clusters
+        || bpb.mft_mirr_lcn.saturating_add(4) > new_total_clusters
+    {
+        return Err("Unmovable NTFS $MFT or $MFTMirr resides above target shrink boundary");
+    }
+
+    let min_headroom = (new_total_clusters / 16).max(64);
+    if used_clusters.saturating_add(min_headroom) > new_total_clusters {
+        return Err("Insufficient NTFS free-space headroom for safe non-destructive shrink");
+    }
+
+    // Pair every movable allocated tail cluster >= new_total_clusters with a safe lower free cluster.
+    let mut tail_lcns: Vec<u64> = Vec::new();
+    for lcn in new_total_clusters..bpb.total_clusters {
+        if ntfs_bitmap_is_set(cluster_bitmap, lcn) {
+            if is_ntfs_unmovable_cluster(&bpb, lcn) {
+                return Err("Unmovable NTFS system metadata detected in shrink tail");
+            }
+            tail_lcns.push(lcn);
+        }
+    }
+
+    let mut relocation_pairs: Vec<(u64, u64)> = Vec::with_capacity(tail_lcns.len());
+    let mut free_cursor = 1u64;
+    for &src_lcn in &tail_lcns {
+        while free_cursor < new_total_clusters
+            && (ntfs_bitmap_is_set(cluster_bitmap, free_cursor)
+                || is_ntfs_unmovable_cluster(&bpb, free_cursor))
+        {
+            free_cursor += 1;
+        }
+        if free_cursor >= new_total_clusters {
+            return Err("Insufficient contiguous lower free clusters for NTFS tail relocation");
+        }
+        relocation_pairs.push((src_lcn, free_cursor));
+        free_cursor += 1;
+    }
+
+    let freed_sectors = bpb.total_sectors.saturating_sub(new_total_sectors);
+    let freed_mib = (freed_sectors.saturating_mul(bpb.bytes_per_sector as u64)) / (1024 * 1024);
+    if freed_mib < target_free_mib {
+        return Err("Aligned NTFS shrink freed less than target_free_mib");
+    }
+
+    Ok(NtfsSafeShrinkPlan {
+        bpb,
+        used_clusters,
+        free_clusters,
+        highest_used_lcn,
+        new_total_clusters,
+        new_total_sectors,
+        freed_sectors,
+        freed_mib,
+        tail_clusters_to_relocate: relocation_pairs.len() as u64,
+        relocation_pairs,
+        mft_protected_ok: true,
+        aligned_1mib: new_total_sectors % sectors_per_mib == 0,
+    })
+}
+
+/// Snapshot of a dual-boot disk's GPT headers/entries, Windows NTFS `$Boot` VBR, and EFI `BCD` store.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DualBootPartitionState {
+    pub disk_sectors: u64,
+    pub ntfs_part_start_lba: u64,
+    pub protective_mbr: [u8; 512],
+    pub primary_gpt_header: [u8; 512],
+    pub gpt_entries: Vec<u8>,
+    pub backup_gpt_header: [u8; 512],
+    pub ntfs_boot_sector: [u8; 512],
+    pub bcd_store: Vec<u8>,
+}
+
+/// Cryptographically authenticated (`WMBCDKP1` + CRC-32 + SHA-256) rollback capsule for 1-click dual-boot recovery.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GptBcdRollbackCapsule {
+    pub magic: [u8; 8],
+    pub disk_sectors: u64,
+    pub ntfs_part_start_lba: u64,
+    pub protective_mbr: [u8; 512],
+    pub primary_gpt_header: [u8; 512],
+    pub gpt_entries: Vec<u8>,
+    pub backup_gpt_header: [u8; 512],
+    pub ntfs_boot_sector: [u8; 512],
+    pub bcd_store: Vec<u8>,
+    pub payload_crc32: u32,
+    pub payload_sha256: [u8; 32],
+}
+
+fn build_capsule_canonical_body(
+    disk_sectors: u64,
+    ntfs_part_start_lba: u64,
+    protective_mbr: &[u8; 512],
+    primary_gpt_header: &[u8; 512],
+    gpt_entries: &[u8],
+    backup_gpt_header: &[u8; 512],
+    ntfs_boot_sector: &[u8; 512],
+    bcd_store: &[u8],
+) -> Vec<u8> {
+    let cap = 8 + 8 + 8 + 512 + 512 + 4 + gpt_entries.len() + 512 + 512 + 4 + bcd_store.len();
+    let mut body = Vec::with_capacity(cap);
+    body.extend_from_slice(&GPT_BCD_CAPSULE_MAGIC);
+    body.extend_from_slice(&disk_sectors.to_le_bytes());
+    body.extend_from_slice(&ntfs_part_start_lba.to_le_bytes());
+    body.extend_from_slice(protective_mbr);
+    body.extend_from_slice(primary_gpt_header);
+    body.extend_from_slice(&(gpt_entries.len() as u32).to_le_bytes());
+    body.extend_from_slice(gpt_entries);
+    body.extend_from_slice(backup_gpt_header);
+    body.extend_from_slice(ntfs_boot_sector);
+    body.extend_from_slice(&(bcd_store.len() as u32).to_le_bytes());
+    body.extend_from_slice(bcd_store);
+    body
+}
+
+fn validate_dual_boot_components(
+    disk_sectors: u64,
+    ntfs_part_start_lba: u64,
+    protective_mbr: &[u8; 512],
+    primary_gpt_header: &[u8; 512],
+    gpt_entries: &[u8],
+    backup_gpt_header: &[u8; 512],
+    ntfs_boot_sector: &[u8; 512],
+    bcd_store: &[u8],
+) -> Result<(), &'static str> {
+    if disk_sectors < 68 || ntfs_part_start_lba == 0 || ntfs_part_start_lba >= disk_sectors {
+        return Err("Invalid dual-boot disk or NTFS partition start LBA");
+    }
+    if protective_mbr[510] != 0x55 || protective_mbr[511] != 0xAA {
+        return Err("Invalid Protective MBR 0x55AA signature");
+    }
+    parse_gpt_partitions(primary_gpt_header, gpt_entries)?;
+    parse_gpt_partitions(backup_gpt_header, gpt_entries)?;
+    NtfsBpbInfo::parse(ntfs_boot_sector)?;
+    if bcd_store.len() < 32 || &bcd_store[0..4] != b"regf" {
+        return Err("Invalid Windows EFI BCD hive (expected 'regf' registry signature)");
+    }
+    Ok(())
+}
+
+impl GptBcdRollbackCapsule {
+    /// Serializes the rollback capsule into a portable `WMBCDKP1` binary image (`body || crc32 || sha256`).
+    #[allow(dead_code)]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = build_capsule_canonical_body(
+            self.disk_sectors,
+            self.ntfs_part_start_lba,
+            &self.protective_mbr,
+            &self.primary_gpt_header,
+            &self.gpt_entries,
+            &self.backup_gpt_header,
+            &self.ntfs_boot_sector,
+            &self.bcd_store,
+        );
+        out.extend_from_slice(&self.payload_crc32.to_le_bytes());
+        out.extend_from_slice(&self.payload_sha256);
+        out
+    }
+
+    /// Parses and cryptographically verifies a `WMBCDKP1` binary rollback capsule.
+    #[allow(dead_code)]
+    pub fn from_bytes(raw: &[u8]) -> Result<Self, &'static str> {
+        if raw.len() < 8 + 16 + 512 + 512 + 4 + 512 + 512 + 4 + 36 {
+            return Err("Rollback capsule truncated");
+        }
+        if &raw[0..8] != &GPT_BCD_CAPSULE_MAGIC {
+            return Err("Invalid rollback capsule magic (expected WMBCDKP1)");
+        }
+        let body_end = raw.len() - 36;
+        let expected_crc = u32::from_le_bytes([
+            raw[body_end],
+            raw[body_end + 1],
+            raw[body_end + 2],
+            raw[body_end + 3],
+        ]);
+        let mut expected_sha = [0u8; 32];
+        expected_sha.copy_from_slice(&raw[body_end + 4..]);
+        if crc32(&raw[..body_end]) != expected_crc {
+            return Err("Rollback capsule CRC-32 verification failed");
+        }
+        if crate::crypto::sha256::digest(&raw[..body_end]) != expected_sha {
+            return Err("Rollback capsule SHA-256 verification failed");
+        }
+
+        let mut off = 8usize;
+        let disk_sectors = u64::from_le_bytes([
+            raw[off], raw[off + 1], raw[off + 2], raw[off + 3],
+            raw[off + 4], raw[off + 5], raw[off + 6], raw[off + 7],
+        ]);
+        off += 8;
+        let ntfs_part_start_lba = u64::from_le_bytes([
+            raw[off], raw[off + 1], raw[off + 2], raw[off + 3],
+            raw[off + 4], raw[off + 5], raw[off + 6], raw[off + 7],
+        ]);
+        off += 8;
+
+        let mut protective_mbr = [0u8; 512];
+        protective_mbr.copy_from_slice(&raw[off..off + 512]);
+        off += 512;
+
+        let mut primary_gpt_header = [0u8; 512];
+        primary_gpt_header.copy_from_slice(&raw[off..off + 512]);
+        off += 512;
+
+        if off + 4 > body_end {
+            return Err("Rollback capsule malformed GPT entries length");
+        }
+        let entries_len = u32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]) as usize;
+        off += 4;
+        if entries_len > 256 * 1024 || off + entries_len + 1024 + 4 > body_end {
+            return Err("Rollback capsule GPT entries out of bounds");
+        }
+        let gpt_entries = raw[off..off + entries_len].to_vec();
+        off += entries_len;
+
+        let mut backup_gpt_header = [0u8; 512];
+        backup_gpt_header.copy_from_slice(&raw[off..off + 512]);
+        off += 512;
+
+        let mut ntfs_boot_sector = [0u8; 512];
+        ntfs_boot_sector.copy_from_slice(&raw[off..off + 512]);
+        off += 512;
+
+        let bcd_len = u32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]) as usize;
+        off += 4;
+        if bcd_len > 16 * 1024 * 1024 || off + bcd_len != body_end {
+            return Err("Rollback capsule BCD store length mismatch");
+        }
+        let bcd_store = raw[off..off + bcd_len].to_vec();
+
+        validate_dual_boot_components(
+            disk_sectors,
+            ntfs_part_start_lba,
+            &protective_mbr,
+            &primary_gpt_header,
+            &gpt_entries,
+            &backup_gpt_header,
+            &ntfs_boot_sector,
+            &bcd_store,
+        )?;
+
+        Ok(Self {
+            magic: GPT_BCD_CAPSULE_MAGIC,
+            disk_sectors,
+            ntfs_part_start_lba,
+            protective_mbr,
+            primary_gpt_header,
+            gpt_entries,
+            backup_gpt_header,
+            ntfs_boot_sector,
+            bcd_store,
+            payload_crc32: expected_crc,
+            payload_sha256: expected_sha,
+        })
+    }
+}
+
+/// Captures a SHA-256 + CRC-32 authenticated GPT + NTFS `$Boot` + EFI `BCD` rollback capsule
+/// prior to non-destructive dual-boot partition resizing.
+#[allow(dead_code)]
+pub fn create_gpt_bcd_rollback_capsule(
+    state: &DualBootPartitionState,
+) -> Result<GptBcdRollbackCapsule, &'static str> {
+    validate_dual_boot_components(
+        state.disk_sectors,
+        state.ntfs_part_start_lba,
+        &state.protective_mbr,
+        &state.primary_gpt_header,
+        &state.gpt_entries,
+        &state.backup_gpt_header,
+        &state.ntfs_boot_sector,
+        &state.bcd_store,
+    )?;
+
+    let body = build_capsule_canonical_body(
+        state.disk_sectors,
+        state.ntfs_part_start_lba,
+        &state.protective_mbr,
+        &state.primary_gpt_header,
+        &state.gpt_entries,
+        &state.backup_gpt_header,
+        &state.ntfs_boot_sector,
+        &state.bcd_store,
+    );
+    let payload_crc32 = crc32(&body);
+    let payload_sha256 = crate::crypto::sha256::digest(&body);
+
+    Ok(GptBcdRollbackCapsule {
+        magic: GPT_BCD_CAPSULE_MAGIC,
+        disk_sectors: state.disk_sectors,
+        ntfs_part_start_lba: state.ntfs_part_start_lba,
+        protective_mbr: state.protective_mbr,
+        primary_gpt_header: state.primary_gpt_header,
+        gpt_entries: state.gpt_entries.clone(),
+        backup_gpt_header: state.backup_gpt_header,
+        ntfs_boot_sector: state.ntfs_boot_sector,
+        bcd_store: state.bcd_store.clone(),
+        payload_crc32,
+        payload_sha256,
+    })
+}
+
+/// Verifies `capsule`'s magic, CRC-32, SHA-256, GPT table checksums, NTFS BPB, and EFI `BCD` hive
+/// signature before atomically restoring `target` to its exact pre-shrink dual-boot state.
+#[allow(dead_code)]
+pub fn restore_gpt_bcd_rollback_capsule(
+    capsule: &GptBcdRollbackCapsule,
+    target: &mut DualBootPartitionState,
+) -> Result<(), &'static str> {
+    if capsule.magic != GPT_BCD_CAPSULE_MAGIC {
+        return Err("Invalid rollback capsule magic");
+    }
+    let body = build_capsule_canonical_body(
+        capsule.disk_sectors,
+        capsule.ntfs_part_start_lba,
+        &capsule.protective_mbr,
+        &capsule.primary_gpt_header,
+        &capsule.gpt_entries,
+        &capsule.backup_gpt_header,
+        &capsule.ntfs_boot_sector,
+        &capsule.bcd_store,
+    );
+    if crc32(&body) != capsule.payload_crc32 {
+        return Err("Rollback capsule CRC-32 mismatch (tampered payload rejected)");
+    }
+    if crate::crypto::sha256::digest(&body) != capsule.payload_sha256 {
+        return Err("Rollback capsule SHA-256 mismatch (tampered payload rejected)");
+    }
+    validate_dual_boot_components(
+        capsule.disk_sectors,
+        capsule.ntfs_part_start_lba,
+        &capsule.protective_mbr,
+        &capsule.primary_gpt_header,
+        &capsule.gpt_entries,
+        &capsule.backup_gpt_header,
+        &capsule.ntfs_boot_sector,
+        &capsule.bcd_store,
+    )?;
+
+    target.disk_sectors = capsule.disk_sectors;
+    target.ntfs_part_start_lba = capsule.ntfs_part_start_lba;
+    target.protective_mbr = capsule.protective_mbr;
+    target.primary_gpt_header = capsule.primary_gpt_header;
+    target.gpt_entries = capsule.gpt_entries.clone();
+    target.backup_gpt_header = capsule.backup_gpt_header;
+    target.ntfs_boot_sector = capsule.ntfs_boot_sector;
+    target.bcd_store = capsule.bcd_store.clone();
+    Ok(())
+}
+
+fn build_synthetic_ntfs_boot_sector(
+    total_sectors: u64,
+    mft_lcn: u64,
+    mft_mirr_lcn: u64,
+    serial: u64,
+) -> [u8; 512] {
+    let mut bs = [0u8; 512];
+    bs[0..3].copy_from_slice(&[0xEB, 0x52, 0x90]);
+    bs[3..11].copy_from_slice(b"NTFS    ");
+    bs[0x0B..0x0D].copy_from_slice(&512u16.to_le_bytes()); // 512 B/sector
+    bs[0x0D] = 8; // 8 sectors/cluster = 4096 B cluster
+    bs[0x15] = 0xF8; // fixed disk media descriptor
+    bs[0x28..0x30].copy_from_slice(&total_sectors.to_le_bytes());
+    bs[0x30..0x38].copy_from_slice(&mft_lcn.to_le_bytes());
+    bs[0x38..0x40].copy_from_slice(&mft_mirr_lcn.to_le_bytes());
+    bs[0x40] = (-10i8) as u8; // 2^10 = 1024 B MFT record
+    bs[0x44] = 1; // 1 cluster per index buffer
+    bs[0x48..0x50].copy_from_slice(&serial.to_le_bytes());
+    bs[510] = 0x55;
+    bs[511] = 0xAA;
+    bs
+}
+
+/// Wave 3 (`v80.0.0`) self-test verifying Windows NTFS `$Boot` BPB + `$Bitmap` safe shrink planning,
+/// unmovable `$MFT` boundary guard, SHA-256 GPT+BCD rollback capsule bit-exact restoration + tamper
+/// rejection, and 32-cycle JBD2 sudden power-loss fault injection.
+#[allow(dead_code)]
+pub fn ntfs_powerloss_v80_selftest() -> bool {
+    // 1. Construct authentic 512 MiB NTFS volume (1,048,576 sectors = 131,072 x 4 KiB clusters -> 16 KiB $Bitmap).
+    let ntfs_total_sectors = 512u64 * ALIGN_1MIB_SECTORS;
+    let ntfs_total_clusters = ntfs_total_sectors / 8;
+    let mft_lcn = 4096u64;
+    let mft_mirr_lcn = 2u64;
+    let serial = 0x574D_4F53_8011_BCDEu64;
+    let ntfs_boot =
+        build_synthetic_ntfs_boot_sector(ntfs_total_sectors, mft_lcn, mft_mirr_lcn, serial);
+
+    let mut bitmap = vec![0u8; (ntfs_total_clusters / 8) as usize];
+    let set_lcn = |bm: &mut [u8], lcn: u64| {
+        bm[(lcn / 8) as usize] |= 1u8 << (lcn % 8);
+    };
+    set_lcn(&mut bitmap, 0); // $Boot
+    for lcn in mft_mirr_lcn..mft_mirr_lcn + 4 {
+        set_lcn(&mut bitmap, lcn);
+    }
+    for lcn in mft_lcn..mft_lcn + NTFS_MFT_GUARD_CLUSTERS {
+        set_lcn(&mut bitmap, lcn);
+    }
+    // Allocate 16,384 lower user data clusters (~64 MiB) + 5 movable tail clusters near end of volume.
+    for lcn in 8192..24576 {
+        set_lcn(&mut bitmap, lcn);
+    }
+    let tail_allocated = [120_000u64, 122_500, 125_001, 129_999, 131_070];
+    for &lcn in &tail_allocated {
+        set_lcn(&mut bitmap, lcn);
+    }
+
+    // Request 192 MiB safe non-destructive shrink -> frees >= 192 MiB and relocates all 5 tail clusters.
+    let Ok(plan) = analyze_ntfs_safe_shrink(&ntfs_boot, &bitmap, 192) else {
+        return false;
+    };
+    if !plan.mft_protected_ok
+        || !plan.aligned_1mib
+        || plan.freed_mib < 192
+        || plan.new_total_sectors % ALIGN_1MIB_SECTORS != 0
+        || plan.tail_clusters_to_relocate != tail_allocated.len() as u64
+        || plan.relocation_pairs.len() != tail_allocated.len()
+        || plan
+            .relocation_pairs
+            .iter()
+            .any(|&(src, dst)| src < plan.new_total_clusters || dst >= plan.new_total_clusters)
+    {
+        return false;
+    }
+
+    // 2. Unmovable $MFT guard: place $MFT inside the upper half (LCN 100,000) and confirm shrink is refused.
+    let high_mft_boot =
+        build_synthetic_ntfs_boot_sector(ntfs_total_sectors, 100_000, mft_mirr_lcn, serial);
+    if analyze_ntfs_safe_shrink(&high_mft_boot, &bitmap, 192).is_ok() {
+        return false;
+    }
+
+    // 3. GPT + NTFS $Boot + EFI BCD Rollback Capsule bit-exact restoration & tamper rejection.
+    let esp_start = 2048u64;
+    let esp_sectors = 100u64 * ALIGN_1MIB_SECTORS;
+    let esp_end = esp_start + esp_sectors - 1;
+    let win_start = esp_end + 1;
+    let win_end = win_start + ntfs_total_sectors - 1;
+    let disk_sectors = win_end + 2048;
+    let first_usable = 34u64;
+    let last_usable = disk_sectors - 34;
+
+    let mut mbr = [0u8; 512];
+    mbr[450] = 0xEE;
+    mbr[454..458].copy_from_slice(&1u32.to_le_bytes());
+    mbr[458..462].copy_from_slice(&((disk_sectors - 1) as u32).to_le_bytes());
+    mbr[510] = 0x55;
+    mbr[511] = 0xAA;
+
+    let disk_guid = make_guid(0x8080_0001, 0xBCDB_0001);
+    let esp_guid = make_guid(0x8080_0002, 0xEF10_0080);
+    let win_guid = make_guid(0x8080_0003, 0x4E54_0080);
+
+    let mut entries = vec![0u8; 128 * 128];
+    write_gpt_entry(
+        &mut entries,
+        0,
+        &EFI_SYSTEM_PART_GUID,
+        &esp_guid,
+        esp_start,
+        esp_end,
+        "EFI system partition",
+    );
+    write_gpt_entry(
+        &mut entries,
+        1,
+        &MS_BASIC_DATA_GUID,
+        &win_guid,
+        win_start,
+        win_end,
+        "Basic data partition",
+    );
+    let entries_crc = crc32(&entries);
+    let pri_gpt = build_gpt_header(
+        1,
+        disk_sectors - 1,
+        first_usable,
+        last_usable,
+        &disk_guid,
+        2,
+        entries_crc,
+    );
+    let bak_gpt = build_gpt_header(
+        disk_sectors - 1,
+        1,
+        first_usable,
+        last_usable,
+        &disk_guid,
+        disk_sectors - 33,
+        entries_crc,
+    );
+
+    let mut bcd_store = vec![0u8; 256];
+    bcd_store[0..4].copy_from_slice(b"regf");
+    bcd_store[4..36].copy_from_slice(b"WIN11-BOOTMGR-BCD-HIVE-ORIGINAL!");
+
+    let orig_state = DualBootPartitionState {
+        disk_sectors,
+        ntfs_part_start_lba: win_start,
+        protective_mbr: mbr,
+        primary_gpt_header: pri_gpt,
+        gpt_entries: entries,
+        backup_gpt_header: bak_gpt,
+        ntfs_boot_sector: ntfs_boot,
+        bcd_store,
+    };
+
+    let Ok(capsule) = create_gpt_bcd_rollback_capsule(&orig_state) else {
+        return false;
+    };
+    let raw_capsule = capsule.to_bytes();
+    let Ok(decoded_capsule) = GptBcdRollbackCapsule::from_bytes(&raw_capsule) else {
+        return false;
+    };
+    if decoded_capsule != capsule {
+        return false;
+    }
+
+    // Simulate shrunk Windows NTFS partition + added WMOS dual-boot partition + modified BCD hive.
+    let mut modified_state = orig_state.clone();
+    let new_win_end = win_start + plan.new_total_sectors - 1;
+    let wmos_guid = make_guid(0x8080_0004, 0x574D_0080);
+    write_gpt_entry(
+        &mut modified_state.gpt_entries,
+        1,
+        &MS_BASIC_DATA_GUID,
+        &win_guid,
+        win_start,
+        new_win_end,
+        "Basic data partition",
+    );
+    write_gpt_entry(
+        &mut modified_state.gpt_entries,
+        2,
+        &LINUX_ROOT_X64_GUID,
+        &wmos_guid,
+        new_win_end + 1,
+        win_end,
+        "WMOS Dual-Boot Root",
+    );
+    modified_state.ntfs_boot_sector =
+        build_synthetic_ntfs_boot_sector(plan.new_total_sectors, mft_lcn, mft_mirr_lcn, serial);
+    modified_state.bcd_store.extend_from_slice(b"+WMOS_EFI_ENTRY");
+    if modified_state == orig_state {
+        return false;
+    }
+
+    // Tamper tests: corrupting BCD bytes, binary capsule bytes, or SHA-256 must fail without mutating state.
+    let mut tampered = decoded_capsule.clone();
+    tampered.bcd_store[12] ^= 0xFF;
+    let snapshot_before_tamper = modified_state.clone();
+    if restore_gpt_bcd_rollback_capsule(&tampered, &mut modified_state).is_ok()
+        || modified_state != snapshot_before_tamper
+    {
+        return false;
+    }
+    let mut tampered_raw = raw_capsule;
+    tampered_raw[64] ^= 0x80;
+    if GptBcdRollbackCapsule::from_bytes(&tampered_raw).is_ok() {
+        return false;
+    }
+
+    // Valid 1-click rollback must restore every single byte identically.
+    if restore_gpt_bcd_rollback_capsule(&decoded_capsule, &mut modified_state).is_err()
+        || modified_state != orig_state
+    {
+        return false;
+    }
+
+    // 4. 32-cycle JBD2 sudden power-loss fault injection engine.
+    if !crate::fs::fsck::run_jbd2_powerloss_fault_injection_cycles(32) {
+        return false;
+    }
+
+    serial_println!(
+        "[wmos] ntfs_powerloss_v80 selftest ok ntfs_shrink_bcd=ok jbd2_powerloss_32x=ok"
+    );
     true
 }

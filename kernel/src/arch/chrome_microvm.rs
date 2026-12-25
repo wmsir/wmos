@@ -1,4 +1,4 @@
-//! End-to-end WMOS Hardware VT-x / AMD-V Linux Chrome MicroVM Orchestrator (`v79.0.0`).
+//! End-to-end WMOS Hardware VT-x / AMD-V Linux Chrome MicroVM Orchestrator (`v80.0.0`).
 //!
 //! Wires together:
 //! - [`crate::arch::vmx_hw`]: Real Intel VT-x/EPT and AMD-V SVM/NPT hypervisor execution with zero-copy external frames.
@@ -1519,7 +1519,7 @@ pub fn guest_clipboard() -> String {
     with_runtime(|r| r.surface.guest_clipboard()).unwrap_or_default()
 }
 
-/// Verifies `v79.0.0` `WMIN` v2 mailboxes, IME/clipboard events, IEEE CRC32, and `iomem=relaxed`.
+/// Verifies `v80.0.0` `WMIN` v2 mailboxes, IME/clipboard events, IEEE CRC32, and `iomem=relaxed`.
 pub fn microvm_v62_selftest() -> bool {
     let size_ok = core::mem::size_of::<SharedInputRing>() == 4096
         && SHARED_INPUT_VERSION == 2;
@@ -1608,7 +1608,7 @@ pub fn microvm_v62_selftest() -> bool {
     ok
 }
 
-/// Verifies `v79.0.0` extent mapping, read-only VirtIO-Blk, session lifecycle, resizable surface, and session cmdline.
+/// Verifies `v80.0.0` extent mapping, read-only VirtIO-Blk, session lifecycle, resizable surface, and session cmdline.
 pub fn microvm_v63_selftest() -> bool {
     // 1. Extent mapping & coalesced boundary math.
     let exts = [(100u64, 4u64), (200u64, 6u64)];
@@ -1730,7 +1730,7 @@ pub fn microvm_v63_selftest() -> bool {
     ok
 }
 
-/// Verifies `v79.0.0` MicroVM Virtual NAT gateway protocols and paged VirtIO-Net `inject_net_rx_mem` round-trip.
+/// Verifies `v80.0.0` MicroVM Virtual NAT gateway protocols and paged VirtIO-Net `inject_net_rx_mem` round-trip.
 pub fn microvm_v64_nat_selftest() -> bool {
     let nat_ok = microvm_nat::microvm_nat_selftest();
 
@@ -1841,7 +1841,7 @@ pub fn microvm_v64_nat_selftest() -> bool {
     ok
 }
 
-/// Verifies `v79.0.0` `MicroVmNat` live stats progression, atomic snapshot plumbing,
+/// Verifies `v80.0.0` `MicroVmNat` live stats progression, atomic snapshot plumbing,
 /// and `prefs::get().microvm_ram_mib` clamping bounds.
 pub fn microvm_v66_selftest() -> bool {
     let guest_mac = DEFAULT_GUEST_MAC;

@@ -1,207 +1,216 @@
-# WMOS Commercial Production Cloud Deployment Stack
-# Services: cloud-ops (:8090), appstore (:8091), mdm (:8092), nginx-cdn (:443/:80)
+# WMOS v80.0.0 Production High-Availability Cloud Stack (Docker Compose v2)
+# Security invariants:
+#   - Zero hardcoded secrets or keys; all sensitive material injected via external file paths.
+#   - Non-root execution (UID/GID 10001:10001), read-only root filesystem, dropped Linux capabilities.
+#   - SQLite-WAL synchronous=FULL primary with continuous online WAL snapshot shipping to hot replica.
 
-x-wmos-hardened: &wmos_hardened
+name: wmos-cloud-ha-prod
+
+x-hardened-defaults: &hardened-defaults
+  user: "10001:10001"
   read_only: true
-  init: true
   restart: unless-stopped
   security_opt:
     - no-new-privileges:true
   cap_drop:
     - ALL
   tmpfs:
-    - /tmp:rw,noexec,nosuid,nodev,size=64m
-  pids_limit: 128
-  mem_limit: 512m
-  logging:
-    driver: json-file
-    options:
-      max-size: "20m"
-      max-file: "5"
+    - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
 
 services:
-  cloud-ops:
-    <<: *wmos_hardened
-    image: wmos/cloud-ops:46.0.0
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile.cloud-ops
-    container_name: wmos-cloud-ops
-    user: "10001:10001"
+  wmos-cloud-primary:
+    <<: *hardened-defaults
+    image: ${WMOS_CLOUD_IMAGE:-ghcr.io/wmos-os/wmos-prod-cloud-ha:v80.0.0}
+    container_name: wmos-cloud-primary
     command:
-      - /app/tools/wmos_cloud_ops.py
-      - --serve
+      - python3
+      - /app/tools/wmos_prod_cloud_ha.py
+      - --role
+      - primary
       - --host
-      - "0.0.0.0"
+      - 0.0.0.0
       - --port
-      - "8090"
-      - --data-dir
-      - /var/lib/wmos/cloud-ops
+      - "8440"
+      - --db
+      - /var/lib/wmos/primary/cloud_ha.sqlite3
+      - --blob-dir
+      - /var/lib/wmos/blobs
     environment:
-      WMOS_ENV: production
-      WMOS_SERVICE_NAME: cloud-ops
-      WMOS_HEALTH_URL: http://127.0.0.1:8090/health
-      WMOS_OTA_DELTA_DIR: /var/lib/wmos/ota-deltas
-    expose:
-      - "8090"
+      WMOS_NODE_ROLE: "primary"
+      WMOS_ADMIN_TOKEN_FILE: "/run/wmos-secrets/admin_token"
+      WMOS_HSM_SIGN_KEY_PATH: "/run/wmos-secrets/hsm_sign_pub.bin"
+      PYTHONUNBUFFERED: "1"
     volumes:
-      - wmos_cloud_ops_data:/var/lib/wmos/cloud-ops
-      - wmos_ota_deltas:/var/lib/wmos/ota-deltas
+      - wmos_primary_wal_db:/var/lib/wmos/primary
+      - wmos_artifact_blobs:/var/lib/wmos/blobs
+      - type: bind
+        source: ${WMOS_ADMIN_TOKEN_FILE:?WMOS_ADMIN_TOKEN_FILE must point to external admin token file}
+        target: /run/wmos-secrets/admin_token
+        read_only: true
+      - type: bind
+        source: ${WMOS_HSM_SIGN_KEY_PATH:?WMOS_HSM_SIGN_KEY_PATH must point to external HSM key reference}
+        target: /run/wmos-secrets/hsm_sign_pub.bin
+        read_only: true
+    expose:
+      - "8440"
     networks:
-      - wmos_internal
+      - wmos_internal_ha
     healthcheck:
       test:
         - CMD
         - python3
         - -c
-        - "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=3); sys.exit(0 if 200 <= r.status < 300 else 1)"
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-
-  appstore:
-    <<: *wmos_hardened
-    image: wmos/cloud-ops:46.0.0
-    container_name: wmos-appstore
-    user: "10001:10001"
-    command:
-      - /app/tools/wmos_appstore.py
-      - --serve
-      - --host
-      - "0.0.0.0"
-      - --port
-      - "8091"
-      - --catalog
-      - /var/lib/wmos/appstore
-    environment:
-      WMOS_ENV: production
-      WMOS_SERVICE_NAME: appstore
-      WMOS_HEALTH_URL: http://127.0.0.1:8091/v1/health
-    expose:
-      - "8091"
-    volumes:
-      - wmos_appstore_catalog:/var/lib/wmos/appstore
-    networks:
-      - wmos_internal
-    healthcheck:
-      test:
-        - CMD
-        - python3
-        - -c
-        - "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8091/v1/health', timeout=3); sys.exit(0 if 200 <= r.status < 300 else 1)"
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-
-  mdm:
-    <<: *wmos_hardened
-    image: wmos/cloud-ops:46.0.0
-    container_name: wmos-mdm
-    user: "10001:10001"
-    command:
-      - /app/tools/wmos_mdm_server.py
-      - --serve
-      - --host
-      - "0.0.0.0"
-      - --port
-      - "8092"
-    environment:
-      WMOS_ENV: production
-      WMOS_SERVICE_NAME: mdm
-      WMOS_HEALTH_URL: http://127.0.0.1:8092/v1/mdm/health
-    expose:
-      - "8092"
-    volumes:
-      - wmos_mdm_state:/var/lib/wmos/mdm
-    networks:
-      - wmos_internal
-    healthcheck:
-      test:
-        - CMD
-        - python3
-        - -c
-        - "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8092/v1/mdm/health', timeout=3); sys.exit(0 if 200 <= r.status < 300 else 1)"
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-
-  nginx-cdn:
-    image: nginx:1.27-alpine
-    container_name: wmos-nginx-cdn
-    read_only: true
-    init: true
-    restart: unless-stopped
-    entrypoint:
-      - nginx
-      - -g
-      - "daemon off;"
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    cap_add:
-      - NET_BIND_SERVICE
-      - CHOWN
-      - SETGID
-      - SETUID
-    pids_limit: 256
-    mem_limit: 512m
-    ports:
-      - "80:80"
-      - "443:443"
-    tmpfs:
-      - /var/run:rw,noexec,nosuid,nodev,size=16m
-      - /tmp:rw,noexec,nosuid,nodev,size=32m
-    volumes:
-      - ./nginx-cdn.conf:/etc/nginx/nginx.conf:ro
-      - wmos_tls_certs:/etc/nginx/certs:ro
-      - wmos_cdn_cache:/var/cache/nginx
-      - wmos_ota_deltas:/srv/wmos/ota-deltas:ro
-      - wmos_appstore_catalog:/srv/wmos/appstore:ro
-    depends_on:
-      cloud-ops:
-        condition: service_healthy
-      appstore:
-        condition: service_healthy
-      mdm:
-        condition: service_healthy
-    networks:
-      - wmos_edge
-      - wmos_internal
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - "wget -q --spider http://127.0.0.1/nginx-health || exit 1"
-      interval: 30s
-      timeout: 5s
+        - "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8440/healthz',timeout=3); sys.exit(0 if r.status==200 else 1)"
+      interval: 10s
+      timeout: 4s
       retries: 3
       start_period: 5s
-    logging:
-      driver: json-file
-      options:
-        max-size: "50m"
-        max-file: "5"
 
-networks:
-  wmos_edge:
-    driver: bridge
-  wmos_internal:
-    driver: bridge
-    internal: true
+  wmos-wal-replicator:
+    <<: *hardened-defaults
+    image: ${WMOS_CLOUD_IMAGE:-ghcr.io/wmos-os/wmos-prod-cloud-ha:v80.0.0}
+    container_name: wmos-wal-replicator
+    depends_on:
+      wmos-cloud-primary:
+        condition: service_healthy
+    command:
+      - python3
+      - /app/tools/wmos_prod_cloud_ha.py
+      - --replicate-loop
+      - --db
+      - /var/lib/wmos/primary/cloud_ha.sqlite3
+      - --replica-db
+      - /var/lib/wmos/replica/cloud_ha.sqlite3
+      - --replicate-interval-ms
+      - "1500"
+      - --heartbeat-file
+      - /tmp/wal_replicator.healthy
+    environment:
+      WMOS_NODE_ROLE: "wal-replicator"
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - wmos_primary_wal_db:/var/lib/wmos/primary:ro
+      - wmos_replica_wal_db:/var/lib/wmos/replica
+    networks:
+      - wmos_internal_ha
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import os,sys,time; st=os.stat('/tmp/wal_replicator.healthy'); sys.exit(0 if (time.time()-st.st_mtime)<15 else 1)"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  wmos-cloud-replica:
+    <<: *hardened-defaults
+    image: ${WMOS_CLOUD_IMAGE:-ghcr.io/wmos-os/wmos-prod-cloud-ha:v80.0.0}
+    container_name: wmos-cloud-replica
+    depends_on:
+      wmos-wal-replicator:
+        condition: service_healthy
+    command:
+      - python3
+      - /app/tools/wmos_prod_cloud_ha.py
+      - --role
+      - replica
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8441"
+      - --db
+      - /var/lib/wmos/replica/cloud_ha.sqlite3
+      - --blob-dir
+      - /var/lib/wmos/blobs
+    environment:
+      WMOS_NODE_ROLE: "replica"
+      WMOS_ADMIN_TOKEN_FILE: "/run/wmos-secrets/admin_token"
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - wmos_replica_wal_db:/var/lib/wmos/replica
+      - wmos_artifact_blobs:/var/lib/wmos/blobs:ro
+      - type: bind
+        source: ${WMOS_ADMIN_TOKEN_FILE:?WMOS_ADMIN_TOKEN_FILE must point to external admin token file}
+        target: /run/wmos-secrets/admin_token
+        read_only: true
+    expose:
+      - "8441"
+    networks:
+      - wmos_internal_ha
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8441/healthz',timeout=3); sys.exit(0 if r.status==200 else 1)"
+      interval: 10s
+      timeout: 4s
+      retries: 3
+      start_period: 8s
+
+  wmos-edge-proxy:
+    <<: *hardened-defaults
+    image: ${WMOS_EDGE_PROXY_IMAGE:-nginxinc/nginx-unprivileged:1.27-alpine}
+    container_name: wmos-edge-proxy
+    depends_on:
+      wmos-cloud-primary:
+        condition: service_healthy
+      wmos-cloud-replica:
+        condition: service_healthy
+    environment:
+      WMOS_UPSTREAM_PRIMARY: "wmos-cloud-primary:8440"
+      WMOS_UPSTREAM_REPLICA: "wmos-cloud-replica:8441"
+      WMOS_TLS_CERT_PATH: "/run/wmos-tls/tls.crt"
+      WMOS_TLS_KEY_PATH: "/run/wmos-tls/tls.key"
+    ports:
+      - "${WMOS_EDGE_HTTPS_PORT:-8443}:8443"
+    volumes:
+      - type: bind
+        source: ${WMOS_EDGE_NGINX_CONF:?WMOS_EDGE_NGINX_CONF must point to external nginx HA config}
+        target: /etc/nginx/nginx.conf
+        read_only: true
+      - type: bind
+        source: ${WMOS_TLS_CERT_FILE:?WMOS_TLS_CERT_FILE must point to external TLS certificate chain}
+        target: /run/wmos-tls/tls.crt
+        read_only: true
+      - type: bind
+        source: ${WMOS_TLS_KEY_FILE:?WMOS_TLS_KEY_FILE must point to external TLS key reference}
+        target: /run/wmos-tls/tls.key
+        read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
+      - /var/cache/nginx:size=64m,mode=0700,noexec,nosuid,nodev
+      - /var/run:size=16m,mode=0700,noexec,nosuid,nodev
+    networks:
+      - wmos_internal_ha
+      - wmos_edge_ingress
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - --quiet
+        - --tries=1
+        - --spider
+        - --no-check-certificate
+        - https://127.0.0.1:8443/healthz
+      interval: 10s
+      timeout: 4s
+      retries: 3
+      start_period: 5s
 
 volumes:
-  wmos_cloud_ops_data:
+  wmos_primary_wal_db:
     driver: local
-  wmos_ota_deltas:
+  wmos_replica_wal_db:
     driver: local
-  wmos_appstore_catalog:
+  wmos_artifact_blobs:
     driver: local
-  wmos_mdm_state:
-    driver: local
-  wmos_cdn_cache:
-    driver: local
-  wmos_tls_certs:
-    driver: local
+
+networks:
+  wmos_internal_ha:
+    driver: bridge
+    internal: true
+  wmos_edge_ingress:
+    driver: bridge

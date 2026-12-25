@@ -640,7 +640,7 @@ pub fn edid_selftest() -> bool {
 }
 
 // ============================================================================
-// DP/HDMI Hotplug Detect (HPD), DPCD Link Training & CEA-861 Engine (v79.0.0)
+// DP/HDMI Hotplug Detect (HPD), DPCD Link Training & CEA-861 Engine (v80.0.0)
 // ============================================================================
 
 /// VESA DisplayPort DPCD link configuration & status register offsets (`0x00100..=0x00207`).

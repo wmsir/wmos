@@ -1,11 +1,14 @@
 //! Apple Messages & QQ-style macOS Sequoia LAN + WAN desktop chat client (`WMOS QQ`).
+#![allow(dead_code)]
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::crypto::hmac::{ct_eq, hmac_sha256};
 use crate::drivers::keyboard::KeyEvent;
+use crate::fs;
 use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, ThemePalette};
 use crate::gfx::fb::Framebuffer;
@@ -56,6 +59,7 @@ enum ClickTarget {
     ToggleReaction(u64, &'static str),
     StartReply(String, String),
     ClearReply,
+    SwitchAccount,
 }
 
 struct ClickRegion {
@@ -91,10 +95,38 @@ pub struct ChatApp {
     hover_target: Option<ClickTarget>,
     hover_scrollbar: bool,
     scrollbar_rect: Option<(usize, usize, usize, usize)>,
+    accounts: Vec<ChatAuthAccount>,
+    active_account_idx: usize,
+    outbox: ChatOfflineOutbox,
 }
 
 impl ChatApp {
     pub fn new() -> Self {
+        let snap = chat::snapshot();
+        let primary_uin = if snap.my_uin.is_empty() {
+            String::from("10001")
+        } else {
+            snap.my_uin.clone()
+        };
+        let primary_nick = if snap.my_nick.is_empty() {
+            String::from("WMOS User")
+        } else {
+            snap.my_nick.clone()
+        };
+        let acct_primary = ChatAuthAccount::new_authenticated(
+            "acct-primary",
+            &primary_uin,
+            &primary_nick,
+            b"WMOS-QQ-SESSION-KEY-v80",
+            1,
+        );
+        let acct_work = ChatAuthAccount::new_authenticated(
+            "acct-studio",
+            "10088",
+            "WMOS Studio",
+            b"WMOS-QQ-SESSION-KEY-v80",
+            1,
+        );
         Self {
             active_channel: String::from(ROOM_LAN_HALL),
             input: String::new(),
@@ -115,6 +147,9 @@ impl ChatApp {
             hover_target: None,
             hover_scrollbar: false,
             scrollbar_rect: None,
+            accounts: alloc::vec![acct_primary, acct_work],
+            active_account_idx: 0,
+            outbox: ChatOfflineOutbox::load_from_vfs(),
         }
     }
 
@@ -318,10 +353,14 @@ impl ChatApp {
                 ChatAction::None
             }
             Err(e) => {
-                self.status_hint = String::from(e);
+                let acct_id = self.active_account().account_id.clone();
+                let qid = self
+                    .outbox
+                    .enqueue_offline(&acct_id, &self.active_channel, &payload);
+                self.status_hint = format!("Queued #{} ({})", qid, e);
                 ChatAction::Notify(
-                    String::from(i18n::tr("WMOS QQ", "企鹅聊 QQ")),
-                    String::from(e),
+                    String::from(i18n::tr("WMOS QQ Offline Queue", "企鹅聊离线队列")),
+                    format!("Queued msg #{} for reconnect", qid),
                 )
             }
         }
@@ -336,7 +375,12 @@ impl ChatApp {
                 self.wan_bar_open = false;
                 self.focus = InputFocus::Message;
                 self.select_channel(ROOM_WAN_WORLD);
-                self.status_hint = format!("WAN {}:{} ({}ms)", h, port, rtt);
+                let flushed = self.flush_offline_outbox();
+                self.status_hint = if flushed > 0 {
+                    format!("WAN {}:{} ({}ms, retried {})", h, port, rtt, flushed)
+                } else {
+                    format!("WAN {}:{} ({}ms)", h, port, rtt)
+                };
                 ChatAction::Notify(
                     String::from(i18n::tr("QQ WAN Connected", "广域网已连接")),
                     format!("{}:{} ({}ms)", h, port, rtt),
@@ -677,6 +721,18 @@ impl ChatApp {
                 self.reply_to = None;
                 (true, ChatAction::None)
             }
+            ClickTarget::SwitchAccount => {
+                let next_lbl = self.cycle_account();
+                let pending = self
+                    .outbox
+                    .pending_count_for_account(&self.active_account().account_id);
+                self.status_hint = if pending > 0 {
+                    format!("Acct: {} ({} queued)", next_lbl, pending)
+                } else {
+                    format!("Acct: {}", next_lbl)
+                };
+                (true, ChatAction::None)
+            }
         }
     }
 
@@ -822,19 +878,35 @@ impl ChatApp {
         fb.fill_rect(list_x, oy, list_w, ch, list_bg);
         fb.fill_rect(list_x + list_w, oy, 1, ch, sep_col);
 
-        // User Profile Header (TrueType)
+        // User Profile Header (TrueType) + Multi-Account Switcher Hit Region
         fb.fill_rect(list_x, oy, list_w, HEADER_H, list_bg);
         fb.draw_hline(list_x, oy + HEADER_H - 1, list_w, sep_col);
+        let active_acct = self.active_account();
+        let shown_nick = if self.active_account_idx == 0 {
+            snap.my_nick.as_str()
+        } else {
+            active_acct.display_name.as_str()
+        };
+        let shown_uin = if self.active_account_idx == 0 {
+            snap.my_uin.as_str()
+        } else {
+            active_acct.uin.as_str()
+        };
         ttf::draw_str(
             fb,
             list_x + 8,
             oy + 4,
-            &snap.my_nick,
+            shown_nick,
             13,
             pal.text_primary,
             list_w.saturating_sub(14),
         );
-        let uin_line = format!("QQ {}", snap.my_uin);
+        let q_cnt = self.outbox.pending_count_for_account(&active_acct.account_id);
+        let uin_line = if q_cnt > 0 {
+            format!("QQ {} [Q:{}]", shown_uin, q_cnt)
+        } else {
+            format!("QQ {}", shown_uin)
+        };
         ttf::draw_str(
             fb,
             list_x + 8,
@@ -844,6 +916,13 @@ impl ChatApp {
             pal.text_muted,
             list_w.saturating_sub(14),
         );
+        self.clicks.push(ClickRegion {
+            x: list_x + 4,
+            y: oy + 2,
+            w: list_w.saturating_sub(8),
+            h: HEADER_H.saturating_sub(4),
+            target: ClickTarget::SwitchAccount,
+        });
 
         // Apple Search Pill at top of middle sidebar (filters conversations & highlights feed)
         let mut cy = oy + HEADER_H + 5;
@@ -2299,7 +2378,7 @@ fn next_char_boundary(s: &str, mut idx: usize) -> usize {
     idx
 }
 
-/// Aggregated v79.0.0 Daily Apps Golden Master self-test covering Chat UTF-8 CJK safety,
+/// Aggregated v80.0.0 Daily Apps Golden Master self-test covering Chat UTF-8 CJK safety,
 /// Calendar scrolling & Light-mode input legibility, Paint themed rendering, and Browser hover/IBeam states.
 #[allow(dead_code)]
 pub fn daily_apps_v68_selftest() -> bool {
@@ -2431,4 +2510,731 @@ pub fn daily_apps_v68_selftest() -> bool {
         );
     }
     ok
+}
+
+// ============================================================================
+// Wave 3 (`v80.0.0`): Multi-Account Authenticated Token Session, Persistent
+// VFS Offline Outbox Queue & Seq-ACK History Replay Deduplication
+// ============================================================================
+
+/// Primary FAT32 disk path for the persistent offline chat outbox queue.
+pub const CHAT_OUTBOX_DISK_PATH: &str = "/disk/chat_outbox.q";
+/// RAMFS fallback path for the persistent offline chat outbox queue.
+pub const CHAT_OUTBOX_RAM_PATH: &str = "/tmp/chat_outbox.q";
+
+fn hex_encode_32(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0F) as usize] as char);
+    }
+    out
+}
+
+fn hex_decode_32(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.trim().as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        let hi = match bytes[i * 2] {
+            b'0'..=b'9' => bytes[i * 2] - b'0',
+            b'a'..=b'f' => bytes[i * 2] - b'a' + 10,
+            b'A'..=b'F' => bytes[i * 2] - b'A' + 10,
+            _ => return None,
+        };
+        let lo = match bytes[i * 2 + 1] {
+            b'0'..=b'9' => bytes[i * 2 + 1] - b'0',
+            b'a'..=b'f' => bytes[i * 2 + 1] - b'a' + 10,
+            b'A'..=b'F' => bytes[i * 2 + 1] - b'A' + 10,
+            _ => return None,
+        };
+        out[i] = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+/// Authenticated chat account session with HMAC-SHA256 bearer token and last acknowledged server sequence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatAuthAccount {
+    pub account_id: String,
+    pub uin: String,
+    pub display_name: String,
+    pub hmac_session_token: String,
+    pub last_acked_seq: u64,
+}
+
+impl ChatAuthAccount {
+    /// Derives an RFC 2104 HMAC-SHA256 authenticated session token bound to `(account_id, uin, display_name, session_epoch)`.
+    pub fn new_authenticated(
+        account_id: &str,
+        uin: &str,
+        display_name: &str,
+        secret_key: &[u8],
+        session_epoch: u64,
+    ) -> Self {
+        let material = format!(
+            "{}|{}|{}|{}",
+            account_id.trim(),
+            uin.trim(),
+            display_name.trim(),
+            session_epoch
+        );
+        let mac = hmac_sha256(secret_key, material.as_bytes());
+        Self {
+            account_id: String::from(account_id.trim()),
+            uin: String::from(uin.trim()),
+            display_name: String::from(display_name.trim()),
+            hmac_session_token: hex_encode_32(&mac),
+            last_acked_seq: 0,
+        }
+    }
+
+    /// Constant-time verification of `hmac_session_token` against `secret_key` and `session_epoch`.
+    pub fn verify_session_token(&self, secret_key: &[u8], session_epoch: u64) -> bool {
+        let Some(actual) = hex_decode_32(&self.hmac_session_token) else {
+            return false;
+        };
+        let material = format!(
+            "{}|{}|{}|{}",
+            self.account_id, self.uin, self.display_name, session_epoch
+        );
+        let expected = hmac_sha256(secret_key, material.as_bytes());
+        ct_eq(&actual, &expected)
+    }
+
+    /// Formats the WAN session resume / authentication handshake line including `last_acked_seq`.
+    pub fn format_auth_handshake(&self) -> String {
+        format!(
+            "AUTH {} {} {} {}",
+            self.account_id, self.uin, self.hmac_session_token, self.last_acked_seq
+        )
+    }
+}
+
+/// Delivery state of a message inside [`ChatOfflineOutbox`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutboxMsgState {
+    QueuedOffline,
+    RetryingInFlight,
+    Delivered,
+}
+
+impl OutboxMsgState {
+    const fn as_tag(self) -> &'static str {
+        match self {
+            Self::QueuedOffline => "Q",
+            Self::RetryingInFlight => "R",
+            Self::Delivered => "D",
+        }
+    }
+
+    fn from_tag(tag: &str) -> Self {
+        match tag.trim() {
+            "R" => Self::RetryingInFlight,
+            "D" => Self::Delivered,
+            _ => Self::QueuedOffline,
+        }
+    }
+}
+
+/// Single outgoing message tracked by [`ChatOfflineOutbox`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutboxQueuedMsg {
+    pub client_msg_id: u64,
+    pub account_id: String,
+    pub channel: String,
+    pub payload: String,
+    pub state: OutboxMsgState,
+    pub server_seq: Option<u64>,
+    pub attempts: u32,
+}
+
+/// Replayed history message parsed from `SYNC_HIST seq=...` wire frames.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplayedHistoryMsg {
+    pub seq: u64,
+    pub channel: String,
+    pub from_nick: String,
+    pub text: String,
+}
+
+/// Result of processing an inbound server ACK or history-sync frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncFrameOutcome {
+    AckDelivered { client_msg_id: u64, server_seq: u64 },
+    AckUnknownId { client_msg_id: u64, server_seq: u64 },
+    HistoryApplied(ReplayedHistoryMsg),
+    HistoryDuplicate(u64),
+    Unrecognized,
+}
+
+fn escape_queue_field(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn unescape_queue_field(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Persistent VFS-backed (`/disk/chat_outbox.q` or `/tmp/chat_outbox.q`) FIFO offline outbox
+/// and sequence-deduplicated history replay engine.
+#[derive(Clone, Debug)]
+pub struct ChatOfflineOutbox {
+    next_client_msg_id: u64,
+    entries: Vec<OutboxQueuedMsg>,
+    seen_history_seqs: BTreeSet<u64>,
+    replayed_history: Vec<ReplayedHistoryMsg>,
+    disk_path: String,
+    ram_path: String,
+}
+
+impl ChatOfflineOutbox {
+    pub fn new() -> Self {
+        Self::with_paths(CHAT_OUTBOX_DISK_PATH, CHAT_OUTBOX_RAM_PATH)
+    }
+
+    pub fn with_paths(disk_path: &str, ram_path: &str) -> Self {
+        Self {
+            next_client_msg_id: 1,
+            entries: Vec::new(),
+            seen_history_seqs: BTreeSet::new(),
+            replayed_history: Vec::new(),
+            disk_path: String::from(disk_path),
+            ram_path: String::from(ram_path),
+        }
+    }
+
+    pub fn load_from_vfs() -> Self {
+        Self::load_from_paths(CHAT_OUTBOX_DISK_PATH, CHAT_OUTBOX_RAM_PATH)
+    }
+
+    pub fn load_from_paths(disk_path: &str, ram_path: &str) -> Self {
+        let mut box_q = Self::with_paths(disk_path, ram_path);
+        let raw = fs::read_to_string(disk_path)
+            .filter(|s| !s.is_empty())
+            .or_else(|| fs::read_to_string(ram_path));
+        if let Some(text) = raw {
+            box_q.deserialize_in_place(&text);
+        }
+        box_q
+    }
+
+    pub fn serialize(&self) -> String {
+        let mut out = format!("#WMOS_CHAT_OUTBOX_V80 next={}\n", self.next_client_msg_id);
+        for e in &self.entries {
+            let seq_s = match e.server_seq {
+                Some(s) => format!("{}", s),
+                None => String::from("-"),
+            };
+            out.push_str(&format!(
+                "MSG\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                e.client_msg_id,
+                escape_queue_field(&e.account_id),
+                escape_queue_field(&e.channel),
+                e.state.as_tag(),
+                seq_s,
+                e.attempts,
+                escape_queue_field(&e.payload)
+            ));
+        }
+        for &seq in &self.seen_history_seqs {
+            out.push_str(&format!("SEEN\t{}\n", seq));
+        }
+        out
+    }
+
+    fn deserialize_in_place(&mut self, text: &str) {
+        self.entries.clear();
+        self.seen_history_seqs.clear();
+        let mut max_id = 0u64;
+        let mut header_next = 1u64;
+
+        for raw_line in text.lines() {
+            let line = raw_line.trim_end_matches('\r');
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("#WMOS_CHAT_OUTBOX_V80") {
+                for tok in rest.split_whitespace() {
+                    if let Some(ns) = tok.strip_prefix("next=") {
+                        if let Ok(v) = ns.parse::<u64>() {
+                            header_next = v.max(1);
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("SEEN\t") {
+                if let Ok(seq) = rest.trim().parse::<u64>() {
+                    self.seen_history_seqs.insert(seq);
+                }
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("MSG\t") {
+                let mut cols = rest.splitn(7, '\t');
+                let (
+                    Some(id_s),
+                    Some(acct_s),
+                    Some(ch_s),
+                    Some(st_s),
+                    Some(seq_s),
+                    Some(att_s),
+                    Some(pay_s),
+                ) = (
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                    cols.next(),
+                )
+                else {
+                    continue;
+                };
+                let Ok(cid) = id_s.parse::<u64>() else {
+                    continue;
+                };
+                if cid > max_id {
+                    max_id = cid;
+                }
+                let server_seq = if seq_s == "-" {
+                    None
+                } else {
+                    seq_s.parse::<u64>().ok()
+                };
+                let attempts = att_s.parse::<u32>().unwrap_or(0);
+                self.entries.push(OutboxQueuedMsg {
+                    client_msg_id: cid,
+                    account_id: unescape_queue_field(acct_s),
+                    channel: unescape_queue_field(ch_s),
+                    payload: unescape_queue_field(pay_s),
+                    state: OutboxMsgState::from_tag(st_s),
+                    server_seq,
+                    attempts,
+                });
+            }
+        }
+        self.entries.sort_by_key(|e| e.client_msg_id);
+        self.next_client_msg_id = header_next.max(max_id.saturating_add(1)).max(1);
+    }
+
+    pub fn save_to_vfs(&self) -> &'static str {
+        let blob = self.serialize();
+        let bytes = blob.as_bytes();
+        let mut target = "RAMFS";
+        if !self.disk_path.is_empty() && fs::is_disk_mounted() && !fs::is_disk_readonly() {
+            if fs::write(&self.disk_path, bytes).is_ok() {
+                target = "/disk";
+            }
+        }
+        if !self.ram_path.is_empty() {
+            let _ = fs::write(&self.ram_path, bytes);
+        }
+        target
+    }
+
+    /// Queues an outgoing message while offline with a strictly monotonic `client_msg_id` and persists to VFS.
+    pub fn enqueue_offline(&mut self, account_id: &str, channel: &str, payload: &str) -> u64 {
+        let cid = self.next_client_msg_id.max(1);
+        self.next_client_msg_id = cid.saturating_add(1);
+        self.entries.push(OutboxQueuedMsg {
+            client_msg_id: cid,
+            account_id: String::from(account_id.trim()),
+            channel: String::from(channel.trim()),
+            payload: String::from(payload),
+            state: OutboxMsgState::QueuedOffline,
+            server_seq: None,
+            attempts: 0,
+        });
+        self.save_to_vfs();
+        cid
+    }
+
+    pub fn entries(&self) -> &[OutboxQueuedMsg] {
+        &self.entries
+    }
+
+    pub fn replayed_history(&self) -> &[ReplayedHistoryMsg] {
+        &self.replayed_history
+    }
+
+    pub fn pending_count_for_account(&self, account_id: &str) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| e.account_id == account_id && e.state != OutboxMsgState::Delivered)
+            .count()
+    }
+
+    /// Collects all undelivered messages for `account_id` in strict FIFO (`client_msg_id`) order,
+    /// marks them `RetryingInFlight`, increments retry attempt counters, and persists to VFS.
+    pub fn drain_fifo_for_reconnect(&mut self, account_id: &str) -> Vec<OutboxQueuedMsg> {
+        let mut batch = Vec::new();
+        let mut changed = false;
+        for entry in &mut self.entries {
+            if entry.account_id == account_id && entry.state != OutboxMsgState::Delivered {
+                entry.state = OutboxMsgState::RetryingInFlight;
+                entry.attempts = entry.attempts.saturating_add(1);
+                batch.push(entry.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_to_vfs();
+        }
+        batch
+    }
+
+    /// Formats a queued message as a wire replay frame (`MSG_Q <client_msg_id> <channel> <payload>`).
+    pub fn format_retry_wire_frame(msg: &OutboxQueuedMsg) -> String {
+        format!("MSG_Q {} {} {}", msg.client_msg_id, msg.channel, msg.payload)
+    }
+
+    /// Processes server `ACK <client_msg_id> <server_seq>` and `SYNC_HIST seq=...` frames,
+    /// updating delivery states, `account.last_acked_seq`, VFS persistence, and history replay deduplication.
+    pub fn process_server_frame(
+        &mut self,
+        account: &mut ChatAuthAccount,
+        frame: &str,
+    ) -> SyncFrameOutcome {
+        let trimmed = frame.trim();
+        if let Some(rest) = trimmed.strip_prefix("ACK ") {
+            let mut sp = rest.split_whitespace();
+            let (Some(cid_s), Some(seq_s)) = (sp.next(), sp.next()) else {
+                return SyncFrameOutcome::Unrecognized;
+            };
+            let (Ok(cid), Ok(srv_seq)) = (cid_s.parse::<u64>(), seq_s.parse::<u64>()) else {
+                return SyncFrameOutcome::Unrecognized;
+            };
+            if srv_seq > account.last_acked_seq {
+                account.last_acked_seq = srv_seq;
+            }
+            self.seen_history_seqs.insert(srv_seq);
+            if let Some(item) = self.entries.iter_mut().find(|e| e.client_msg_id == cid) {
+                item.state = OutboxMsgState::Delivered;
+                item.server_seq = Some(srv_seq);
+                self.save_to_vfs();
+                return SyncFrameOutcome::AckDelivered {
+                    client_msg_id: cid,
+                    server_seq: srv_seq,
+                };
+            }
+            self.save_to_vfs();
+            return SyncFrameOutcome::AckUnknownId {
+                client_msg_id: cid,
+                server_seq: srv_seq,
+            };
+        }
+
+        if let Some(rest) = trimmed.strip_prefix("SYNC_HIST ") {
+            let Some(parsed) = parse_sync_hist_payload(rest) else {
+                return SyncFrameOutcome::Unrecognized;
+            };
+            if !self.seen_history_seqs.insert(parsed.seq) {
+                return SyncFrameOutcome::HistoryDuplicate(parsed.seq);
+            }
+            if parsed.seq > account.last_acked_seq {
+                account.last_acked_seq = parsed.seq;
+            }
+            self.replayed_history.push(parsed.clone());
+            self.save_to_vfs();
+            return SyncFrameOutcome::HistoryApplied(parsed);
+        }
+
+        SyncFrameOutcome::Unrecognized
+    }
+}
+
+fn parse_sync_hist_payload(rest: &str) -> Option<ReplayedHistoryMsg> {
+    let trimmed = rest.trim();
+    let after_seq = trimmed.strip_prefix("seq=")?;
+    let mut sp = after_seq.splitn(2, char::is_whitespace);
+    let seq = sp.next()?.trim().parse::<u64>().ok()?;
+    let tail = sp.next().unwrap_or("").trim();
+    if tail.is_empty() {
+        return None;
+    }
+
+    // Key-value format: `channel=#world from=Alice text=Hello from replay`
+    if tail.starts_with("channel=") {
+        let after_ch = tail.strip_prefix("channel=")?;
+        let (channel, rem1) = after_ch.split_once(char::is_whitespace)?;
+        let rem1 = rem1.trim_start();
+        if let Some(after_from) = rem1.strip_prefix("from=") {
+            let (from_nick, rem2) = after_from.split_once(char::is_whitespace)?;
+            let rem2 = rem2.trim_start();
+            let text = rem2.strip_prefix("text=").unwrap_or(rem2);
+            return Some(ReplayedHistoryMsg {
+                seq,
+                channel: String::from(channel),
+                from_nick: String::from(from_nick),
+                text: String::from(text),
+            });
+        }
+    }
+
+    // Positional format: `<channel> <from_nick> <text...>`
+    let mut p = tail.splitn(3, char::is_whitespace);
+    let channel = p.next()?.trim();
+    let from_nick = p.next()?.trim();
+    let text = p.next()?.trim();
+    if channel.is_empty() || from_nick.is_empty() {
+        return None;
+    }
+    Some(ReplayedHistoryMsg {
+        seq,
+        channel: String::from(channel),
+        from_nick: String::from(from_nick),
+        text: String::from(text),
+    })
+}
+
+impl ChatApp {
+    /// Returns the currently active authenticated chat account.
+    pub fn active_account(&self) -> &ChatAuthAccount {
+        let idx = self
+            .active_account_idx
+            .min(self.accounts.len().saturating_sub(1));
+        &self.accounts[idx]
+    }
+
+    /// Returns all configured accounts in the multi-account switcher.
+    #[allow(dead_code)]
+    pub fn accounts(&self) -> &[ChatAuthAccount] {
+        &self.accounts
+    }
+
+    /// Adds or updates an authenticated account in the switcher.
+    pub fn upsert_account(&mut self, acct: ChatAuthAccount) {
+        if let Some(slot) = self
+            .accounts
+            .iter_mut()
+            .find(|a| a.account_id == acct.account_id)
+        {
+            *slot = acct;
+        } else {
+            self.accounts.push(acct);
+        }
+    }
+
+    /// Switches the active account by `account_id` or `uin`; returns `true` when found.
+    pub fn switch_account(&mut self, id_or_uin: &str) -> bool {
+        if let Some(pos) = self
+            .accounts
+            .iter()
+            .position(|a| a.account_id == id_or_uin || a.uin == id_or_uin)
+        {
+            self.active_account_idx = pos;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Cycles to the next configured account and returns its `"display_name (uin)"` summary.
+    pub fn cycle_account(&mut self) -> String {
+        if self.accounts.is_empty() {
+            return String::from("(none)");
+        }
+        self.active_account_idx = (self.active_account_idx + 1) % self.accounts.len();
+        let a = &self.accounts[self.active_account_idx];
+        format!("{} ({})", a.display_name, a.uin)
+    }
+
+    /// Attempts FIFO retransmission of pending offline outbox messages for the active account.
+    pub fn flush_offline_outbox(&mut self) -> usize {
+        let acct_id = self.active_account().account_id.clone();
+        let batch = self.outbox.drain_fifo_for_reconnect(&acct_id);
+        let mut sent = 0usize;
+        for msg in &batch {
+            if chat::send_to_channel(&msg.channel, &msg.payload).is_ok() {
+                sent += 1;
+            }
+        }
+        sent
+    }
+
+    /// Feeds an inbound `ACK` or `SYNC_HIST` protocol frame into the active account and outbox.
+    #[allow(dead_code)]
+    pub fn ingest_sync_frame(&mut self, frame: &str) -> SyncFrameOutcome {
+        let idx = self
+            .active_account_idx
+            .min(self.accounts.len().saturating_sub(1));
+        let acct = &mut self.accounts[idx];
+        self.outbox.process_server_frame(acct, frame)
+    }
+}
+
+/// Wave 3 (`v80.0.0`) self-test for multi-account HMAC token sessions, VFS-backed offline outbox
+/// FIFO queue/reconnect retry, `ACK <client_msg_id> <server_seq>`, and `SYNC_HIST seq=...` deduplication.
+pub fn chat_sync_v80_selftest() -> bool {
+    let secret = b"WMOS-V80-CHAT-HMAC-SECRET";
+    let acct_alpha = ChatAuthAccount::new_authenticated("acct-alpha", "20001", "Lin Wei", secret, 42);
+    let acct_beta = ChatAuthAccount::new_authenticated("acct-beta", "20002", "Zoe Alvarez", secret, 42);
+
+    if !acct_alpha.verify_session_token(secret, 42)
+        || acct_alpha.verify_session_token(secret, 43)
+        || acct_alpha.verify_session_token(b"wrong-key", 42)
+        || acct_alpha.hmac_session_token == acct_beta.hmac_session_token
+        || !acct_alpha
+            .format_auth_handshake()
+            .starts_with("AUTH acct-alpha 20001 ")
+    {
+        return false;
+    }
+
+    // Multi-account switcher check on ChatApp
+    let mut app = ChatApp::new();
+    app.upsert_account(acct_alpha.clone());
+    app.upsert_account(acct_beta.clone());
+    if !app.switch_account("acct-alpha") || app.active_account().uin != "20001" {
+        return false;
+    }
+    if !app.switch_account("20002") || app.active_account().account_id != "acct-beta" {
+        return false;
+    }
+    let _ = app.cycle_account();
+
+    // Persistent VFS-backed ChatOfflineOutbox round-trip using `/tmp/chat_outbox.q` (restoring any prior file)
+    let prev_ram_file = fs::read(CHAT_OUTBOX_RAM_PATH);
+    let mut outbox = ChatOfflineOutbox::with_paths("", CHAT_OUTBOX_RAM_PATH);
+
+    let id1 = outbox.enqueue_offline("acct-alpha", "#world", "First offline message");
+    let id2 = outbox.enqueue_offline("acct-alpha", "#world", "Second\tmessage\nwith newline");
+    let id3 = outbox.enqueue_offline("acct-beta", "#lan-hall", "Beta account message");
+    let id4 = outbox.enqueue_offline("acct-alpha", "20002", "Third alpha direct msg");
+
+    if (id1, id2, id3, id4) != (1, 2, 3, 4)
+        || outbox.pending_count_for_account("acct-alpha") != 3
+        || outbox.pending_count_for_account("acct-beta") != 1
+    {
+        if let Some(prev) = prev_ram_file {
+            let _ = fs::write(CHAT_OUTBOX_RAM_PATH, &prev);
+        }
+        return false;
+    }
+
+    // Reload from `/tmp/chat_outbox.q` in VFS and verify monotonic client_msg_id + exact FIFO order
+    let mut reloaded = ChatOfflineOutbox::load_from_paths("", CHAT_OUTBOX_RAM_PATH);
+    let fifo_alpha = reloaded.drain_fifo_for_reconnect("acct-alpha");
+    if fifo_alpha.len() != 3
+        || fifo_alpha[0].client_msg_id != 1
+        || fifo_alpha[1].client_msg_id != 2
+        || fifo_alpha[1].payload != "Second\tmessage\nwith newline"
+        || fifo_alpha[2].client_msg_id != 4
+        || ChatOfflineOutbox::format_retry_wire_frame(&fifo_alpha[0])
+            != "MSG_Q 1 #world First offline message"
+    {
+        if let Some(prev) = prev_ram_file {
+            let _ = fs::write(CHAT_OUTBOX_RAM_PATH, &prev);
+        }
+        return false;
+    }
+
+    // Process server ACKs out-of-order / sequentially and verify last_acked_seq + delivery state
+    let mut live_alpha = acct_alpha;
+    let ack1 = reloaded.process_server_frame(&mut live_alpha, "ACK 1 501");
+    let ack2 = reloaded.process_server_frame(&mut live_alpha, "ACK 2 502");
+    if ack1
+        != (SyncFrameOutcome::AckDelivered {
+            client_msg_id: 1,
+            server_seq: 501,
+        })
+        || ack2
+            != (SyncFrameOutcome::AckDelivered {
+                client_msg_id: 2,
+                server_seq: 502,
+            })
+        || live_alpha.last_acked_seq != 502
+        || reloaded.pending_count_for_account("acct-alpha") != 1
+    {
+        if let Some(prev) = prev_ram_file {
+            let _ = fs::write(CHAT_OUTBOX_RAM_PATH, &prev);
+        }
+        return false;
+    }
+
+    // Reconnect retry now only yields undelivered message #4
+    let remaining = reloaded.drain_fifo_for_reconnect("acct-alpha");
+    if remaining.len() != 1 || remaining[0].client_msg_id != 4 || remaining[0].attempts != 2 {
+        if let Some(prev) = prev_ram_file {
+            let _ = fs::write(CHAT_OUTBOX_RAM_PATH, &prev);
+        }
+        return false;
+    }
+
+    // Deduplicate incoming history replay frames `SYNC_HIST seq=...`
+    let h1 = reloaded.process_server_frame(
+        &mut live_alpha,
+        "SYNC_HIST seq=503 channel=#world from=Zoe text=Welcome back online!",
+    );
+    let h1_dup = reloaded.process_server_frame(
+        &mut live_alpha,
+        "SYNC_HIST seq=503 channel=#world from=Zoe text=Welcome back online!",
+    );
+    let h_ack_dup = reloaded.process_server_frame(
+        &mut live_alpha,
+        "SYNC_HIST seq=502 channel=#world from=LinWei text=Already acked seq",
+    );
+    let h2 = reloaded.process_server_frame(
+        &mut live_alpha,
+        "SYNC_HIST seq=504 #world Craig Zero-float sync verified",
+    );
+
+    let hist_ok = matches!(h1, SyncFrameOutcome::HistoryApplied(_))
+        && h1_dup == SyncFrameOutcome::HistoryDuplicate(503)
+        && h_ack_dup == SyncFrameOutcome::HistoryDuplicate(502)
+        && matches!(h2, SyncFrameOutcome::HistoryApplied(_))
+        && reloaded.replayed_history().len() == 2
+        && reloaded.replayed_history()[0].seq == 503
+        && reloaded.replayed_history()[1].seq == 504
+        && reloaded.replayed_history()[1].text == "Zero-float sync verified"
+        && live_alpha.last_acked_seq == 504;
+
+    // Verify VFS persistence after ACKs + history seqs
+    let final_reloaded = ChatOfflineOutbox::load_from_paths("", CHAT_OUTBOX_RAM_PATH);
+    let persist_ok = final_reloaded.pending_count_for_account("acct-alpha") == 1
+        && final_reloaded.pending_count_for_account("acct-beta") == 1;
+
+    match prev_ram_file {
+        Some(prev) => {
+            let _ = fs::write(CHAT_OUTBOX_RAM_PATH, &prev);
+        }
+        None => {
+            let _ = fs::remove(CHAT_OUTBOX_RAM_PATH);
+        }
+    }
+
+    hist_ok && persist_ok
 }
