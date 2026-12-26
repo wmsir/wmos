@@ -33,7 +33,8 @@
   - **`IA32_PAT` Write-Combining 帧缓冲、xHCI `USBLEGSUP` 交接与三级 Hub 级联枚举（`vmm.rs`、`fb.rs`、`xhci.rs`、`wmos_pack_linux_fw.py`）**：编程 `IA32_PAT` (`0x277`) `PA4=WC (0x01)` 与 64 字节展开 `sfence` 扫描线刷新（`pat_wc_fb_v85_selftest()`）；xHCI 在 `HCRST` 前执行 `CapID=1` `USBLEGSUP` 交接与 20-bit `Route String` 三级 Hub 枚举（`xhci_handoff_hub_v85_selftest()` 与 `h34_v85` 聚合自检）；固件打包工具新增 `--harvest-upstream` 与 `--coverage-report`。
 - **验证结果**：
   - 本地双架构门禁：`x86_64`、`wmos-core` (`aarch64`)、`kernel-aarch64` 全部 **0 errors, 0 warnings**；`wmos_pack_linux_fw.py --self-test` 通过；`wmos_redteam_audit.py audit` **`OVERALL VERDICT: PASS`**（`15/15`、`f32/f64 = 0`）；`scripts/*.sh` `CR = 0`。
-  - 云端 8 阶段 QEMU CI 与 6 屏视觉终审：待本轮 CI 与视觉终审完成后回填精确数据与运行链接。
+  - 云端 8 阶段 QEMU CI：[`#51918959925`](https://github.com/wmsir/wmos/actions/runs/51918959925)（`16de31a`）一次 **`success`**，全部 5 条 `v85` 串口自检标记通过（`ring3_fxsave_v85`、`win64_axml_v85`、`pat_wc_v85`、`xhci_hub_v85`、`h34_v85`）。
+  - 6 屏商业视觉 QA：**`59/60`**（`VERDICT: SHIP`）。
 
 ---
 
