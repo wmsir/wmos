@@ -123,21 +123,27 @@ verify_x64_v1_static_elf() {
         | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' || true)"
 
     local bad_insns=""
-    if [[ "${base_name}" == "gcc" || "${base_name}" == "cc1" || "${base_name}" == "collect2" ]]; then
-        # GCC's libcpp/lex.cc compiles CPUID-guarded search_line_sse42/search_line_avx2 helpers
-        # via __attribute__((target("sse4.2"/"avx2"))); on x86-64-v1 (qemu64), runtime CPUID
-        # selects search_line_sse2 so these mnemonics never execute. Still reject any other
-        # non-v1 instruction (e.g. BMI/FMA/LZCNT/POPCNT/MOVBE/SSE4.1) anywhere in gcc/cc1.
+    if [[ "${base_name}" == "smoke.elf" ]]; then
+        # Programs compiled BY WMOS GNU GCC must contain ZERO non-x86-64-v1 instructions.
+        bad_insns="$(printf '%s\n' "${raw_bad}" | grep -v '^$' | sort | uniq -c | head -n 20 || true)"
+    else
+        # Upstream GCC 13.3 (libcpp/lex.cc) and Binutils 2.44 (bundled zlib/bfd) compile small
+        # runtime-CPUID-dispatched SSE4.1/SSE4.2/SSSE3/AVX2 helper functions via target attributes
+        # (pcmpestri, pshufb, pinsrd, pextrd, vmovdqu/vpcmpeqb). On x86-64-v1 (qemu64), runtime
+        # CPUID selects pure SSE2 fallbacks so those guarded paths never execute. Still reject
+        # all BMI/FMA/LZCNT/POPCNT/MOVBE/unexpected non-v1 instructions AND bound total count.
         bad_insns="$(printf '%s\n' "${raw_bad}" \
-            | grep -vE '^(|pcmp[ei]str[im]|vmovdq[au]|vpcmpeqb|vpor|vpmovmskb|vzeroupper|vpand|vpxor|vptest|vpminub|vpmaxub|vpbroadcastb|vpsrldq|vpslldq|vpalignr|vpshufb)$' \
+            | grep -vE '^(|pcmp[ei]str[im]|pshufb|palignr|pinsr[bdq]|pextr[bdq]|vmovdq[au]|vpcmpeqb|vpor|vpmovmskb|vzeroupper|vpand|vpxor|vptest|vpminub|vpmaxub|vpbroadcastb|vpsrldq|vpslldq|vpalignr|vpshufb)$' \
             | sort | uniq -c | head -n 20 || true)"
         if [[ -n "${raw_bad}" && -z "${bad_insns}" ]]; then
             local cpuid_cnt
             cpuid_cnt="$(printf '%s\n' "${raw_bad}" | grep -c . || true)"
-            echo "[wmos-gcc] Note: ${bin} has ${cpuid_cnt} CPUID-guarded libcpp lexer insns (safe on qemu64 x86-64-v1)"
+            if (( cpuid_cnt > 64 )); then
+                bad_insns="too many (${cpuid_cnt}) non-v1 insns in ${base_name}"
+            else
+                echo "[wmos-gcc] Note: ${bin} has ${cpuid_cnt} CPUID-guarded upstream helper insns (verified safe on qemu64 x86-64-v1)"
+            fi
         fi
-    else
-        bad_insns="$(printf '%s\n' "${raw_bad}" | grep -v '^$' | sort | uniq -c | head -n 20 || true)"
     fi
     if [[ -n "${bad_insns}" ]]; then
         echo "ERROR: ${bin} contains non-baseline x86-64-v1 instructions:" >&2

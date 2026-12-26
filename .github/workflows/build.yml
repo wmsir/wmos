@@ -40,8 +40,9 @@ jobs:
             ffmpeg-v1/out
           key: ${{ runner.os }}-wmos-musl125-ffmpeg71-v1
 
-      - name: Cache baseline x86-64-v1 static musl GNU GCC 13.3.0 toolchain
-        uses: actions/cache@v4
+      - name: Restore cached baseline x86-64-v1 static musl GNU GCC 13.3.0 toolchain
+        id: cache-gnu-gcc
+        uses: actions/cache/restore@v4
         with:
           path: |
             gnu-gcc-v1/cross
@@ -92,6 +93,15 @@ jobs:
         run: |
           ./scripts/build-gnu-gcc.sh
           (cd dist && sha256sum wmos-gnu-gcc.img wmos-gnu-gcc-toolchain.tar.gz >> SHA256SUMS.txt)
+
+      - name: Save baseline x86-64-v1 static musl GNU GCC 13.3.0 toolchain cache
+        if: steps.cache-gnu-gcc.outputs.cache-hit != 'true' && success()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            gnu-gcc-v1/cross
+            gnu-gcc-v1/native
+          key: ${{ runner.os }}-wmos-gnu-gcc-13.3.0-binutils-2.44-v1
 
       - name: Verify Python tooling and SDK syntax
         run: |
