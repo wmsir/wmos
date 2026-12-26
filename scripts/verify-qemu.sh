@@ -894,7 +894,7 @@ def run_https_server() -> None:
                         "<h1>WMOS v83.0.0 Chrome 真实门户排版 &amp; Zero-Trust HTTPS</h1>"
                         "<p>纯白标准网页画布、透明 PNG 实时混合、水平导航栏、并排搜索框与多列新闻网格。</p>"
                         "<div class=\"news-grid\">"
-                        "<article><h3>头条：Chrome 2D 排版升级</h3><p>支持外链样式表、透明头像无黑框、行内搜索表单与安全锁弹窗。</p></article>"
+                        "<article><h3>头条：2D 门户排版</h3><p>支持外链样式表、透明图像零黑框与并排搜索框。</p></article>"
                         "<article><h3>影音：内置 MP3 与 MP4</h3><p>零盘 Live ISO 开箱自带多和弦音乐与摄影电影，即点即播。</p></article>"
                         "<article><h3>视觉：4K 纯净摄影图库</h3><p>已彻底清除全部低清色带与粗糙图片，呈现苹果级精致观感。</p></article>"
                         "</div>"

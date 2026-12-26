@@ -778,9 +778,9 @@ fn resolve_signage_copy(snap: &fleet::FleetSignage, has_ttf: bool) -> (String, S
         || snap.body.trim().is_empty();
     if legacy_or_default {
         let title = if has_ttf {
-            String::from("WMOS 82 \u{2014} Commercial Spatial & Edge OS")
+            String::from("WMOS 83 \u{2014} Commercial Spatial & Edge OS")
         } else {
-            String::from("WMOS 82 - Commercial Spatial & Edge OS")
+            String::from("WMOS 83 - Commercial Spatial & Edge OS")
         };
         let body = String::from(
             "Unified macOS Sequoia, iPadOS 18 & iOS 18 continuity with zero-trust edge telemetry.",

@@ -9209,14 +9209,14 @@ fn build_version_blocks(
     };
     let cfg = net::config();
     let mut blocks = alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome v82.0 (Native Engine v81 + Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC + TLS 1.3)")),
+        PageBlock::Heading(1, String::from("WMOS Chrome v83.0.0 (Native Engine v81 + Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC + TLS 1.3)")),
         PageBlock::Paragraph(String::from(i18n::tr(
             "Pure Rust #![no_std] Chrome-UI browser with nested Flex/Grid Q16.16 CSS solver, live <script> DOM + inline WebAssembly runtime, <canvas> WebGL-Q16 3D shader pipeline, WebRTC ICE/STUN/SRTP/DataChannel, and RFC 8446 TLS 1.3.",
             "纯 Rust #![no_std] Chrome 浏览器，原生内置嵌套 Flex/Grid Q16.16 排版求解器、实时 <script> DOM 与内联 WebAssembly 运行时、<canvas> WebGL-Q16 3D 着色管线、WebRTC ICE/STUN/SRTP/DataChannel 与 RFC 8446 TLS 1.3（零 VT-x 依赖）。"
         ))),
         PageBlock::Code(format!(
             "Web Engine:  {}\n\
-             HTML Engine: WMOS MiniHTML+CSS v82.0 (Flex/Grid/calc + Forms/POST/Remote IMG/WebGL-Q16)\n\
+             HTML Engine: WMOS MiniHTML+CSS v83.0.0 (Flex/Grid/calc + Forms/POST/Remote IMG/WebGL-Q16)\n\
              TLS Engine:  Native RFC 8446 TLS 1.3 (X25519, ChaCha20-Poly1305, AES-128-GCM, WebPKI RSA-2048/4096 + P-256 + Ed25519)\n\
              JS/Wasm:     {}\n\
              Display:     {}x{} ({})\n\

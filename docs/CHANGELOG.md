@@ -26,7 +26,7 @@
   - `U2-Wine64-GDI-D3D11-ART-Binder`：`kernel/src/user/pe_apk.rs`
   - `U3-SMP-Lockless-RCU-IrqWaitQueue`：`kernel/src/arch/sync.rs`、`kernel/src/fs/mod.rs`、`kernel/src/net/mod.rs`
   - `U4-DualArch-24Apps-MSFT-UEFI-CA`：`wmos-core/src/{unified_suite,lib}.rs`、`kernel-aarch64/src/apps_ui.rs`、`tools/wmos_msft_uefi_ca_kit.py`
-  - 集成、校验与文档：`kernel/src/main.rs`、`kernel-aarch64/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `83.0.0` / `26M8300`
+  - 集成、校验与文档：`kernel/src/main.rs`、`kernel/src/gfx/{kiosk,browser}.rs`、`kernel-aarch64/src/{main,ui}.rs`、`scripts/{build-images,verify-qemu}.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `83.0.0` / `26M8300`
 - **变更摘要**：
   - **Linux `glibc`/`musl` `PT_INTERP` 动态链接、W^X Ring-3 `vDSO` 与真实二进制 Wayland 合成器（`wayland_sysroot.rs`、`elf.rs`）**：支持 `PT_INTERP` Sysroot `.so` 解析与 TLS 重定位、4 KiB Ring-3 `linux-vdso.so.1` ELF64 页（`AT_SYSINFO_EHDR`），以及真实 32 位小端二进制 Wayland 线协议合成器 `WaylandWireCompositor`（`wl_shm_pool` `SCM_RIGHTS` `memfd` `ARGB8888` 与 `xdg_wm_base`/`xdg_toplevel` 双缓冲窗口合成）。
   - **深度 Win64 Wine 多 DLL 子系统与 Android ART `.oat` / `/dev/binder` / `SurfaceFlinger`（`pe_apk.rs`）**：构建 64 位 Windows `GS` TEB/PEB 与 7-DLL 模块表，实现 `ntdll`/`advapi32` 层级注册表、`user32`+`gdi32` 离屏 `ARGB8888` 窗口绘制及 `d3d11`+`dxgi` Q16.16 Z-buffer 3D 三角形光栅化；Android 容器升级支持 `OatArchive` (`oat\n088\0`) 多类分派、`BinderParcel`/`BinderIpcBus` 四大系统服务与 4×4 超采样 `AndroidSurfaceCanvas`。
