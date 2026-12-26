@@ -696,7 +696,7 @@ pub fn virtio_blk_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 2 (v83.0.0): Mobile Flash Storage HAL — SDHCI ADMA2 & JEDEC UFS UPIU
+// Wave 2 (v84.0.0): Mobile Flash Storage HAL — SDHCI ADMA2 & JEDEC UFS UPIU
 // ============================================================================
 
 /// SDHCI ADMA2 descriptor attribute bit: Valid (`1 << 0`).

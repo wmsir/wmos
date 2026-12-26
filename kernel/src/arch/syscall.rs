@@ -3274,7 +3274,7 @@ fn handle_sys_uname(buf_ptr: u64) -> i64 {
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v83.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v84.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
@@ -6620,7 +6620,7 @@ pub fn abort_user_from_fault(code: i64) -> ! {
 }
 
 // ============================================================================
-// Wave 3 (v83.0.0) End-to-End Linux ABI Expansion Self-Test
+// Wave 3 (v84.0.0) End-to-End Linux ABI Expansion Self-Test
 // ============================================================================
 
 #[allow(dead_code)]
@@ -6685,7 +6685,7 @@ fn write_u_cstr(addr: u64, s: &[u8]) {
     }
 }
 
-/// Runs the Wave 3 (`v83.0.0`) Linux ABI expansion verification across `io_uring`,
+/// Runs the Wave 3 (`v84.0.0`) Linux ABI expansion verification across `io_uring`,
 /// `inotify`, `memfd_create` + file sealing + `AF_UNIX` `SCM_RIGHTS`, `AF_NETLINK`
 /// (`RTM_GETLINK` / `RTM_GETADDR`), `eventfd2` / `signalfd4` / `timerfd`, and `/proc/sys`.
 #[allow(dead_code)]

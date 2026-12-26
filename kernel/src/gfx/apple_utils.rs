@@ -1,4 +1,4 @@
-//! Wave 1 (`v83.0.0`) Apple Media & Utilities Suite: Photos Library, Preview/PDF Reader,
+//! Wave 1 (`v84.0.0`) Apple Media & Utilities Suite: Photos Library, Preview/PDF Reader,
 //! Voice Memos, Disk Utility, Archive Utility, and Time Machine GUI.
 //!
 //! 100% Stable Rust `#![no_std]` pure-integer implementation with Apple Liquid Glass UI,
@@ -18,6 +18,7 @@ use crate::drivers::audio;
 use crate::drivers::block::{self, BlockBus};
 use crate::drivers::coreaudio::{AudioEndpoint, AudioRole, CoreAudioGraph, soft_peak_limit};
 use crate::drivers::keyboard::KeyEvent;
+use crate::drivers::uvc_cam;
 use crate::fs;
 use crate::fs::cowfs::CowFs;
 use crate::fs::exfat::ExfatVolume;
@@ -45,16 +46,18 @@ pub enum AppleUtilTab {
     DiskUtility,
     Archive,
     TimeMachine,
+    PhotoBooth,
 }
 
 impl AppleUtilTab {
-    const ALL: [AppleUtilTab; 6] = [
+    const ALL: [AppleUtilTab; 7] = [
         AppleUtilTab::Photos,
         AppleUtilTab::Preview,
         AppleUtilTab::VoiceMemos,
         AppleUtilTab::DiskUtility,
         AppleUtilTab::Archive,
         AppleUtilTab::TimeMachine,
+        AppleUtilTab::PhotoBooth,
     ];
 
     const fn label(self) -> &'static str {
@@ -65,6 +68,7 @@ impl AppleUtilTab {
             Self::DiskUtility => "磁盘 Disk",
             Self::Archive => "归档 Archive",
             Self::TimeMachine => "时间机器 TM",
+            Self::PhotoBooth => "拍照 Booth",
         }
     }
 
@@ -76,6 +80,7 @@ impl AppleUtilTab {
             Self::DiskUtility => "Disk",
             Self::Archive => "Archive",
             Self::TimeMachine => "TM",
+            Self::PhotoBooth => "Booth",
         }
     }
 
@@ -87,6 +92,7 @@ impl AppleUtilTab {
             Self::DiskUtility => 3,
             Self::Archive => 4,
             Self::TimeMachine => 5,
+            Self::PhotoBooth => 6,
         }
     }
 }
@@ -185,7 +191,7 @@ fn segmented_bar_rect(panel: Rect) -> Rect {
 
 fn segmented_tab_rect(panel: Rect, idx: usize) -> Rect {
     let bar = segmented_bar_rect(panel);
-    let seg_w = (bar.w.saturating_sub(4)) / 6;
+    let seg_w = (bar.w.saturating_sub(4)) / AppleUtilTab::ALL.len();
     Rect::new(bar.x + 2 + idx * seg_w, bar.y + 2, seg_w.saturating_sub(1), bar.h.saturating_sub(4))
 }
 
@@ -713,7 +719,12 @@ impl PhotosState {
             let low = entry.name.to_ascii_lowercase();
             let album = if low.starts_with("disk/screenshots/") || low.starts_with("screenshots/") {
                 PhotoAlbum::Screenshots
-            } else if low.starts_with("disk/photos/") || low.starts_with("photos/") {
+            } else if low.starts_with("disk/photos/")
+                || low.starts_with("photos/")
+                || low.starts_with("home/wmos/pictures/")
+                || low.starts_with("disk/pictures/")
+                || low.starts_with("pictures/")
+            {
                 PhotoAlbum::Photos
             } else if low.starts_with("disk/media/") || low.starts_with("media/") {
                 PhotoAlbum::Media
@@ -978,7 +989,7 @@ impl PreviewState {
     fn build_sample_guide_pdf() -> Vec<u8> {
         let mut doc = PdfDocument::new("WMOS v74 User Guide", "WMOS Engineering");
         doc.add_a4_page(vec![
-            String::from("WMOS v83.0.0 - Apple Liquid Glass Desktop Guide"),
+            String::from("WMOS v84.0.0 - Apple Liquid Glass Desktop Guide"),
             String::from("================================================"),
             String::from("1. Overview of the Unified Media & Utilities Suite"),
             String::from("WMOS delivers a 100% pure-integer Rust kernel desktop."),
@@ -2140,7 +2151,7 @@ impl DiskUtilityState {
                 vol.list_root().len()
             );
         }
-        let mut report = String::from("WMOS v83.0.0 Disk Utility Volume Report\n");
+        let mut report = String::from("WMOS v84.0.0 Disk Utility Volume Report\n");
         report.push_str(&format!("Generated: {}\n", format_rtc_now()));
         report.push_str(&format!("exFAT Verification: {}\n\n", exfat_status));
         for d in &self.devices {
@@ -2583,12 +2594,12 @@ impl ArchiveState {
         let sample_tar = pack_ustar_tar(&[
             (
                 String::from("README.txt"),
-                b"WMOS v83.0.0 Archive Utility\nSupports POSIX USTAR .tar, .tar.gz, .gz, and PKZIP .zip.\n"
+                b"WMOS v84.0.0 Archive Utility\nSupports POSIX USTAR .tar, .tar.gz, .gz, and PKZIP .zip.\n"
                     .to_vec(),
             ),
             (
                 String::from("manifest.json"),
-                b"{\"os\":\"WMOS\",\"version\":\"83.0.0\",\"format\":\"ustar\"}\n".to_vec(),
+                b"{\"os\":\"WMOS\",\"version\":\"84.0.0\",\"format\":\"ustar\"}\n".to_vec(),
             ),
         ]);
         if let Ok((fmt, members)) = parse_any_archive("wmos_sample.tar", &sample_tar) {
@@ -3101,6 +3112,405 @@ fn timemachine_layout(area: Rect) -> TimeMachineLayout {
 }
 
 // ============================================================================
+// Utility 7: Photo Booth (Live UVC Camera + 6 Pure-Integer Filters + BMP24)
+// ============================================================================
+
+const PB_FRAME_W: usize = 96;
+const PB_FRAME_H: usize = 72;
+const PB_MAX_FILMSTRIP: usize = 12;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhotoBoothFilter {
+    Normal,
+    MonoNoir,
+    WarmSunset,
+    CoolCyber,
+    XRay,
+    Mirror,
+}
+
+impl PhotoBoothFilter {
+    pub const ALL: [PhotoBoothFilter; 6] = [
+        PhotoBoothFilter::Normal,
+        PhotoBoothFilter::MonoNoir,
+        PhotoBoothFilter::WarmSunset,
+        PhotoBoothFilter::CoolCyber,
+        PhotoBoothFilter::XRay,
+        PhotoBoothFilter::Mirror,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::MonoNoir => "Mono Noir",
+            Self::WarmSunset => "Warm Sunset",
+            Self::CoolCyber => "Cool Cyber",
+            Self::XRay => "X-Ray",
+            Self::Mirror => "Mirror",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::MonoNoir => "Noir",
+            Self::WarmSunset => "Sunset",
+            Self::CoolCyber => "Cyber",
+            Self::XRay => "X-Ray",
+            Self::Mirror => "Mirror",
+        }
+    }
+}
+
+#[inline]
+fn rgb_luma_bt601(px: u32) -> i32 {
+    let r = ((px >> 16) & 0xFF) as i32;
+    let g = ((px >> 8) & 0xFF) as i32;
+    let b = (px & 0xFF) as i32;
+    (77 * r + 150 * g + 29 * b) >> 8
+}
+
+/// Applies one of the 6 pure-integer Photo Booth real-time filters to an `0x00RRGGBB` frame.
+pub fn apply_photobooth_filter(
+    src: &[u32],
+    width: usize,
+    height: usize,
+    filter: PhotoBoothFilter,
+) -> Vec<u32> {
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let Some(pixel_count) = width.checked_mul(height) else {
+        return Vec::new();
+    };
+    if src.len() < pixel_count {
+        return Vec::new();
+    }
+
+    let mut out = Vec::with_capacity(pixel_count);
+    match filter {
+        PhotoBoothFilter::Normal => {
+            for &px in &src[..pixel_count] {
+                out.push(px & 0x00FF_FFFF);
+            }
+        }
+        PhotoBoothFilter::MonoNoir => {
+            for &px in &src[..pixel_count] {
+                let lum = rgb_luma_bt601(px).clamp(0, 255);
+                // High-contrast quadratic S-curve in pure integer arithmetic.
+                let curved = if lum < 128 {
+                    (lum * lum * 2) / 256
+                } else {
+                    let inv = 255 - lum;
+                    255 - (inv * inv * 2) / 256
+                }
+                .clamp(0, 255) as u32;
+                out.push((curved << 16) | (curved << 8) | curved);
+            }
+        }
+        PhotoBoothFilter::WarmSunset => {
+            for &px in &src[..pixel_count] {
+                let r = ((px >> 16) & 0xFF) as i32;
+                let g = ((px >> 8) & 0xFF) as i32;
+                let b = (px & 0xFF) as i32;
+                let nr = (((r * 290) >> 8) + 28).clamp(0, 255) as u32;
+                let ng = (((g * 246) >> 8) + 10).clamp(0, 255) as u32;
+                let nb = (((b * 184) >> 8) - 16).clamp(0, 255) as u32;
+                out.push((nr << 16) | (ng << 8) | nb);
+            }
+        }
+        PhotoBoothFilter::CoolCyber => {
+            for &px in &src[..pixel_count] {
+                let r = ((px >> 16) & 0xFF) as i32;
+                let g = ((px >> 8) & 0xFF) as i32;
+                let b = (px & 0xFF) as i32;
+                let lum = (77 * r + 150 * g + 29 * b) >> 8;
+                let nr = if r > b {
+                    ((r * 268) >> 8) + 22
+                } else {
+                    (r * 190) >> 8
+                }
+                .clamp(0, 255) as u32;
+                let ng = (((g * 238) >> 8) + (255 - lum) / 8).clamp(0, 255) as u32;
+                let nb = (((b * 288) >> 8) + 36).clamp(0, 255) as u32;
+                out.push((nr << 16) | (ng << 8) | nb);
+            }
+        }
+        PhotoBoothFilter::XRay => {
+            for y in 0..height {
+                let row_off = y * width;
+                let down_off = if y + 1 < height { (y + 1) * width } else { row_off };
+                for x in 0..width {
+                    let rx = if x + 1 < width { x + 1 } else { x };
+                    let lum = rgb_luma_bt601(src[row_off + x]);
+                    let lum_r = rgb_luma_bt601(src[row_off + rx]);
+                    let lum_d = rgb_luma_bt601(src[down_off + x]);
+                    let inv = 255 - lum;
+                    let edge = ((lum - lum_r).abs() + (lum - lum_d).abs()).min(128);
+                    let tone = ((inv * 3) / 4 + edge).clamp(0, 255);
+                    let nr = ((tone * 140) >> 8).clamp(0, 255) as u32;
+                    let ng = ((tone * 218) >> 8).clamp(0, 255) as u32;
+                    let nb = (tone + 34).clamp(0, 255) as u32;
+                    out.push((nr << 16) | (ng << 8) | nb);
+                }
+            }
+        }
+        PhotoBoothFilter::Mirror => {
+            let half = width / 2;
+            for y in 0..height {
+                let row_off = y * width;
+                for x in 0..width {
+                    let src_x = if x < half { x } else { width - 1 - x };
+                    out.push(src[row_off + src_x] & 0x00FF_FFFF);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[derive(Clone)]
+struct PhotoBoothCapture {
+    path: String,
+    seq: u32,
+    filter: PhotoBoothFilter,
+    width: usize,
+    height: usize,
+    thumb_w: usize,
+    thumb_h: usize,
+    thumb_pixels: Vec<Color>,
+}
+
+struct PhotoBoothState {
+    filter: PhotoBoothFilter,
+    frame_seq: u32,
+    capture_seq: u32,
+    frame_w: usize,
+    frame_h: usize,
+    live_raw: Vec<u32>,
+    live_filtered_rgb: Vec<u32>,
+    live_colors: Vec<Color>,
+    cached_seq: u32,
+    cached_filter: PhotoBoothFilter,
+    flash_ticks: u8,
+    countdown_ticks: u8,
+    tick_accum: u8,
+    usb_cam_count: usize,
+    filmstrip: Vec<PhotoBoothCapture>,
+    selected_capture: Option<usize>,
+    last_saved_path: String,
+}
+
+impl PhotoBoothState {
+    fn new() -> Self {
+        Self {
+            filter: PhotoBoothFilter::Normal,
+            frame_seq: 0,
+            capture_seq: 0,
+            frame_w: PB_FRAME_W,
+            frame_h: PB_FRAME_H,
+            live_raw: Vec::new(),
+            live_filtered_rgb: Vec::new(),
+            live_colors: Vec::new(),
+            cached_seq: u32::MAX,
+            cached_filter: PhotoBoothFilter::Normal,
+            flash_ticks: 0,
+            countdown_ticks: 0,
+            tick_accum: 0,
+            usb_cam_count: 0,
+            filmstrip: Vec::new(),
+            selected_capture: None,
+            last_saved_path: String::new(),
+        }
+    }
+
+    fn ensure_live_frame(&mut self) {
+        if self.live_raw.is_empty() || self.cached_seq != self.frame_seq {
+            self.usb_cam_count = uvc_cam::probe_usb_cameras().len();
+            self.live_raw = uvc_cam::capture_live_preview_rgb(
+                self.frame_seq,
+                self.frame_w,
+                self.frame_h,
+            );
+            self.cached_seq = self.frame_seq;
+            self.rebuild_filtered_cache();
+        } else if self.cached_filter != self.filter {
+            self.rebuild_filtered_cache();
+        }
+    }
+
+    fn rebuild_filtered_cache(&mut self) {
+        let filtered = apply_photobooth_filter(
+            &self.live_raw,
+            self.frame_w,
+            self.frame_h,
+            self.filter,
+        );
+        self.live_colors.clear();
+        self.live_colors.reserve(filtered.len());
+        for &px in &filtered {
+            self.live_colors.push(Color::rgb(
+                ((px >> 16) & 0xFF) as u8,
+                ((px >> 8) & 0xFF) as u8,
+                (px & 0xFF) as u8,
+            ));
+        }
+        self.live_filtered_rgb = filtered;
+        self.cached_filter = self.filter;
+    }
+
+    fn set_filter(&mut self, filter: PhotoBoothFilter) {
+        if self.filter != filter {
+            self.filter = filter;
+            if !self.live_raw.is_empty() {
+                self.rebuild_filtered_cache();
+            }
+        }
+    }
+
+    fn cycle_filter(&mut self, delta: isize) {
+        let len = PhotoBoothFilter::ALL.len() as isize;
+        let cur = PhotoBoothFilter::ALL
+            .iter()
+            .position(|f| *f == self.filter)
+            .unwrap_or(0) as isize;
+        let next = ((cur + delta) % len + len) % len;
+        self.set_filter(PhotoBoothFilter::ALL[next as usize]);
+    }
+
+    fn capture_snapshot(&mut self, custom_path: Option<&str>) -> Result<String, &'static str> {
+        self.ensure_live_frame();
+        if self.live_filtered_rgb.len() < self.frame_w.saturating_mul(self.frame_h) {
+            return Err("Live UVC preview frame unavailable");
+        }
+        let next_seq = self.capture_seq.saturating_add(1);
+        let bmp = uvc_cam::capture_bmp24_snapshot(
+            next_seq,
+            self.frame_w,
+            self.frame_h,
+            &self.live_filtered_rgb,
+        );
+        if bmp.len() < 54 || !bmp.starts_with(b"BM") {
+            return Err("BMP24 snapshot encoding failed");
+        }
+
+        let canonical_path = if let Some(path) = custom_path {
+            let clean = path.trim_start_matches('/');
+            if let Some(slash) = clean.rfind('/') {
+                let dir = &clean[..slash];
+                if !dir.is_empty() {
+                    let _ = fs::mkdir(dir);
+                }
+            }
+            fs::write(clean, &bmp)?;
+            format!("/{}", clean)
+        } else {
+            let _ = fs::mkdir("home");
+            let _ = fs::mkdir("home/wmos");
+            let _ = fs::mkdir("home/wmos/Pictures");
+            let rel = format!("home/wmos/Pictures/PhotoBooth_{}.bmp", next_seq);
+            fs::write(&rel, &bmp)?;
+            if fs::is_disk_mounted() && !fs::is_disk_readonly() {
+                let _ = fs::mkdir("/disk/Pictures");
+                let disk_path = format!("/disk/Pictures/PhotoBooth_{}.bmp", next_seq);
+                let _ = fs::write(&disk_path, &bmp);
+            }
+            format!("/{}", rel)
+        };
+
+        self.capture_seq = next_seq;
+        let (tw, th, thumb_pixels) = downscale_rgb32_box(
+            self.frame_w,
+            self.frame_h,
+            &self.live_filtered_rgb,
+            64,
+            48,
+        );
+        self.filmstrip.push(PhotoBoothCapture {
+            path: canonical_path.clone(),
+            seq: next_seq,
+            filter: self.filter,
+            width: self.frame_w,
+            height: self.frame_h,
+            thumb_w: tw,
+            thumb_h: th,
+            thumb_pixels,
+        });
+        if self.filmstrip.len() > PB_MAX_FILMSTRIP {
+            self.filmstrip.remove(0);
+        }
+        self.selected_capture = Some(self.filmstrip.len().saturating_sub(1));
+        self.last_saved_path = canonical_path.clone();
+        self.flash_ticks = 6;
+        self.countdown_ticks = 3;
+        Ok(canonical_path)
+    }
+
+    fn tick(&mut self) -> bool {
+        let mut dirty = false;
+        if self.flash_ticks > 0 {
+            self.flash_ticks -= 1;
+            dirty = true;
+        }
+        if self.countdown_ticks > 0 && self.tick_accum % 4 == 0 {
+            self.countdown_ticks -= 1;
+            dirty = true;
+        }
+        self.tick_accum = self.tick_accum.wrapping_add(1);
+        if self.tick_accum % 3 == 0 {
+            self.frame_seq = self.frame_seq.wrapping_add(1);
+            self.ensure_live_frame();
+            dirty = true;
+        }
+        dirty
+    }
+}
+
+struct PhotoBoothLayout {
+    viewfinder: Rect,
+    filter_pills: [Rect; 6],
+    tray: Rect,
+    shutter_btn: Rect,
+    strip: Rect,
+}
+
+fn photobooth_layout(area: Rect) -> PhotoBoothLayout {
+    let pad = 12usize;
+    let inner_w = area.w.saturating_sub(pad * 2);
+    let tray_h = 84usize;
+    let pill_h = 26usize;
+    let vf_h = area.h.saturating_sub(tray_h + pill_h + 28).max(110);
+    let vf = Rect::new(area.x + pad, area.y + 8, inner_w, vf_h);
+
+    let pill_y = vf.bottom() + 6;
+    let pill_gap = 6usize;
+    let pill_w = inner_w.saturating_sub(pill_gap * 5) / 6;
+    let filter_pills = [
+        Rect::new(area.x + pad + 0 * (pill_w + pill_gap), pill_y, pill_w, pill_h),
+        Rect::new(area.x + pad + 1 * (pill_w + pill_gap), pill_y, pill_w, pill_h),
+        Rect::new(area.x + pad + 2 * (pill_w + pill_gap), pill_y, pill_w, pill_h),
+        Rect::new(area.x + pad + 3 * (pill_w + pill_gap), pill_y, pill_w, pill_h),
+        Rect::new(area.x + pad + 4 * (pill_w + pill_gap), pill_y, pill_w, pill_h),
+        Rect::new(area.x + pad + 5 * (pill_w + pill_gap), pill_y, pill_w, pill_h),
+    ];
+
+    let tray_y = pill_y + pill_h + 6;
+    let tray = Rect::new(area.x + pad, tray_y, inner_w, tray_h);
+    let shutter_sz = 50usize;
+    let shutter_btn = Rect::new(tray.x + 16, tray.y + (tray_h.saturating_sub(shutter_sz)) / 2 - 4, shutter_sz, shutter_sz);
+    let strip_x = tray.x + 86;
+    let strip = Rect::new(strip_x, tray.y + 8, tray.right().saturating_sub(strip_x + 10), tray_h.saturating_sub(16));
+
+    PhotoBoothLayout {
+        viewfinder: vf,
+        filter_pills,
+        tray,
+        shutter_btn,
+        strip,
+    }
+}
+
+// ============================================================================
 // Main AppleUtilsOverlay Struct & Public API
 // ============================================================================
 
@@ -3113,6 +3523,7 @@ pub struct AppleUtilsOverlay {
     disk: DiskUtilityState,
     archive: ArchiveState,
     timemachine: TimeMachineState,
+    photobooth: PhotoBoothState,
     status_hint: String,
 }
 
@@ -3133,7 +3544,8 @@ impl AppleUtilsOverlay {
             disk: DiskUtilityState::new(),
             archive: ArchiveState::new(),
             timemachine: TimeMachineState::new(),
-            status_hint: String::from("WMOS v74 Apple Media & Utilities Suite"),
+            photobooth: PhotoBoothState::new(),
+            status_hint: String::from("WMOS v84 Apple Media & Utilities Suite"),
         }
     }
 
@@ -3197,6 +3609,7 @@ impl AppleUtilsOverlay {
             }
             AppleUtilTab::Archive => self.archive.ensure_initialized(),
             AppleUtilTab::TimeMachine => self.timemachine.ensure_initialized(),
+            AppleUtilTab::PhotoBooth => self.photobooth.ensure_live_frame(),
         }
     }
 
@@ -3352,6 +3765,7 @@ impl AppleUtilsOverlay {
             AppleUtilTab::DiskUtility => self.draw_disk_utility(fb, area, pal, mouse_pos),
             AppleUtilTab::Archive => self.draw_archive(fb, area, pal, mouse_pos),
             AppleUtilTab::TimeMachine => self.draw_timemachine(fb, area, pal, mouse_pos),
+            AppleUtilTab::PhotoBooth => self.draw_photobooth(fb, area, pal, mouse_pos),
         }
 
         // 5. Bottom Status Bar
@@ -3379,11 +3793,186 @@ impl AppleUtilsOverlay {
             fb,
             panel.right().saturating_sub(156),
             sy + 6,
-            "F1-F6 Tabs | Esc Close",
+            "F1-F6/Tab | Esc Close",
             10,
             pal.text_muted,
             148,
         );
+    }
+
+    // ------------------------------------------------------------------------
+    // Draw Utility 7: Photo Booth (Live UVC Viewfinder + Filters + Filmstrip)
+    // ------------------------------------------------------------------------
+    fn draw_photobooth(
+        &mut self,
+        fb: &mut Framebuffer,
+        area: Rect,
+        pal: ThemePalette,
+        mouse_pos: (usize, usize),
+    ) {
+        self.photobooth.ensure_live_frame();
+        let lay = photobooth_layout(area);
+        let light = is_light_pal(pal);
+
+        // 1. Live camera viewfinder card (Apple Liquid Glass bezel)
+        fb.fill_rounded_rect_alpha(
+            lay.viewfinder.x,
+            lay.viewfinder.y,
+            lay.viewfinder.w,
+            lay.viewfinder.h,
+            12,
+            Color::rgb(12, 14, 20),
+            242,
+        );
+        fb.draw_rounded_rect_outline_alpha(
+            lay.viewfinder.x,
+            lay.viewfinder.y,
+            lay.viewfinder.w,
+            lay.viewfinder.h,
+            12,
+            if light { pal.accent } else { color::WHITE },
+            if light { 96 } else { 42 },
+        );
+
+        let vf_pad = 6usize;
+        let max_dw = lay.viewfinder.w.saturating_sub(vf_pad * 2);
+        let max_dh = lay.viewfinder.h.saturating_sub(vf_pad * 2);
+        let (dw, dh) = wallpaper::fit_dims_within(self.photobooth.frame_w, self.photobooth.frame_h, max_dw, max_dh);
+        let dx = lay.viewfinder.x + lay.viewfinder.w.saturating_sub(dw) / 2;
+        let dy = lay.viewfinder.y + lay.viewfinder.h.saturating_sub(dh) / 2;
+        if !self.photobooth.live_colors.is_empty() && dw > 0 && dh > 0 {
+            fb.blit_rgb_image(
+                dx,
+                dy,
+                dw,
+                dh,
+                self.photobooth.frame_w,
+                self.photobooth.frame_h,
+                &self.photobooth.live_colors,
+                1,
+            );
+            fb.draw_rect_outline(dx, dy, dw, dh, 1, Color::rgb(96, 108, 128));
+        }
+
+        // Top-left live HUD pill inside viewfinder
+        let cam_src = if self.photobooth.usb_cam_count > 0 {
+            format!("LIVE USB UVC ({}) • #{}", self.photobooth.usb_cam_count, self.photobooth.frame_seq)
+        } else {
+            format!("LIVE UVC • {} • #{}", self.photobooth.filter.short_label(), self.photobooth.frame_seq)
+        };
+        let hud_r = Rect::new(lay.viewfinder.x + 12, lay.viewfinder.y + 10, 178, 22);
+        fb.fill_rounded_rect_alpha(hud_r.x, hud_r.y, hud_r.w, hud_r.h, 11, Color::rgb(12, 16, 24), 192);
+        fb.draw_circle_aa(
+            (hud_r.x + 12) as isize * 2,
+            (hud_r.y + 11) as isize * 2,
+            7,
+            if (self.photobooth.frame_seq & 2) == 0 { Color::rgb(255, 68, 68) } else { Color::rgb(64, 214, 108) },
+        );
+        draw_text(fb, hud_r.x + 22, hud_r.y + 5, &cam_src, 10, color::WHITE, hud_r.w - 28);
+
+        // Shutter countdown badge (3-2-1) when recently triggered
+        if self.photobooth.countdown_ticks > 0 {
+            let cx = lay.viewfinder.x + lay.viewfinder.w / 2;
+            let cy = lay.viewfinder.y + lay.viewfinder.h / 2;
+            let badge = Rect::new(cx.saturating_sub(24), cy.saturating_sub(24), 48, 48);
+            fb.fill_rounded_rect_alpha(badge.x, badge.y, badge.w, badge.h, 24, Color::rgb(18, 22, 32), 205);
+            fb.draw_rounded_rect_outline_alpha(badge.x, badge.y, badge.w, badge.h, 24, color::WHITE, 180);
+            let num_s = format!("{}", self.photobooth.countdown_ticks);
+            draw_text_centered(fb, badge, &num_s, 18, color::WHITE);
+        }
+
+        // White shutter-flash overlay ramp
+        if self.photobooth.flash_ticks > 0 {
+            let alpha = ((self.photobooth.flash_ticks as u16) * 32).min(210) as u8;
+            fb.fill_rounded_rect_alpha(
+                lay.viewfinder.x + 2,
+                lay.viewfinder.y + 2,
+                lay.viewfinder.w.saturating_sub(4),
+                lay.viewfinder.h.saturating_sub(4),
+                10,
+                color::WHITE,
+                alpha,
+            );
+        }
+
+        // 2. Six clickable real-time filter pills
+        for (i, filter) in PhotoBoothFilter::ALL.iter().enumerate() {
+            let pr = lay.filter_pills[i];
+            let active = self.photobooth.filter == *filter;
+            let hovered = pr.contains(mouse_pos.0, mouse_pos.1);
+            let lbl = if pr.w < 92 { filter.short_label() } else { filter.label() };
+            draw_pill_btn(fb, pr, lbl, pal, active, active, hovered);
+        }
+
+        // 3. Bottom shutter & recent-captures filmstrip tray
+        let tray_bg = if light { Color::rgb(228, 233, 242) } else { Color::rgb(22, 26, 36) };
+        fb.fill_rounded_rect_alpha(lay.tray.x, lay.tray.y, lay.tray.w, lay.tray.h, 12, tray_bg, 224);
+        fb.draw_rounded_rect_outline_alpha(
+            lay.tray.x,
+            lay.tray.y,
+            lay.tray.w,
+            lay.tray.h,
+            12,
+            if light { pal.win_border } else { color::WHITE },
+            if light { 120 } else { 28 },
+        );
+
+        // Circular Apple Photo Booth shutter button
+        let scx = lay.shutter_btn.x + lay.shutter_btn.w / 2;
+        let scy = lay.shutter_btn.y + lay.shutter_btn.h / 2;
+        let sh_hover = lay.shutter_btn.contains(mouse_pos.0, mouse_pos.1);
+        fb.draw_circle_aa(scx as isize * 2, scy as isize * 2, 46, Color::rgb(245, 247, 252));
+        fb.draw_circle_aa(
+            scx as isize * 2,
+            scy as isize * 2,
+            38,
+            if sh_hover { Color::rgb(255, 86, 86) } else { Color::rgb(232, 56, 56) },
+        );
+        draw_text_centered(
+            fb,
+            Rect::new(lay.shutter_btn.x.saturating_sub(10), lay.shutter_btn.bottom() + 2, lay.shutter_btn.w + 20, 14),
+            "Snap",
+            10,
+            pal.text_muted,
+        );
+
+        // Filmstrip thumbnails
+        let thumb_w = 64usize;
+        let thumb_h = 48usize;
+        let gap = 8usize;
+        let max_vis = ((lay.strip.w + gap) / (thumb_w + gap)).max(1);
+        if self.photobooth.filmstrip.is_empty() {
+            draw_text_centered(
+                fb,
+                lay.strip,
+                "Press Space / Click Shutter to save BMP24 snapshot to Pictures",
+                11,
+                pal.text_muted,
+            );
+        } else {
+            let total = self.photobooth.filmstrip.len();
+            let start = total.saturating_sub(max_vis);
+            for (slot, idx) in (start..total).enumerate() {
+                let cap = &self.photobooth.filmstrip[idx];
+                let tx = lay.strip.x + slot * (thumb_w + gap);
+                let ty = lay.strip.y + 2;
+                let selected = self.photobooth.selected_capture == Some(idx);
+                fb.fill_rounded_rect_alpha(tx, ty, thumb_w, thumb_h, 4, Color::rgb(12, 14, 20), 235);
+                if cap.thumb_w > 0 && cap.thumb_h > 0 && !cap.thumb_pixels.is_empty() {
+                    fb.blit_rgb_image(tx, ty, thumb_w, thumb_h, cap.thumb_w, cap.thumb_h, &cap.thumb_pixels, 1);
+                }
+                fb.draw_rect_outline(
+                    tx,
+                    ty,
+                    thumb_w,
+                    thumb_h,
+                    if selected { 2 } else { 1 },
+                    if selected { pal.accent_bright } else { Color::rgb(112, 120, 138) },
+                );
+                let cap_lbl = format!("#{} {}", cap.seq, cap.filter.short_label());
+                draw_text(fb, tx + 2, ty + thumb_h + 3, &cap_lbl, 9, pal.text_muted, thumb_w);
+            }
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -4666,6 +5255,7 @@ impl AppleUtilsOverlay {
             AppleUtilTab::DiskUtility => self.click_disk(mx, my, area),
             AppleUtilTab::Archive => self.click_archive(mx, my, area),
             AppleUtilTab::TimeMachine => self.click_timemachine(mx, my, area),
+            AppleUtilTab::PhotoBooth => self.click_photobooth(mx, my, area),
         }
     }
 
@@ -5088,6 +5678,59 @@ impl AppleUtilsOverlay {
         AppleUtilAction::Redraw
     }
 
+    fn click_photobooth(&mut self, mx: usize, my: usize, area: Rect) -> AppleUtilAction {
+        self.photobooth.ensure_live_frame();
+        let lay = photobooth_layout(area);
+
+        // Shutter button click -> save filtered BMP24 snapshot immediately
+        if lay.shutter_btn.contains(mx, my) {
+            return match self.photobooth.capture_snapshot(None) {
+                Ok(path) => {
+                    self.photos.scanned = false;
+                    self.status_hint = format!("Saved Photo Booth snapshot -> {}", path);
+                    AppleUtilAction::Toast(
+                        String::from("Photo Booth"),
+                        format!("Saved {}", basename_of(&path)),
+                    )
+                }
+                Err(e) => AppleUtilAction::Toast(String::from("Photo Booth"), String::from(e)),
+            };
+        }
+
+        // Filter pills click
+        for (i, filter) in PhotoBoothFilter::ALL.iter().enumerate() {
+            if lay.filter_pills[i].contains(mx, my) {
+                self.photobooth.set_filter(*filter);
+                self.status_hint = format!("Photo Booth filter: {}", filter.label());
+                return AppleUtilAction::Redraw;
+            }
+        }
+
+        // Filmstrip thumbnail click
+        let thumb_w = 64usize;
+        let thumb_h = 48usize;
+        let gap = 8usize;
+        let max_vis = ((lay.strip.w + gap) / (thumb_w + gap)).max(1);
+        let total = self.photobooth.filmstrip.len();
+        let start = total.saturating_sub(max_vis);
+        for (slot, idx) in (start..total).enumerate() {
+            let tx = lay.strip.x + slot * (thumb_w + gap);
+            let ty = lay.strip.y + 2;
+            let tr = Rect::new(tx, ty, thumb_w, thumb_h + 14);
+            if tr.contains(mx, my) {
+                self.photobooth.selected_capture = Some(idx);
+                let cap = &self.photobooth.filmstrip[idx];
+                self.status_hint = format!(
+                    "Snapshot #{}: {} ({}x{}, {})",
+                    cap.seq, cap.path, cap.width, cap.height, cap.filter.label()
+                );
+                return AppleUtilAction::Redraw;
+            }
+        }
+
+        AppleUtilAction::Redraw
+    }
+
     pub fn handle_key(&mut self, ev: KeyEvent) -> AppleUtilAction {
         if !self.open {
             return AppleUtilAction::None;
@@ -5154,6 +5797,12 @@ impl AppleUtilsOverlay {
                 self.open(AppleUtilTab::TimeMachine);
                 AppleUtilAction::Redraw
             }
+            KeyEvent::Tab => {
+                let next_idx = (self.tab.index() + 1) % AppleUtilTab::ALL.len();
+                self.open(AppleUtilTab::ALL[next_idx]);
+                self.status_hint = format!("Switched to {}", self.tab.label());
+                AppleUtilAction::Redraw
+            }
             KeyEvent::Left => {
                 if self.tab == AppleUtilTab::Photos {
                     if let Some(lb) = self.photos.lightbox_idx {
@@ -5167,6 +5816,10 @@ impl AppleUtilsOverlay {
                 } else if self.tab == AppleUtilTab::Preview && self.preview.current_page > 0 {
                     self.preview.current_page -= 1;
                     self.preview.scroll_y = 0;
+                    return AppleUtilAction::Redraw;
+                } else if self.tab == AppleUtilTab::PhotoBooth {
+                    self.photobooth.cycle_filter(-1);
+                    self.status_hint = format!("Photo Booth filter: {}", self.photobooth.filter.label());
                     return AppleUtilAction::Redraw;
                 }
                 AppleUtilAction::None
@@ -5186,6 +5839,10 @@ impl AppleUtilsOverlay {
                 {
                     self.preview.current_page += 1;
                     self.preview.scroll_y = 0;
+                    return AppleUtilAction::Redraw;
+                } else if self.tab == AppleUtilTab::PhotoBooth {
+                    self.photobooth.cycle_filter(1);
+                    self.status_hint = format!("Photo Booth filter: {}", self.photobooth.filter.label());
                     return AppleUtilAction::Redraw;
                 }
                 AppleUtilAction::None
@@ -5215,6 +5872,19 @@ impl AppleUtilsOverlay {
             KeyEvent::Char(b' ') if self.tab == AppleUtilTab::VoiceMemos => {
                 self.voice.toggle_play();
                 AppleUtilAction::Redraw
+            }
+            KeyEvent::Char(b' ') | KeyEvent::Enter if self.tab == AppleUtilTab::PhotoBooth => {
+                match self.photobooth.capture_snapshot(None) {
+                    Ok(path) => {
+                        self.photos.scanned = false;
+                        self.status_hint = format!("Saved Photo Booth snapshot -> {}", path);
+                        AppleUtilAction::Toast(
+                            String::from("Photo Booth"),
+                            format!("Saved {}", basename_of(&path)),
+                        )
+                    }
+                    Err(e) => AppleUtilAction::Toast(String::from("Photo Booth"), String::from(e)),
+                }
             }
             KeyEvent::Ctrl(b'f') if self.tab == AppleUtilTab::Preview => {
                 self.preview.search_focused = true;
@@ -5276,6 +5946,7 @@ impl AppleUtilsOverlay {
                 self.timemachine.star_tick = self.timemachine.star_tick.wrapping_add(1);
                 (self.timemachine.star_tick % 12) == 0
             }
+            AppleUtilTab::PhotoBooth => self.photobooth.tick(),
             _ => false,
         }
     }
@@ -5525,6 +6196,134 @@ pub fn apple_utils_v74_selftest() -> bool {
 
     crate::serial_println!(
         "[wmos] apple_utils_v74 selftest ok photos=ok pdf_preview=ok voice_memos=ok disk_archive_tm=ok"
+    );
+    true
+}
+
+fn fnv1a_pixels(pixels: &[u32]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &px in pixels {
+        for b in px.to_le_bytes() {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+/// Wave 1 (`v84.0.0`) Photo Booth UVC viewfinder, 6 pure-integer filters, UI render,
+/// and BMP24 snapshot self-test.
+pub fn photobooth_uvc_gui_v84_selftest() -> bool {
+    const VF_W: usize = PB_FRAME_W;
+    const VF_H: usize = PB_FRAME_H;
+    const EXPECTED_PX: usize = VF_W * VF_H;
+
+    // 1. Capture live 96x72 UVC viewfinder pixels (`0x00RRGGBB`) and verify animation.
+    let live_f1 = uvc_cam::capture_live_preview_rgb(1, VF_W, VF_H);
+    let live_f5 = uvc_cam::capture_live_preview_rgb(5, VF_W, VF_H);
+    if live_f1.len() != EXPECTED_PX || live_f5.len() != EXPECTED_PX {
+        return false;
+    }
+    if live_f1.iter().any(|&px| (px & 0xFF00_0000) != 0) {
+        return false;
+    }
+    if fnv1a_pixels(&live_f1) == fnv1a_pixels(&live_f5) {
+        return false;
+    }
+
+    // 2. Apply all 6 PhotoBoothFilter modes and verify valid length + distinct checksums vs Normal.
+    let mut checksums = [0u64; 6];
+    for (i, filter) in PhotoBoothFilter::ALL.iter().enumerate() {
+        let filtered = apply_photobooth_filter(&live_f1, VF_W, VF_H, *filter);
+        if filtered.len() != EXPECTED_PX {
+            return false;
+        }
+        if filtered.iter().any(|&px| (px & 0xFF00_0000) != 0) {
+            return false;
+        }
+        checksums[i] = fnv1a_pixels(&filtered);
+    }
+    let normal_sum = checksums[0];
+    for i in 1..checksums.len() {
+        if checksums[i] == normal_sum {
+            return false;
+        }
+        for j in (i + 1)..checksums.len() {
+            if checksums[i] == checksums[j] {
+                return false;
+            }
+        }
+    }
+
+    // 3. Render the PhotoBooth tab into a scratch Framebuffer and verify shutter snapshot capture.
+    let w = 640usize;
+    let h = 420usize;
+    let mut vram = vec![0u32; w * h];
+    let info = FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: w,
+        height: h,
+        pitch: w * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(info);
+    let pal = Theme::Dark.palette();
+    let mut overlay = AppleUtilsOverlay::new();
+    overlay.open(AppleUtilTab::PhotoBooth);
+    overlay.photobooth.set_filter(PhotoBoothFilter::WarmSunset);
+    overlay.draw(&mut fb, w, h, pal, (320, 260));
+
+    let before_cnt = overlay.photobooth.filmstrip.len();
+    let probe_rel = "tmp/v84_photobooth_probe.bmp";
+    let Ok(saved_path) = overlay.photobooth.capture_snapshot(Some(probe_rel)) else {
+        return false;
+    };
+    let after_cnt = overlay.photobooth.filmstrip.len();
+    if after_cnt != before_cnt + 1 {
+        let _ = fs::remove(probe_rel);
+        return false;
+    }
+
+    let Some(bmp_bytes) = read_vfs_any(&saved_path) else {
+        let _ = fs::remove(probe_rel);
+        return false;
+    };
+    let expected_row_stride = (VF_W * 3 + 3) & !3;
+    let expected_bmp_len = 54 + expected_row_stride * VF_H;
+    let bmp_ok = bmp_bytes.len() == expected_bmp_len
+        && bmp_bytes.starts_with(b"BM")
+        && match productivity::decode_bmp24(&bmp_bytes) {
+            Ok((dw, dh, px)) => dw == VF_W && dh == VF_H && px.len() == EXPECTED_PX,
+            Err(_) => false,
+        };
+
+    // Re-render once with white shutter flash + filmstrip thumbnail present.
+    overlay.draw(&mut fb, w, h, pal, (320, 260));
+    let mut non_zero = 0usize;
+    for py in (0..h).step_by(8) {
+        for px in (0..w).step_by(8) {
+            if fb.get_pixel_raw(px, py) != 0 {
+                non_zero += 1;
+            }
+        }
+    }
+
+    // Clean up temporary probe file so RAMFS/disk remain spotless.
+    let _ = fs::remove(probe_rel);
+    overlay.close();
+
+    if !bmp_ok || non_zero < 200 {
+        return false;
+    }
+
+    crate::serial_println!(
+        "[wmos] photobooth_v84 selftest ok uvc_viewfinder=ok filters6=ok snapshot_bmp=ok"
     );
     true
 }

@@ -18,6 +18,24 @@
 
 ---
 
+## [v84.0.0] - 2026-12-26 (Wave 1 Async Non-Blocking Live-Web Browser + HTTP Chunked/Deflate/Brotli/RFC 6265 Cookies/@media/ext-JS, Live Desktop Wine64/APK/Wayland GUI Windows, Photo Booth 6-Filter UVC Camera & Live TCP :631 IPP/2.0 Spooler + .wmvm Chromium Bundle Manager)
+
+- **变更类型**：`feat` / `browser` / `gfx` / `desktop` / `camera` / `print` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - `B1-Async-Browser-LiveWeb`：`kernel/src/gfx/{browser,web_engine}.rs`、`kernel/src/net/cookie.rs`
+  - `B2-XPlatform-Desktop-Windows`：`kernel/src/gfx/{xplatform_win,mod,desktop}.rs`、`kernel/src/shell.rs`
+  - `B3-PhotoBooth-UVC-App`：`kernel/src/drivers/uvc_cam.rs`、`kernel/src/gfx/apple_utils.rs`
+  - `B4-IPP-Live-WMVM-Mgr`：`kernel/src/net/ipp_cups.rs`、`kernel/src/gfx/sys_overlays.rs`、`tools/wmos_chromium_bundle_mgr.py`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`.github/workflows/build.yml`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `84.0.0` / `26M8400`
+- **变更摘要**：
+  - **异步非阻塞现代浏览器协议长尾（`browser.rs`、`web_engine.rs`、`cookie.rs`）**：新增分帧 `AsyncNavJob` 非阻塞加载状态机与顶部 3px 进度条、`301/302/303/307/308` 多跳重定向、`chunked`/`deflate`/`zlib`/纯整数 RFC 7932 `Brotli` (`br`) 解码、完整 RFC 6265 Cookie Jar、视口 `@media` 过滤、外链 `<script src>` 与 `chrome://linux-vm` `.wmvm` 检查挂载页。
+  - **跨生态桌面活窗口（`xplatform_win.rs`、`desktop.rs`、`shell.rs`）**：新增 `XPlatformWindowManager` 在桌面原生渲染可拖动/聚焦/关闭并转发键鼠事件的 Win64 Wine GDI/D3D11 窗口、Android APK `SurfaceFlinger`/Binder 手机窗口与 Wayland `wl_shm`/`xdg_toplevel` 顶层窗口，打通访达双击 `.exe`/`.apk` 与 `wine-gui`/`apk-gui`/`wayland-win` 命令。
+  - **Photo Booth 6 滤镜相机、TCP `:631` IPP/2.0 打印与 `.wmvm` 工具（`uvc_cam.rs`、`apple_utils.rs`、`ipp_cups.rs`、`sys_overlays.rs`、`wmos_chromium_bundle_mgr.py`）**：新增 `AppleUtilTab::PhotoBooth` 实时相机（6 种纯整数滤镜、闪光胶片条与 BMP24 相册直存），打印弹窗接入 TCP `:631` HTTP/1.1 `POST /ipp/print` 与 `/tmp/spool/cups/` 假脱机队列，新增 `WMVMBND1` 校验和扩展镜像打包器与 `h33_v84` 聚合自检。
+- **验证结果**：
+  - 本地双架构门禁、8 阶段云端 CI 与 6 屏视觉终审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+
+---
+
 ## [v83.0.0] - 2026-12-26 (Wave 3 Linux glibc/musl PT_INTERP + Ring-3 vDSO + Binary Wayland Compositor, Deep Win64 Wine Multi-DLL GDI/D3D11 + Android ART/Binder/SurfaceFlinger, Multi-Core Lockless Epoch-RCU/SeqLock/IrqWaitQueue & Dual-Arch wmos-core 24-App Suite + Microsoft UEFI CA .sbat/TPM2 Kit)
 
 - **变更类型**：`feat` / `user` / `wayland` / `wine` / `android` / `smp` / `arm64` / `core` / `security` / `build` / `ci` / `docs`

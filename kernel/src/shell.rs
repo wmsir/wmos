@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-pub(crate) const COMMANDS: [&str; 209] = [
+pub(crate) const COMMANDS: [&str; 212] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -61,6 +61,7 @@ pub(crate) const COMMANDS: [&str; 209] = [
     "controlcenter", "winget", "chrome", "google-chrome", "qq", "chat", "js", "qjs", "node",
     "useradd", "userdel", "passwd", "su", "sudo", "lock", "audit", "keychain", "privacy", "superdev",
     "airdrop", "drop", "ime", "microvm", "prefs", "pe-run", "wine-lite", "apk-run",
+    "wine-gui", "apk-gui", "wayland-win",
 ];
 
 pub(crate) const EXTRA_BUILTINS: [&str; 6] = ["spotlight", "ffprobe", "echo", "clear", "reboot", "poweroff"];
@@ -192,7 +193,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v83.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v84.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1881,13 +1882,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        format!("WMOS {} 83.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat", host),
+                        format!("WMOS {} 84.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat", host),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("83.0.0"), color::TERM_GREEN));
+                    out.push((String::from("84.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1898,8 +1899,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 83.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M8300"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 84.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M8400"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -2160,6 +2161,9 @@ impl TerminalState {
             "prefs" => "prefs [show|set <key> <value>|reset|selftest] - persistent system preferences (/disk/wmos-prefs.cfg)",
                     "pe-run" | "wine-lite" => "pe-run <--demo [msg]|--emit-demo <path>|--selftest|<file.exe> [args...]> - Windows PE32+ (.exe) Win32 container (alias: wine-lite)",
                     "apk-run" => "apk-run <--demo [pkg] [banner]|--emit-demo <path>|--selftest|<file.apk>> - Android .apk/classes.dex Dalvik container sandbox",
+                    "wine-gui" => "wine-gui [path.exe] - open live Win64 Wine64 GUI window (USER32/GDI32 + D3D11 SwapChain)",
+                    "apk-gui" => "apk-gui [path.apk] - open live Android APK phone window (SurfaceFlinger + Binder IPC)",
+                    "wayland-win" => "wayland-win [title] - open live Wayland wl_shm/xdg_toplevel native client window",
                     "mediainfo" | "ffprobe" => "mediainfo <path> - probe container, video/audio codec, resolution, fps & duration",
                     "codec" => "codec [list|install <id>|install-file <elf> <id>|pull <url> <id>|rm <id>] - manage Ring-3 codec plugins",
                     _ => "POSIX + macOS + Rust no_std microkernel shell; supports |, >, >>, ;, &&, $VAR, ~",
@@ -2175,7 +2179,7 @@ impl TerminalState {
                 let host = crate::prefs::get().hostname;
                 out.push((format!("  __      ____  __  ___  ___   | wmos@{}", host), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v83.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v84.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2662,7 +2666,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v83.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v84.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2804,7 +2808,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v83.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v84.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2868,7 +2872,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v83.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v84.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -3561,7 +3565,7 @@ impl TerminalState {
                         let ok = crate::gfx::apps::text_editor_v70_selftest();
                         out.push((
                             format!(
-                                "TextEdit Pro v83.0.0 selftest: {}",
+                                "TextEdit Pro v84.0.0 selftest: {}",
                                 if ok { "PASS" } else { "FAIL" }
                             ),
                             if ok { color::TERM_GREEN } else { color::DOT_RED },
@@ -6255,7 +6259,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = crate::prefs::get().hostname;
                         let mut body = format!(
-                            "# WMOS v83.0.0 System Backup\nVERSION=83.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v84.0.0 System Backup\nVERSION=84.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -8038,6 +8042,90 @@ impl TerminalState {
                                 return (out, false, ShellAction::None);
                             }
                         }
+                    }
+                }
+            }
+            "wine-gui" => {
+                let raw_path = args.first().map(|s| s.as_str()).unwrap_or("");
+                let target = if raw_path.is_empty() {
+                    String::new()
+                } else {
+                    self.resolve_path(raw_path)
+                };
+                match crate::gfx::xplatform_win::open_wine_gui_global(&target) {
+                    Ok(win_id) => {
+                        let label = if target.is_empty() {
+                            "demo_win64.exe"
+                        } else {
+                            target.as_str()
+                        };
+                        out.push((
+                            format!("Opened Win64 Wine64 GUI window #{} ({})", win_id, label),
+                            color::TERM_GREEN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] wine-gui ok id={} path={}",
+                            win_id,
+                            label
+                        );
+                    }
+                    Err(e) => {
+                        out.push((format!("wine-gui: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "apk-gui" => {
+                let raw_path = args.first().map(|s| s.as_str()).unwrap_or("");
+                let target = if raw_path.is_empty() {
+                    String::new()
+                } else {
+                    self.resolve_path(raw_path)
+                };
+                match crate::gfx::xplatform_win::open_apk_gui_global(&target) {
+                    Ok(win_id) => {
+                        let label = if target.is_empty() {
+                            "com.wmos.android"
+                        } else {
+                            target.as_str()
+                        };
+                        out.push((
+                            format!("Opened Android APK phone window #{} ({})", win_id, label),
+                            color::TERM_GREEN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] apk-gui ok id={} path={}",
+                            win_id,
+                            label
+                        );
+                    }
+                    Err(e) => {
+                        out.push((format!("apk-gui: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
+                    }
+                }
+            }
+            "wayland-win" => {
+                let title = if args.is_empty() {
+                    String::from("Wayland Client")
+                } else {
+                    args.join(" ")
+                };
+                match crate::gfx::xplatform_win::open_wayland_window_global(&title) {
+                    Ok(win_id) => {
+                        out.push((
+                            format!("Opened Wayland native client window #{} (\"{}\")", win_id, title),
+                            color::TERM_GREEN,
+                        ));
+                        crate::serial_println!(
+                            "[wmos] wayland-win ok id={} title=\"{}\"",
+                            win_id,
+                            title
+                        );
+                    }
+                    Err(e) => {
+                        out.push((format!("wayland-win: {}", e), color::DOT_RED));
+                        return (out, false, ShellAction::None);
                     }
                 }
             }
@@ -10594,7 +10682,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v83.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v84.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

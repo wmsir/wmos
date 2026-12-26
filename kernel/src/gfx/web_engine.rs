@@ -992,11 +992,233 @@ struct CssRule {
     declarations: Vec<CssDeclaration>,
 }
 
+/// Live viewport and color-scheme context used to evaluate CSS `@media` queries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewportMediaContext {
+    pub width: usize,
+    pub height: usize,
+    pub dark_mode: bool,
+}
+
+impl Default for ViewportMediaContext {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 800,
+            dark_mode: false,
+        }
+    }
+}
+
+fn parse_media_len_px(raw: &str) -> Option<usize> {
+    let t = raw.trim().to_ascii_lowercase();
+    if t == "0" {
+        return Some(0);
+    }
+    if let Some(num) = t.strip_suffix("px") {
+        return num.trim().parse::<usize>().ok();
+    }
+    if let Some(num) = t.strip_suffix("rem").or_else(|| t.strip_suffix("em")) {
+        return num.trim().parse::<usize>().ok().map(|v| v.saturating_mul(16));
+    }
+    None
+}
+
+fn eval_media_feature(feat: &str, ctx: ViewportMediaContext) -> bool {
+    let inner = feat.trim().trim_start_matches('(').trim_end_matches(')').trim();
+    let Some((raw_k, raw_v)) = inner.split_once(':') else {
+        return false;
+    };
+    let k = raw_k.trim().to_ascii_lowercase();
+    let v = raw_v.trim().to_ascii_lowercase();
+    match k.as_str() {
+        "max-width" => parse_media_len_px(&v).map_or(false, |px| ctx.width <= px),
+        "min-width" => parse_media_len_px(&v).map_or(false, |px| ctx.width >= px),
+        "max-height" => parse_media_len_px(&v).map_or(false, |px| ctx.height <= px),
+        "min-height" => parse_media_len_px(&v).map_or(false, |px| ctx.height >= px),
+        "prefers-color-scheme" => match v.as_str() {
+            "dark" => ctx.dark_mode,
+            "light" => !ctx.dark_mode,
+            _ => false,
+        },
+        "orientation" => match v.as_str() {
+            "landscape" => ctx.width >= ctx.height,
+            "portrait" => ctx.height > ctx.width,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn split_media_and_terms(branch: &str) -> Vec<&str> {
+    let bytes = branch.as_bytes();
+    let len = bytes.len();
+    let mut terms = Vec::new();
+    let mut start = 0usize;
+    let mut paren_depth = 0usize;
+    let mut i = 0usize;
+    while i < len {
+        let b = bytes[i];
+        if b == b'(' {
+            paren_depth += 1;
+            i += 1;
+        } else if b == b')' {
+            paren_depth = paren_depth.saturating_sub(1);
+            i += 1;
+        } else if paren_depth == 0
+            && i + 3 <= len
+            && bytes[i..i + 3].eq_ignore_ascii_case(b"and")
+            && (i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b')')
+            && (i + 3 == len || bytes[i + 3].is_ascii_whitespace() || bytes[i + 3] == b'(')
+        {
+            let seg = branch[start..i].trim();
+            if !seg.is_empty() {
+                terms.push(seg);
+            }
+            i += 3;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    let tail = branch[start..].trim();
+    if !tail.is_empty() {
+        terms.push(tail);
+    }
+    terms
+}
+
+fn eval_single_media_query(raw: &str, ctx: ViewportMediaContext) -> bool {
+    let mut q = raw.trim();
+    if q.is_empty() {
+        return true;
+    }
+    let mut negate = false;
+    if q.len() >= 4 && q[..4].eq_ignore_ascii_case("not ") {
+        negate = true;
+        q = q[4..].trim();
+    } else if q.len() >= 5 && q[..5].eq_ignore_ascii_case("only ") {
+        q = q[5..].trim();
+    }
+    let terms = split_media_and_terms(q);
+    if terms.is_empty() {
+        return false;
+    }
+    let mut ok = true;
+    for term in terms {
+        let t = term.trim();
+        let matched = if t.starts_with('(') && t.ends_with(')') {
+            eval_media_feature(t, ctx)
+        } else {
+            let low = t.to_ascii_lowercase();
+            matches!(low.as_str(), "all" | "screen")
+        };
+        if !matched {
+            ok = false;
+            break;
+        }
+    }
+    if negate { !ok } else { ok }
+}
+
+/// Evaluates a pure-integer CSS `@media` query list (comma OR, `and` combinator, `not`/`only`).
+/// Supports `screen`, `all`, `(max-width: Npx)`, `(min-width: Npx)`, `(max-height: Npx)`,
+/// `(min-height: Npx)`, `(prefers-color-scheme: dark|light)`, and `(orientation: ...)`.
+pub fn eval_media_query(query: &str, ctx: ViewportMediaContext) -> bool {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let mut any = false;
+    let bytes = trimmed.as_bytes();
+    let mut start = 0usize;
+    let mut paren_depth = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'(' {
+            paren_depth += 1;
+        } else if b == b')' {
+            paren_depth = paren_depth.saturating_sub(1);
+        } else if b == b',' && paren_depth == 0 {
+            if eval_single_media_query(&trimmed[start..i], ctx) {
+                any = true;
+                break;
+            }
+            start = i + 1;
+        }
+    }
+    if !any {
+        any = eval_single_media_query(&trimmed[start..], ctx);
+    }
+    any
+}
+
+fn split_at_rule_header_and_body(cleaned: &str, start: usize) -> Option<(&str, &str, usize)> {
+    let bytes = cleaned.as_bytes();
+    let len = bytes.len();
+    let mut i = start;
+    let mut quote: u8 = 0;
+    while i < len {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            quote = b;
+            i += 1;
+        } else if b == b';' {
+            return None;
+        } else if b == b'{' {
+            let header = cleaned[start..i].trim();
+            i += 1;
+            let body_start = i;
+            let mut depth = 1usize;
+            while i < len && depth > 0 {
+                let bb = bytes[i];
+                if quote != 0 {
+                    if bb == b'\\' && i + 1 < len {
+                        i += 2;
+                        continue;
+                    }
+                    if bb == quote {
+                        quote = 0;
+                    }
+                    i += 1;
+                    continue;
+                } else if bb == b'"' || bb == b'\'' {
+                    quote = bb;
+                } else if bb == b'{' {
+                    depth += 1;
+                } else if bb == b'}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        let body = &cleaned[body_start..i];
+                        return Some((header, body, i + 1));
+                    }
+                }
+                i += 1;
+            }
+            return Some((header, &cleaned[body_start..len], len));
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
 /// Parsed CSS3 stylesheet containing ordered rule blocks.
 #[allow(dead_code)]
 #[derive(Clone, Debug, Default)]
 pub struct Stylesheet {
     rules: Vec<CssRule>,
+    viewport: ViewportMediaContext,
 }
 
 fn strip_css_comments(css: &str) -> String {
@@ -1220,10 +1442,13 @@ fn strip_important_suffix(val: &str) -> Option<&str> {
 }
 
 impl Stylesheet {
-    /// Creates an empty stylesheet.
+    /// Creates an empty stylesheet with default viewport `(1280, 800, light)`.
     #[allow(dead_code)]
     pub fn new() -> Self {
-        Self { rules: Vec::new() }
+        Self {
+            rules: Vec::new(),
+            viewport: ViewportMediaContext::default(),
+        }
     }
 
     /// Parses CSS3 stylesheet rules (`selector { prop: val; }`).
@@ -1231,6 +1456,21 @@ impl Stylesheet {
     pub fn parse_css(css: &str) -> Self {
         let mut sheet = Self::new();
         sheet.append_css(css);
+        sheet
+    }
+
+    /// Parses CSS3 stylesheet rules evaluating `@media` queries against the live viewport.
+    #[allow(dead_code)]
+    pub fn parse_css_for_viewport(css: &str, width: usize, height: usize, dark_mode: bool) -> Self {
+        let mut sheet = Self {
+            rules: Vec::new(),
+            viewport: ViewportMediaContext {
+                width,
+                height,
+                dark_mode,
+            },
+        };
+        sheet.append_css_depth(css, 0);
         sheet
     }
 
@@ -1244,6 +1484,32 @@ impl Stylesheet {
     /// Appends additional CSS rules into this stylesheet.
     #[allow(dead_code)]
     pub fn append_css(&mut self, css: &str) {
+        self.append_css_depth(css, 0);
+    }
+
+    /// Appends CSS rules while evaluating `@media` blocks against an explicit viewport context.
+    #[allow(dead_code)]
+    pub fn append_css_for_viewport(
+        &mut self,
+        css: &str,
+        width: usize,
+        height: usize,
+        dark_mode: bool,
+    ) {
+        let prev = self.viewport;
+        self.viewport = ViewportMediaContext {
+            width,
+            height,
+            dark_mode,
+        };
+        self.append_css_depth(css, 0);
+        self.viewport = prev;
+    }
+
+    fn append_css_depth(&mut self, css: &str, recursion_depth: usize) {
+        if recursion_depth > 4 {
+            return;
+        }
         let cleaned = strip_css_comments(css);
         let bytes = cleaned.as_bytes();
         let len = bytes.len();
@@ -1257,8 +1523,22 @@ impl Stylesheet {
                 break;
             }
 
-            // Skip @-rules safely (e.g. @charset ...; or @media ... { ... })
+            // Evaluate @media blocks against the active viewport; skip other @-rules safely.
             if bytes[i] == b'@' {
+                if let Some((hdr, body, next_i)) = split_at_rule_header_and_body(&cleaned, i) {
+                    let is_media = hdr.len() >= 6
+                        && hdr[..6].eq_ignore_ascii_case("@media")
+                        && (hdr.len() == 6
+                            || hdr.as_bytes()[6].is_ascii_whitespace()
+                            || hdr.as_bytes()[6] == b'(');
+                    if is_media {
+                        if eval_media_query(&hdr[6..], self.viewport) {
+                            self.append_css_depth(body, recursion_depth + 1);
+                        }
+                    }
+                    i = next_i;
+                    continue;
+                }
                 let mut depth = 0usize;
                 while i < len {
                     if bytes[i] == b';' && depth == 0 {
@@ -3388,7 +3668,7 @@ fn verify_web_dom_storage_v76() -> bool {
     gh_rep.recommend_linux_chrome && feishu_rep.recommend_linux_chrome && wx_rep.recommend_linux_chrome
 }
 
-/// Unified WMOS v83.0.0 self-test covering Web Engine v7 (DOM/Storage/SPA),
+/// Unified WMOS v84.0.0 self-test covering Web Engine v7 (DOM/Storage/SPA),
 /// Cloud E2EE Multi-Domain Sync, and Signed App Store Dependency Resolver & Upgrades.
 #[allow(dead_code)]
 pub fn web_cloud_store_v76_selftest() -> bool {
@@ -3673,6 +3953,7 @@ struct BrowserCssRule {
 #[derive(Clone, Debug, Default)]
 pub struct BrowserCssEngine {
     rules: Vec<BrowserCssRule>,
+    viewport: ViewportMediaContext,
 }
 
 fn parse_nth_child_expr(raw: &str) -> Option<(i32, i32)> {
@@ -5251,9 +5532,48 @@ pub fn sort_indices_by_z_index(z_list: &[(usize, i32)]) -> Vec<usize> {
 }
 
 impl BrowserCssEngine {
-    /// Creates an empty browser CSS cascade engine.
+    /// Creates an empty browser CSS cascade engine with default viewport `(1280, 800, light)`.
     pub fn new() -> Self {
-        Self { rules: Vec::new() }
+        Self {
+            rules: Vec::new(),
+            viewport: ViewportMediaContext::default(),
+        }
+    }
+
+    /// Creates a CSS cascade engine configured for an explicit live `(width, height, dark_mode)` viewport.
+    #[allow(dead_code)]
+    pub fn new_for_viewport(width: usize, height: usize, dark_mode: bool) -> Self {
+        Self {
+            rules: Vec::new(),
+            viewport: ViewportMediaContext {
+                width,
+                height,
+                dark_mode,
+            },
+        }
+    }
+
+    /// Updates the viewport context used for subsequent `@media` evaluations.
+    #[allow(dead_code)]
+    pub fn set_viewport(&mut self, width: usize, height: usize, dark_mode: bool) {
+        self.viewport = ViewportMediaContext {
+            width,
+            height,
+            dark_mode,
+        };
+    }
+
+    /// Parses CSS with `@media` rules evaluated against an explicit `(width, height, dark_mode)` context.
+    #[allow(dead_code)]
+    pub fn add_css_for_viewport(&mut self, css: &str, width: usize, height: usize, dark_mode: bool) {
+        let prev = self.viewport;
+        self.viewport = ViewportMediaContext {
+            width,
+            height,
+            dark_mode,
+        };
+        self.add_css_depth(css, 0);
+        self.viewport = prev;
     }
 
     /// Sorts `(index, z_index)` pairs in stable ascending painter's-algorithm stacking context order.
@@ -5264,11 +5584,16 @@ impl BrowserCssEngine {
 
     /// Parses and appends CSS stylesheet rules up to the bounded 512-rule cap.
     ///
-    /// Strips `/* ... */` comments, safely skips `@media`/`@keyframes`/`@font-face` blocks
-    /// without losing subsequent rules, splits comma selectors, and indexes tag, `.class`,
-    /// `#id`, `tag.class`, pseudo-classes, pseudo-elements, and descendant tail selectors.
+    /// Strips `/* ... */` comments, evaluates `@media` blocks against the live viewport context,
+    /// safely skips `@keyframes`/`@font-face`/`@import`/`@charset` blocks without losing subsequent
+    /// rules, splits comma selectors, and indexes tag, `.class`, `#id`, `tag.class`, pseudo-classes,
+    /// pseudo-elements, and descendant tail selectors.
     pub fn add_css(&mut self, css: &str) {
-        if self.rules.len() >= MAX_BROWSER_CSS_RULES || css.is_empty() {
+        self.add_css_depth(css, 0);
+    }
+
+    fn add_css_depth(&mut self, css: &str, recursion_depth: usize) {
+        if recursion_depth > 4 || self.rules.len() >= MAX_BROWSER_CSS_RULES || css.is_empty() {
             return;
         }
         let cleaned = strip_css_comments(css);
@@ -5284,8 +5609,23 @@ impl BrowserCssEngine {
                 break;
             }
 
-            // Safely skip @-rules (@media, @keyframes, @font-face, @import, @charset, etc.)
+            // Evaluate @media blocks against the live viewport; skip other @-rules safely.
             if bytes[i] == b'@' {
+                if let Some((hdr, body, next_i)) = split_at_rule_header_and_body(&cleaned, i) {
+                    let is_media = hdr.len() >= 6
+                        && hdr[..6].eq_ignore_ascii_case("@media")
+                        && (hdr.len() == 6
+                            || hdr.as_bytes()[6].is_ascii_whitespace()
+                            || hdr.as_bytes()[6] == b'(');
+                    if is_media {
+                        let cond = &hdr[6..];
+                        if eval_media_query(cond, self.viewport) {
+                            self.add_css_depth(body, recursion_depth + 1);
+                        }
+                    }
+                    i = next_i;
+                    continue;
+                }
                 let mut depth = 0usize;
                 let mut quote: u8 = 0;
                 while i < len {
@@ -6783,7 +7123,7 @@ pub fn ws_decode_frame(buf: &[u8]) -> Option<(WsFrame, usize)> {
     ))
 }
 
-/// Deterministic WMOS v83.0.0 self-test covering Blink/Servo-grade CSS custom properties,
+/// Deterministic WMOS v84.0.0 self-test covering Blink/Servo-grade CSS custom properties,
 /// sticky/z-index stacking, structural & hover pseudo-classes, `::before`/`::after`,
 /// `box-shadow`, `linear-gradient`, `MutationObserverHub`, `compute_viewport_intersections`,
 /// `IndexedDbStore`, `SessionStorageStore`, and RFC 6455 `WebSocket` handshake & codec.
@@ -7004,7 +7344,7 @@ pub fn web_spa_css_v78_selftest() -> bool {
 }
 
 // ============================================================================
-// 8. Wave 1 (v83.0.0) Non-VT-x Modern Web Engine Core:
+// 8. Wave 1 (v84.0.0) Non-VT-x Modern Web Engine Core:
 //    Q16.16 Fixed-Point CSS calc() + Nested Flex/Grid Box-Tree Solver
 // ============================================================================
 
@@ -10404,6 +10744,122 @@ impl NativeSpaRuntime {
         rt
     }
 
+    /// Parses an HTML5 document and executes both external `<script src="...">` subresources
+    /// (fetched via `fetcher`, bounded by `max_scripts` and loop-guarded) and inline `<script>`
+    /// blocks in document order against the live DOM.
+    pub fn from_html_with_external_scripts<F>(
+        html: &str,
+        max_scripts: usize,
+        mut fetcher: F,
+    ) -> Self
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        let doc = DomDocument::parse_html(html);
+        let mut rt = Self::new(doc);
+        let mut wasm_scripts: Vec<(String, String)> = Vec::new();
+        let mut js_scripts: Vec<String> = Vec::new();
+        let mut seen_srcs: Vec<String> = Vec::new();
+        let mut fetched_count = 0usize;
+
+        for nid in rt.doc.preorder_nodes() {
+            if let DomNodeKind::Element {
+                ref tag,
+                ref id,
+                ref attrs,
+                ..
+            } = rt.doc.nodes[nid].kind
+            {
+                if tag != "script" {
+                    continue;
+                }
+                let stype = attrs
+                    .iter()
+                    .find(|(k, _)| k == "type")
+                    .map(|(_, v)| to_ascii_lower(v.trim()))
+                    .unwrap_or_default();
+                let is_js = stype.is_empty()
+                    || stype == "text/javascript"
+                    || stype == "application/javascript"
+                    || stype == "module";
+                if let Some((_, raw_src)) = attrs.iter().find(|(k, v)| k == "src" && !v.trim().is_empty()) {
+                    let src = raw_src.trim();
+                    let low = to_ascii_lower(src);
+                    if !is_js
+                        || low.starts_with("javascript:")
+                        || low.starts_with("data:")
+                        || fetched_count >= max_scripts
+                        || seen_srcs.iter().any(|s| s == src)
+                    {
+                        continue;
+                    }
+                    seen_srcs.push(String::from(src));
+                    fetched_count += 1;
+                    if let Some(code) = fetcher(src) {
+                        if !code.trim().is_empty() {
+                            js_scripts.push(code);
+                        }
+                    }
+                    continue;
+                }
+                let body = rt.doc.text_content(nid);
+                if body.trim().is_empty() {
+                    continue;
+                }
+                if stype == "application/wasm" {
+                    wasm_scripts.push((id.clone(), body));
+                } else if is_js {
+                    js_scripts.push(body);
+                }
+            }
+        }
+
+        for (wid, raw_b64) in wasm_scripts {
+            if let Some(bytes) = decode_wasm_source_text(&raw_b64) {
+                if let Ok(midx) = rt.instantiate_wasm(&bytes) {
+                    if !wid.is_empty() {
+                        rt.named_wasm.push((wid, midx));
+                    }
+                }
+            }
+        }
+
+        for script in js_scripts {
+            let _ = rt.eval_script(&script);
+        }
+        rt
+    }
+
+    /// Extracts deduplicated external `<script src="...">` URLs from the document (bounded by `max_count`).
+    #[allow(dead_code)]
+    pub fn extract_external_script_srcs(&self, max_count: usize) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for nid in self.doc.preorder_nodes() {
+            if out.len() >= max_count {
+                break;
+            }
+            if let DomNodeKind::Element {
+                ref tag, ref attrs, ..
+            } = self.doc.nodes[nid].kind
+            {
+                if tag != "script" {
+                    continue;
+                }
+                if let Some((_, raw_src)) = attrs.iter().find(|(k, v)| k == "src" && !v.trim().is_empty()) {
+                    let src = raw_src.trim();
+                    let low = to_ascii_lower(src);
+                    if low.starts_with("javascript:") || low.starts_with("data:") {
+                        continue;
+                    }
+                    if !out.iter().any(|s| s == src) {
+                        out.push(String::from(src));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Compiles and stores a raw `\0asm` WebAssembly 1.0 MVP binary module via `crate::user::wasm`.
     pub fn instantiate_wasm(&mut self, wasm_bytes: &[u8]) -> Result<usize, &'static str> {
         let module = crate::user::wasm::WasmModule::parse(wasm_bytes)?;
@@ -12932,10 +13388,10 @@ fn verify_stun_wire_packet(pkt: &[u8], ice_pwd: &[u8]) -> Result<StunParsedMsg, 
 }
 
 // ============================================================================
-// 12. Wave 1 (v83.0.0) End-to-End Native Web Engine Self-Test
+// 12. Wave 1 (v84.0.0) End-to-End Native Web Engine Self-Test
 // ============================================================================
 
-/// Runs deterministic Wave 1 (`v83.0.0`) Non-VT-x Native Modern Web Engine self-tests:
+/// Runs deterministic Wave 1 (`v84.0.0`) Non-VT-x Native Modern Web Engine self-tests:
 /// 1. Nested 2D CSS Flexbox + Grid (`repeat(3, 1fr)` & `auto-fit minmax`) + Q16.16 `calc(100% - 24px)`,
 /// 2. Live `<script>` DOM runtime + `addEventListener('click')` + `requestAnimationFrame` + `WebAssembly.instantiate` via `crate::user::wasm`,
 /// 3. `<canvas>` `WebGlLiteContext` Q16.16 `Mat4Q16` Z-buffered 3D triangle shader & RGBA texture pipeline,

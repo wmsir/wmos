@@ -1,4 +1,4 @@
-//! Wave 1 (`v83.0.0`) Apple Daily-Driver Suite: Mail, Contacts, Weather, and Maps.
+//! Wave 1 (`v84.0.0`) Apple Daily-Driver Suite: Mail, Contacts, Weather, and Maps.
 //!
 //! Pure-integer `#![no_std]` Apple Liquid Glass Unified Workspace Window hosting four
 //! deeply interactive desktop apps with zero floating-point arithmetic:
@@ -765,7 +765,7 @@ Ready for final QEMU verification.";
 
         let seed5 = "From: User <user@wmos.dev>\r\n\
 To: Team <team@wmos.dev>\r\n\
-Subject: Release Notes Draft (v83.0.0)\r\n\
+Subject: Release Notes Draft (v84.0.0)\r\n\
 Date: Draft\r\n\
 Message-ID: <wmos-draft-005@wmos.dev>\r\n\
 \r\n\
@@ -5158,7 +5158,7 @@ pub fn apple_suite_v74_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 3 (`v83.0.0`): Real Internet Protocols for Built-In Apps
+// Wave 3 (`v84.0.0`): Real Internet Protocols for Built-In Apps
 // 1. Mail: RFC 5321 SMTP + RFC 3501 IMAP4rev1 Wire Protocol Engine
 // 2. Weather: Live Open-Meteo HTTPS JSON Client + VFS Cache Fallback
 // 3. Maps: Pure-Integer Slippy-Map XYZ / OpenStreetMap Tile Resolver & 16-Tile LRU Cache
@@ -6790,7 +6790,7 @@ fn blit_rgba_tile_clipped(fb: &mut Framebuffer, img: &crate::gfx::png::RgbaImage
     }
 }
 
-/// Wave 3 (`v83.0.0`) comprehensive protocol self-test covering:
+/// Wave 3 (`v84.0.0`) comprehensive protocol self-test covering:
 /// 1. Mail RFC 5321 SMTP state machine + Base64 `AUTH PLAIN` + leading-dot stuffing (`..`)
 ///    and RFC 3501 IMAP4rev1 tagged literal `{N}` `FETCH` -> `MailApp` inbox message import.
 /// 2. Calendar RFC 5545 `.ics` export/import + RFC 4791 CalDAV `REPORT`/`PUT`/`multistatus` UID dedup.

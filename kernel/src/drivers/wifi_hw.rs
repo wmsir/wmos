@@ -842,7 +842,7 @@ pub fn is_selftest_ok() -> bool {
 }
 
 // ============================================================================
-// WMOS v83.0.0: 802.11 Hardware Scanner, Encrypted Profile Keychain,
+// WMOS v84.0.0: 802.11 Hardware Scanner, Encrypted Profile Keychain,
 // Intel iwlwifi TLV Integrity/TFD Ring & Realtek rtw88 H2C Firmware Chunks
 // ============================================================================
 
@@ -2062,7 +2062,7 @@ fn build_verified_test_iwl_tlv_blob() -> Vec<u8> {
     blob
 }
 
-/// Runs the comprehensive WMOS v83.0.0 Wi-Fi + Bluetooth driver hardening self-test:
+/// Runs the comprehensive WMOS v84.0.0 Wi-Fi + Bluetooth driver hardening self-test:
 /// 802.11 Beacon parsing (SSID + WPA3-SAE + Wi-Fi 6), encrypted `WMOS-WIFI1:` profile store,
 /// auto-reconnect selection, Intel `iwlwifi` TLV integrity/DMA TFD ring, Realtek `rtw88` H2C
 /// chunk builder, and Bluetooth HCI Inquiry/SSP/Bonding/A2DP SBC negotiation.
@@ -2307,7 +2307,7 @@ pub fn is_v76_selftest_ok() -> bool {
 }
 
 // ============================================================================
-// WMOS v83.0.0: WMFWBND1 Firmware Bundle Parser, Physical 4 KiB DMA Ring
+// WMOS v84.0.0: WMFWBND1 Firmware Bundle Parser, Physical 4 KiB DMA Ring
 // Firmware Uploader, 802.11ax HE Capability IE & WPA2/WPA3 4-Way EAPOL Engine
 // ============================================================================
 
@@ -4629,7 +4629,7 @@ fn build_v79_test_rtw89_fw() -> Vec<u8> {
     blob
 }
 
-/// Runs the comprehensive WMOS v83.0.0 Wi-Fi + Bluetooth hardware bring-up self-test:
+/// Runs the comprehensive WMOS v84.0.0 Wi-Fi + Bluetooth hardware bring-up self-test:
 /// 1. `WMFWBND1` container SHA-256 verification + tamper rejection;
 /// 2. Intel `.ucode` TLV (`INST`/`DATA`/`INIT`/`INIT_DATA`/`SEC_RT`/`PAGING`) & Realtek `rtw89`
 ///    64-byte dynamic DLE/CPU 4 KiB page-aligned DMA ring upload through `ALIVE` (`0xCAFE`);
@@ -5014,7 +5014,7 @@ pub fn is_v79_dma_fw_selftest_ok() -> bool {
 }
 
 // ============================================================================
-// WMOS v83.0.0: Built-In Redistributable WMFWBND1 Firmware Auto-Discovery,
+// WMOS v84.0.0: Built-In Redistributable WMFWBND1 Firmware Auto-Discovery,
 // IEEE 802.11d/h Regulatory Domain & DFS Radar Engine, and Physical RF
 // IQ / Thermal / PCIe ASPM L1.1 & L1.2 Calibration State Machine
 // ============================================================================
@@ -6039,7 +6039,7 @@ pub fn build_builtin_redistributable_wmfw_bundle() -> Option<Vec<u8>> {
     ])
 }
 
-/// Runs the comprehensive WMOS v83.0.0 Silicon Firmware, Regulatory Domain, RF Calibration &
+/// Runs the comprehensive WMOS v84.0.0 Silicon Firmware, Regulatory Domain, RF Calibration &
 /// Retail Laptop OEM DSDT AML `_OSI` self-test suite:
 /// 1. `WMFWBND1` VFS auto-discovery (`/disk/lib/firmware/wmos-linux-fw.wmfw` + `/lib/firmware/wmos-linux-fw.wmfw`)
 ///    with SHA-256 verification and automatic chip matching across `AX200/AX201/AX210/AX211/BE200`,

@@ -43,6 +43,7 @@ use crate::gfx::ui::{
 };
 use crate::gfx::vkb::{VirtualKeyboard, VkbHit};
 use crate::gfx::wallpaper;
+use crate::gfx::xplatform_win;
 use crate::iot;
 use crate::license;
 use crate::mem::{heap, pmm, swap, vmm};
@@ -394,12 +395,16 @@ pub enum FileAssoc {
     Paint,
     Media,
     Chrome,
+    Wine64,
+    AndroidApk,
 }
 
 /// Classifies a file path by extension to its default WMOS desktop application.
 pub fn classify_file_assoc(path: &str) -> FileAssoc {
     let ext = media::file_ext_lower(path);
     match ext.as_str() {
+        "exe" => FileAssoc::Wine64,
+        "apk" => FileAssoc::AndroidApk,
         "jpg" | "jpeg" | "png" | "bmp" | "gif" | "tga" | "ppm" => FileAssoc::Paint,
         "mp3" | "mp4" | "wav" | "avi" | "mkv" | "mov" | "m4v" | "webm" | "flac" | "ogg"
         | "m4a" | "aac" | "opus" => FileAssoc::Media,
@@ -893,6 +898,16 @@ impl DesktopState {
                 let url = format!("file:///{}", path.trim_start_matches('/'));
                 self.browser.navigate(&url);
                 self.open_and_focus(9);
+            }
+            FileAssoc::Wine64 => {
+                if let Err(e) = xplatform_win::open_wine_gui_global(path) {
+                    self.notify(i18n::tr("Wine64 GUI", "Wine64 窗口"), e);
+                }
+            }
+            FileAssoc::AndroidApk => {
+                if let Err(e) = xplatform_win::open_apk_gui_global(path) {
+                    self.notify(i18n::tr("Android APK", "Android 应用"), e);
+                }
             }
         }
     }
@@ -1399,6 +1414,10 @@ impl DesktopState {
             if self.handle_apple_suite_action(act) {
                 self.redraw_full_with_cursor();
             }
+            return;
+        }
+        if xplatform_win::has_active_windows_global() && xplatform_win::handle_key_global(ev) {
+            self.redraw_full_with_cursor();
             return;
         }
 
@@ -2626,6 +2645,9 @@ impl DesktopState {
         }
 
         if !left && prev_left {
+            if xplatform_win::handle_mouse_up_global() {
+                need_full_redraw = true;
+            }
             if self.vis[5] == WindowVis::Open {
                 let (changed, pact) = self.paint.handle_mouse_release(&self.wins[5], mx, my);
                 match pact {
@@ -2742,6 +2764,13 @@ impl DesktopState {
                     self.last_mouse_pos = (mx, my);
                     return;
                 }
+            }
+            if xplatform_win::has_active_windows_global()
+                && xplatform_win::handle_mouse_down_global(mx, my, w, h)
+            {
+                self.redraw_full_with_cursor();
+                self.last_mouse_pos = (mx, my);
+                return;
             }
             if self.shot_toast.is_some() && self.handle_shot_toast_click(mx, my) {
                 self.redraw_full_with_cursor();
@@ -3709,6 +3738,14 @@ impl DesktopState {
         }
 
         if left {
+            if xplatform_win::handle_mouse_move_global(mx, my, w, h) {
+                self.cursor.restore(&mut self.fb);
+                self.redraw_scene_to_backbuffer();
+                self.cursor.save_and_draw(&mut self.fb, mx, my);
+                self.last_mouse_pos = (mx, my);
+                self.fb.present_all();
+                return;
+            }
             if let Some((sx, sy, cur_x, cur_y)) = self.capture_region_drag {
                 if mx != cur_x || my != cur_y {
                     self.capture_region_drag = Some((sx, sy, mx, my));
@@ -5399,6 +5436,14 @@ impl DesktopState {
             return;
         }
 
+        if xplatform_win::has_active_windows_global() {
+            xplatform_win::render_all_global(
+                &mut self.fb,
+                pal,
+                matches!(self.ui_plugin, UiPluginId::MacOs),
+            );
+        }
+
         if self.apple_suite.is_open() {
             self.apple_suite
                 .draw(&mut self.fb, w, h, pal, self.last_mouse_pos);
@@ -5647,7 +5692,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large TrueType RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v83.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v84.0.0", dt.year, dt.month, dt.day);
         if ttf::info().is_some() {
             let dw = ttf::text_width_px(date_buf.as_str(), 15).min(w.saturating_sub(24));
             let dx = w.saturating_sub(dw) / 2;
@@ -9464,7 +9509,7 @@ impl DesktopState {
             (
                 SpotlightAction::AboutWmos,
                 i18n::tr("About This WMOS", "关于本机 WMOS"),
-                i18n::tr("WMOS Sequoia v83.0.0 hardware & system specs", "查看 WMOS Sequoia v83.0.0 硬件规格"),
+                i18n::tr("WMOS Sequoia v84.0.0 hardware & system specs", "查看 WMOS Sequoia v84.0.0 硬件规格"),
                 "about this wmos mac version specs hardware guanyu",
             ),
             (
@@ -9730,6 +9775,8 @@ impl DesktopState {
                         FileAssoc::Media => i18n::tr("Media · Opens in Player", "媒体 · 使用播放器打开"),
                         FileAssoc::Chrome => i18n::tr("Web · Opens in Chrome", "网页 · 使用浏览器打开"),
                         FileAssoc::Notes => i18n::tr("Document · Opens in TextEdit", "文档 · 使用文本编辑打开"),
+                        FileAssoc::Wine64 => i18n::tr("Win64 · Opens in Wine64 GUI", "Win64 · 使用 Wine64 窗口打开"),
+                        FileAssoc::AndroidApk => i18n::tr("Android · Opens in APK Phone", "Android · 使用手机窗口打开"),
                     };
                     list.push(SpotlightMatch {
                         label: f.name.clone(),
@@ -10094,6 +10141,8 @@ impl DesktopState {
                     FileAssoc::Media => 11,
                     FileAssoc::Chrome => 9,
                     FileAssoc::Notes => 3,
+                    FileAssoc::Wine64 => 1,
+                    FileAssoc::AndroidApk => 6,
                 };
                 icons::draw_dock_icon(&mut self.fb, ix, iy, sz, app_idx);
             }
@@ -11334,7 +11383,7 @@ impl DesktopState {
     }
 
     // ========================================================================
-    // Wave 1 (v83.0.0) Tiling Popover, Merged Tabs, Overlays, DND, Capture,
+    // Wave 1 (v84.0.0) Tiling Popover, Merged Tabs, Overlays, DND, Capture,
     // Clipboard History, and Hot Corners
     // ========================================================================
 
@@ -14041,7 +14090,7 @@ impl ActivityMonitorState {
         } else {
             let _ = write!(
                 kpi,
-                "WMOS v83.0.0 {} · {}c · {}sw · {:02}:{:02}",
+                "WMOS v84.0.0 {} · {}c · {}sw · {:02}:{:02}",
                 lic.tier.code(),
                 smp_s.online_cpus,
                 pstat.total_switches,
@@ -15090,7 +15139,7 @@ fn render_terminal_prompt_only(
     draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on, pal);
 }
 
-/// Self-test for v83.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
+/// Self-test for v84.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
 /// Finder file extension associations, and SystemPrefs config round-trip.
 #[allow(dead_code)]
 pub fn desktop_v64_selftest() -> bool {
@@ -15184,7 +15233,7 @@ pub fn desktop_v64_selftest() -> bool {
     }
 }
 
-/// Self-test for v83.0.0 Desktop UX upgrades: Finder `.wapp` classification,
+/// Self-test for v84.0.0 Desktop UX upgrades: Finder `.wapp` classification,
 /// Finder keyboard navigation & live `/` filter, and signed `.wapp` Desktop shortcut pinning.
 #[allow(dead_code)]
 pub fn desktop_v66_ux_selftest() -> bool {
@@ -15409,7 +15458,7 @@ fn cycle_switcher_index(cur: usize, delta: isize, len: usize) -> usize {
     }
 }
 
-/// Self-test for v83.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
+/// Self-test for v84.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
 #[allow(dead_code)]
 pub fn desktop_apple_v67_selftest() -> bool {
     let work = (0usize, 26usize, 1024usize, 674usize);
@@ -15628,7 +15677,7 @@ fn is_ibeam_in_text_pane(win: &Window, idx: usize, mx: usize, my: usize) -> bool
     }
 }
 
-/// Self-test for WMOS v83.0.0 Apple Golden Master polish:
+/// Self-test for WMOS v84.0.0 Apple Golden Master polish:
 /// iPadOS top-center toast placement, global macOS shortcut routing, `CursorStyle::IBeam`
 /// hit detection, and shell-aware Pinyin IME floating bar bounds.
 #[allow(dead_code)]
@@ -15693,7 +15742,7 @@ pub fn desktop_v68_gm_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v83.0.0 Apple Activity Monitor Pro:
+/// Self-test for WMOS v84.0.0 Apple Activity Monitor Pro:
 /// 4-tab switching, rolling 48-sample sparkline ring buffers, merged Ring-3 + Ring-0 process/task
 /// table, and kernel-task Force Quit protection.
 #[allow(dead_code)]
@@ -15803,7 +15852,7 @@ pub fn monitor_v69_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v83.0.0 System Default Text Editor Pro desktop, keyboard, shell,
+/// Self-test for WMOS v84.0.0 System Default Text Editor Pro desktop, keyboard, shell,
 /// and chrome integration.
 #[allow(dead_code)]
 pub fn editor_v70_desktop_selftest() -> bool {
@@ -15986,7 +16035,7 @@ fn draw_cc_sun_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
     }
 }
 
-/// Self-test for WMOS v83.0.0 Apple-Level UI Icon Craft chrome delegations,
+/// Self-test for WMOS v84.0.0 Apple-Level UI Icon Craft chrome delegations,
 /// Trash empty/full states, alias arrow badge, iOS switcher close cross, and Control Center glyphs.
 #[allow(dead_code)]
 pub fn chrome_icons_v71_selftest() -> bool {
@@ -16504,7 +16553,7 @@ fn draw_about_modal_card(
     );
     icons::draw_wmos_emblem(fb, orb_cx.saturating_sub(7), orb_cy.saturating_sub(8), color::WHITE);
 
-    // Bold "WMOS Sequoia" title + "Version 83.0.0 (26M8300)" subtitle
+    // Bold "WMOS Sequoia" title + "Version 84.0.0 (26M8400)" subtitle
     let title = "WMOS Sequoia";
     let tw = ttf::text_width_px(title, 18).min(aw.saturating_sub(24));
     let tx = ax + aw.saturating_sub(tw) / 2;
@@ -16515,7 +16564,7 @@ fn draw_about_modal_card(
         ax + 12,
         ay + 110,
         aw.saturating_sub(24),
-        "Version 83.0.0 (26M8300)",
+        "Version 84.0.0 (26M8400)",
         11,
         pal.text_muted,
     );
@@ -16637,7 +16686,7 @@ fn draw_about_modal_card(
     }
 }
 
-/// Self-test for WMOS v83.0.0 Desktop UX Interactive Polish:
+/// Self-test for WMOS v84.0.0 Desktop UX Interactive Polish:
 /// pure-integer Spotlight calculator, Night Shift + Focus/DND toggle & warm tint,
 /// rubber-band marquee intersection selection, and offscreen `"About This WMOS"` Liquid Glass modal.
 #[allow(dead_code)]
@@ -16751,7 +16800,7 @@ pub fn desktop_ux_v73_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v83.0.0 Window Tiling, Cross-Window Drag & Drop, Rich 20-Slot Clipboard
+/// Self-test for WMOS v84.0.0 Window Tiling, Cross-Window Drag & Drop, Rich 20-Slot Clipboard
 /// History, Screenshot/Recorder Capture Flow, Configurable Hot Corners, and Dynamic Per-App Menus.
 #[allow(dead_code)]
 pub fn desktop_ux_v74_selftest() -> bool {

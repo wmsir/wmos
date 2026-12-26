@@ -4000,7 +4000,7 @@ impl CalendarApp {
     }
 }
 
-/// Self-test for WMOS v83.0.0 Apple Calendar, Clock & Reminders Pro overhaul.
+/// Self-test for WMOS v84.0.0 Apple Calendar, Clock & Reminders Pro overhaul.
 #[allow(dead_code)]
 pub fn calendar_v69_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -4262,7 +4262,7 @@ pub fn calendar_v69_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 3 (`v83.0.0`): RFC 5545 iCalendar (`.ics`) & RFC 4791 CalDAV Two-Way Sync
+// Wave 3 (`v84.0.0`): RFC 5545 iCalendar (`.ics`) & RFC 4791 CalDAV Two-Way Sync
 // ============================================================================
 
 /// RFC 5545 recurrence frequency values (`FREQ=...`).
@@ -5285,7 +5285,7 @@ pub fn sync_caldav_live(
     Ok(merge_caldav_multistatus_into_calendar(xml_body))
 }
 
-/// Wave 3 (`v83.0.0`) self-test for RFC 5545 iCalendar (`.ics`) & RFC 4791 CalDAV two-way sync.
+/// Wave 3 (`v84.0.0`) self-test for RFC 5545 iCalendar (`.ics`) & RFC 4791 CalDAV two-way sync.
 pub fn caldav_ics_v80_selftest() -> bool {
     // 1. Export & import round-trip with escaped punctuation, newlines, RRULE, and VALARM -PT15M
     let ev1 = ParsedIcsEvent {

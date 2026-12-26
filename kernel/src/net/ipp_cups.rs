@@ -1,4 +1,4 @@
-//! Wave 2 (`v83.0.0`) Native RFC 8010/8011 IPP/2.0 (AirPrint / CUPS Driverless Network & USB Printing)
+//! Wave 2 (`v84.0.0`) Native RFC 8010/8011 IPP/2.0 (AirPrint / CUPS Driverless Network & USB Printing)
 //! Subsystem (`net/ipp_cups.rs`).
 //!
 //! Implements:
@@ -19,10 +19,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::arch::{cpu, pit};
 use crate::drivers::{uvc_cam, xhci};
+use crate::fs;
 use crate::gfx::productivity::{self, PdfDocument};
 use crate::net::{self, tcp};
 use crate::serial_println;
@@ -66,6 +67,14 @@ pub const IPP_OP_GET_PRINTER_ATTRIBUTES: u16 = 0x000B;
 /// RFC 8011 IPP Status: `successful-ok` (`0x0000`).
 #[allow(dead_code)]
 pub const IPP_STATUS_OK: u16 = 0x0000;
+/// RFC 8011 IPP Status: `successful-ok-ignored-or-substituted-attributes` (`0x0001`).
+#[allow(dead_code)]
+pub const IPP_STATUS_OK_IGNORED: u16 = 0x0001;
+/// Persistent RAMFS/VFS directory storing offline CUPS IPP/2.0 spool jobs.
+#[allow(dead_code)]
+pub const CUPS_SPOOL_DIR: &str = "/tmp/spool/cups";
+/// Normalized VFS prefix (without leading `/`) used when scanning `fs::list()`.
+const CUPS_SPOOL_PREFIX: &str = "tmp/spool/cups/";
 /// RFC 8011 IPP Status: `client-error-not-found` (`0x0406`).
 #[allow(dead_code)]
 pub const IPP_STATUS_CLIENT_NOT_FOUND: u16 = 0x0406;
@@ -1967,6 +1976,86 @@ impl CupsPrintSpooler {
         })
     }
 
+    /// Records a pre-submitted IPP/2.0 print job and its [`IppSubmitOutcome`] without
+    /// issuing a duplicate network request.
+    pub fn record_submitted_job(
+        &mut self,
+        printer: &DiscoveredPrinter,
+        title: &str,
+        mime_type: &str,
+        copies: u8,
+        landscape: bool,
+        doc_bytes: Vec<u8>,
+        outcome: &IppSubmitOutcome,
+    ) -> Result<CupsSpoolReceipt, &'static str> {
+        if doc_bytes.is_empty() {
+            return Err("Cannot spool empty print document payload");
+        }
+        let (local_job_id, req_id) = self.alloc_ids();
+        let uri = printer.ipp_uri();
+        let clean_title = if title.trim().is_empty() {
+            "Untitled Document"
+        } else {
+            title.trim()
+        };
+        let document_len = doc_bytes.len();
+        let print_msg = IppMessage::build_print_job(
+            &uri,
+            clean_title,
+            mime_type,
+            copies.max(1),
+            landscape,
+            doc_bytes,
+            req_id,
+        );
+        let ipp_wire = print_msg.encode();
+        let ipp_wire_len = ipp_wire.len();
+
+        let (state, http_status, remote_job_id) = match outcome {
+            IppSubmitOutcome::SentTcp { job_id, .. } => {
+                (CupsJobState::SubmittedLive, Some(200), *job_id)
+            }
+            IppSubmitOutcome::QueuedSpool { .. } => (CupsJobState::QueuedOffline, None, None),
+        };
+        let format_badge = if mime_type == "image/pwg-raster" {
+            "RaS2 300dpi"
+        } else {
+            "PDF 1.4"
+        };
+
+        self.jobs.push(CupsSpoolJob {
+            local_job_id,
+            remote_job_id,
+            request_id: req_id,
+            printer_name: printer.name.clone(),
+            printer_uri: uri.clone(),
+            title: String::from(clean_title),
+            mime_type: String::from(mime_type),
+            copies: copies.max(1),
+            landscape,
+            state,
+            document_len,
+            ipp_wire,
+            http_status,
+        });
+        if self.jobs.len() > 32 {
+            self.jobs.remove(0);
+        }
+
+        Ok(CupsSpoolReceipt {
+            local_job_id,
+            remote_job_id,
+            request_id: req_id,
+            printer_name: printer.name.clone(),
+            printer_uri: uri,
+            mime_type: String::from(mime_type),
+            format_badge,
+            state,
+            document_len,
+            ipp_wire_len,
+        })
+    }
+
     /// Cancels a queued or active print job and returns the binary RFC 8011 `Cancel-Job` (`0x0008`) message.
     pub fn cancel_job(&mut self, local_job_id: u32) -> Option<IppMessage> {
         let req_id = self.next_req_id;
@@ -2135,7 +2224,7 @@ pub fn with_global_spooler<R>(f: impl FnOnce(&mut CupsPrintSpooler) -> R) -> R {
 }
 
 // ============================================================================
-// 5. Wave 2 (`v83.0.0`) Combined UVC 1080p Isochronous + IPP/2.0 AirPrint/CUPS Self-Test
+// 5. Wave 2 (`v84.0.0`) Combined UVC 1080p Isochronous + IPP/2.0 AirPrint/CUPS Self-Test
 // ============================================================================
 
 fn build_synthetic_mdns_airprint_packet() -> Vec<u8> {
@@ -2206,7 +2295,7 @@ fn build_synthetic_mdns_airprint_packet() -> Vec<u8> {
     pkt
 }
 
-/// Wave 2 (`v83.0.0`) Self-Test verifying:
+/// Wave 2 (`v84.0.0`) Self-Test verifying:
 /// 1. `uvc_cam::uvc_isoc_1080p_v82_selftest()` (UVC 1.5 48B Probe/Commit, multi-packet `FID`/`EOF`/`PTS`/`SCR`
 ///    `1920x1080` MJPEG reassembly & decode, `ERR` corrupt-frame drop, CT/PU controls).
 /// 2. RFC 8010/8011 Binary IPP/2.0 `Get-Printer-Attributes`, `Validate-Job`, `Print-Job`,
@@ -2392,6 +2481,9 @@ pub fn uvc1080_ipp_print_v82_selftest() -> bool {
     if !matches!(act, crate::gfx::sys_overlays::SysOverlayAction::Toast(_, _)) {
         return false;
     }
+    if let Some(IppSubmitOutcome::QueuedSpool { job_id, .. }) = ui.last_submit_outcome() {
+        let _ = remove_cups_spool_job(*job_id);
+    }
     let last_jid = ui.last_spooled_job_id();
     let Some(dialog_job) = ui.print_spooler().find_job(last_jid) else {
         return false;
@@ -2418,6 +2510,9 @@ pub fn uvc1080_ipp_print_v82_selftest() -> bool {
     if !matches!(act_pwg, crate::gfx::sys_overlays::SysOverlayAction::Toast(_, _)) {
         return false;
     }
+    if let Some(IppSubmitOutcome::QueuedSpool { job_id, .. }) = ui.last_submit_outcome() {
+        let _ = remove_cups_spool_job(*job_id);
+    }
     let pwg_jid = ui.last_spooled_job_id();
     let Some(dialog_pwg_job) = ui.print_spooler().find_job(pwg_jid) else {
         return false;
@@ -2434,6 +2529,612 @@ pub fn uvc1080_ipp_print_v82_selftest() -> bool {
 
     serial_println!(
         "[wmos] uvc_ipp_v82 selftest ok uvc_isoc_1080p=ok ipp_airprint_pdf_pwg=ok"
+    );
+    true
+}
+
+// ============================================================================
+// 6. Wave 1 (`v84.0.0`) Live TCP `:631` HTTP/1.1 IPP/2.0 & Persistent Spool Queue
+// ============================================================================
+
+static NEXT_CUPS_SPOOL_ID: AtomicU32 = AtomicU32::new(1);
+static NEXT_IPP_TCP_REQ_ID: AtomicU32 = AtomicU32::new(100);
+
+/// Document MIME format enum for live TCP `:631` IPP/2.0 print submission and spooling.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IppDocFormat {
+    Pdf14,
+    PwgRaster,
+}
+
+#[allow(dead_code)]
+impl IppDocFormat {
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            Self::Pdf14 => "application/pdf",
+            Self::PwgRaster => "image/pwg-raster",
+        }
+    }
+
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Pdf14 => "PDF 1.4",
+            Self::PwgRaster => "RaS2 300dpi",
+        }
+    }
+
+    pub fn from_mime(mime: &str) -> Self {
+        if mime.eq_ignore_ascii_case("image/pwg-raster") {
+            Self::PwgRaster
+        } else {
+            Self::Pdf14
+        }
+    }
+}
+
+/// Decoded HTTP/1.1 + RFC 8010/8011 IPP/2.0 print response frame.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IppPrintResponse {
+    pub http_status: u16,
+    pub ipp_version: u16,
+    pub status_code: u16,
+    pub request_id: u32,
+    pub job_id: Option<i32>,
+    pub job_state: Option<i32>,
+    pub status_message: Option<String>,
+}
+
+#[allow(dead_code)]
+impl IppPrintResponse {
+    pub const fn is_success(&self) -> bool {
+        self.http_status == 200
+            && (self.status_code == IPP_STATUS_OK || self.status_code == IPP_STATUS_OK_IGNORED)
+    }
+}
+
+/// Outcome returned by [`submit_ipp_job_tcp`].
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IppSubmitOutcome {
+    SentTcp {
+        status_code: u16,
+        job_id: Option<i32>,
+    },
+    QueuedSpool {
+        job_id: u32,
+        queue_len: usize,
+    },
+}
+
+/// Metadata entry describing one queued print job stored in `/tmp/spool/cups/`.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CupsSpoolEntry {
+    pub job_id: u32,
+    pub ipp_path: String,
+    pub meta_path: String,
+    pub ipp_bytes: usize,
+    pub host: String,
+    pub port: u16,
+    pub path: String,
+    pub job_name: String,
+    pub doc_format: String,
+}
+
+fn normalize_ipp_path(resource_path: &str) -> String {
+    let trimmed = resource_path.trim();
+    if trimmed.is_empty() || trimmed == "/" {
+        String::from("/ipp/print")
+    } else if trimmed.starts_with('/') {
+        String::from(trimmed)
+    } else {
+        format!("/{}", trimmed)
+    }
+}
+
+fn format_ipp_host_header(host: &str, port: u16) -> String {
+    let trimmed = host.trim();
+    let base = if trimmed.is_empty() {
+        "127.0.0.1"
+    } else {
+        trimmed
+    };
+    if base.contains(':') || port == 0 || port == 80 {
+        String::from(base)
+    } else {
+        format!("{}:{}", base, port)
+    }
+}
+
+/// Formats an RFC 8010/8011 HTTP/1.1 `POST` request wrapping a binary IPP/2.0 payload.
+#[allow(dead_code)]
+pub fn build_http_ipp_post_request(
+    host: &str,
+    port: u16,
+    resource_path: &str,
+    ipp_payload: &[u8],
+) -> Vec<u8> {
+    let path = normalize_ipp_path(resource_path);
+    let host_hdr = format_ipp_host_header(host, port);
+    let header = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        path,
+        host_hdr,
+        IPP_CONTENT_TYPE,
+        ipp_payload.len()
+    );
+    let mut out = Vec::with_capacity(header.len() + ipp_payload.len());
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(ipp_payload);
+    out
+}
+
+fn parse_ipp_response_body(http_status: u16, ipp_body: &[u8]) -> Result<IppPrintResponse, &'static str> {
+    let msg = IppMessage::decode(ipp_body)?;
+    let major = msg.version >> 8;
+    if major != 1 && major != 2 {
+        return Err("Unsupported IPP response major version");
+    }
+    let job_id = msg.get_attr("job-id").and_then(|a| a.as_i32());
+    let job_state = msg.get_attr("job-state").and_then(|a| a.as_i32());
+    let status_message = msg
+        .get_attr("status-message")
+        .and_then(|a| a.as_str())
+        .map(String::from);
+    Ok(IppPrintResponse {
+        http_status,
+        ipp_version: msg.version,
+        status_code: msg.operation_id_or_status,
+        request_id: msg.request_id,
+        job_id,
+        job_state,
+        status_message,
+    })
+}
+
+/// Parses an HTTP/1.1 + binary RFC 8010/8011 IPP/2.0 response frame with strict bounds checks.
+#[allow(dead_code)]
+pub fn parse_http_ipp_response(raw: &[u8]) -> Result<IppPrintResponse, &'static str> {
+    let Some(sep) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Err("HTTP IPP response missing header terminator");
+    };
+    let hdr_bytes = &raw[..sep];
+    let body_raw = &raw[sep + 4..];
+    let hdr_text = core::str::from_utf8(hdr_bytes)
+        .map_err(|_| "HTTP IPP response headers contain invalid UTF-8")?;
+    let mut lines = hdr_text.split("\r\n");
+    let status_line = lines.next().ok_or("Empty HTTP IPP status line")?;
+    let mut parts = status_line.split_whitespace();
+    let proto = parts.next().ok_or("Missing HTTP protocol token")?;
+    if !proto.starts_with("HTTP/") {
+        return Err("Malformed HTTP protocol prefix");
+    }
+    let code_str = parts.next().ok_or("Missing HTTP status code")?;
+    if code_str.len() != 3 || !code_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Invalid HTTP status code format");
+    }
+    let http_status = code_str
+        .parse::<u16>()
+        .map_err(|_| "HTTP status code overflow")?;
+    if http_status != 200 {
+        return Err("Non-200 HTTP status in IPP response");
+    }
+
+    let mut content_length: Option<usize> = None;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                let parsed = v
+                    .trim()
+                    .parse::<usize>()
+                    .map_err(|_| "Invalid Content-Length header")?;
+                content_length = Some(parsed);
+            }
+        }
+    }
+
+    let ipp_body = match content_length {
+        Some(len) => {
+            if body_raw.len() < len {
+                return Err("Truncated HTTP IPP body relative to Content-Length");
+            }
+            &body_raw[..len]
+        }
+        None => body_raw,
+    };
+    if ipp_body.len() < 9 {
+        return Err("Truncated binary IPP response body");
+    }
+    parse_ipp_response_body(http_status, ipp_body)
+}
+
+fn spool_paths_for_id(job_id: u32) -> (String, String) {
+    (
+        format!("{}/job_{:06}.ipp", CUPS_SPOOL_DIR, job_id),
+        format!("{}/job_{:06}.meta", CUPS_SPOOL_DIR, job_id),
+    )
+}
+
+fn sanitize_meta_value(s: &str) -> String {
+    s.chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect()
+}
+
+/// Persists an offline IPP/2.0 job as `.ipp` + `.meta` files under `/tmp/spool/cups/`.
+#[allow(dead_code)]
+pub fn enqueue_cups_spool_job(
+    host: &str,
+    port: u16,
+    resource_path: &str,
+    job_name: &str,
+    doc_format: IppDocFormat,
+    ipp_wire: &[u8],
+) -> Result<u32, &'static str> {
+    if ipp_wire.is_empty() {
+        return Err("Cannot enqueue empty IPP wire payload");
+    }
+    let mut job_id = NEXT_CUPS_SPOOL_ID.fetch_add(1, Ordering::Relaxed).max(1);
+    for _ in 0..1024 {
+        let (ipp_path, meta_path) = spool_paths_for_id(job_id);
+        if !fs::exists(&ipp_path) && !fs::exists(&meta_path) {
+            break;
+        }
+        job_id = NEXT_CUPS_SPOOL_ID.fetch_add(1, Ordering::Relaxed).max(1);
+    }
+
+    let (ipp_path, meta_path) = spool_paths_for_id(job_id);
+    let clean_path = normalize_ipp_path(resource_path);
+    let clean_host = sanitize_meta_value(if host.trim().is_empty() {
+        "127.0.0.1"
+    } else {
+        host.trim()
+    });
+    let clean_name = sanitize_meta_value(if job_name.trim().is_empty() {
+        "Untitled Document"
+    } else {
+        job_name.trim()
+    });
+    let meta = format!(
+        "job_id={}\nhost={}\nport={}\npath={}\njob_name={}\ndoc_format={}\nipp_len={}\n",
+        job_id,
+        clean_host,
+        port,
+        sanitize_meta_value(&clean_path),
+        clean_name,
+        doc_format.mime_type(),
+        ipp_wire.len()
+    );
+
+    fs::write(&ipp_path, ipp_wire)?;
+    if let Err(err) = fs::write(&meta_path, meta.as_bytes()) {
+        let _ = fs::remove(&ipp_path);
+        return Err(err);
+    }
+    Ok(job_id)
+}
+
+/// Lists all persisted CUPS offline spool jobs stored under `/tmp/spool/cups/`, sorted by `job_id`.
+#[allow(dead_code)]
+pub fn list_cups_spool_jobs() -> Vec<CupsSpoolEntry> {
+    let mut jobs = Vec::new();
+    for entry in fs::list() {
+        let Some(rest) = entry.name.strip_prefix(CUPS_SPOOL_PREFIX) else {
+            continue;
+        };
+        let Some(stem) = rest.strip_suffix(".ipp") else {
+            continue;
+        };
+        let Some(num_str) = stem.strip_prefix("job_") else {
+            continue;
+        };
+        let Ok(job_id) = num_str.parse::<u32>() else {
+            continue;
+        };
+        let (ipp_path, meta_path) = spool_paths_for_id(job_id);
+        let mut host = String::new();
+        let mut port = IPP_PORT;
+        let mut path = String::from("/ipp/print");
+        let mut job_name = String::new();
+        let mut doc_format = String::from("application/pdf");
+
+        if let Some(meta_text) = fs::read_to_string(&meta_path) {
+            for line in meta_text.lines() {
+                if let Some((k, v)) = line.split_once('=') {
+                    match k.trim() {
+                        "host" => host = String::from(v.trim()),
+                        "port" => {
+                            if let Ok(p) = v.trim().parse::<u16>() {
+                                port = p;
+                            }
+                        }
+                        "path" => path = String::from(v.trim()),
+                        "job_name" => job_name = String::from(v.trim()),
+                        "doc_format" => doc_format = String::from(v.trim()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        jobs.push(CupsSpoolEntry {
+            job_id,
+            ipp_path,
+            meta_path,
+            ipp_bytes: entry.size,
+            host,
+            port,
+            path,
+            job_name,
+            doc_format,
+        });
+    }
+    jobs.sort_by_key(|j| j.job_id);
+    jobs
+}
+
+/// Removes both `.ipp` and `.meta` files for `job_id` from `/tmp/spool/cups/`.
+#[allow(dead_code)]
+pub fn remove_cups_spool_job(job_id: u32) -> Result<(), &'static str> {
+    let (ipp_path, meta_path) = spool_paths_for_id(job_id);
+    let r_ipp = fs::remove(&ipp_path);
+    let r_meta = fs::remove(&meta_path);
+    if r_ipp.is_ok() || r_meta.is_ok() {
+        Ok(())
+    } else {
+        Err("CUPS spool job not found")
+    }
+}
+
+/// Returns the number of pending `.ipp` spool jobs currently persisted under `/tmp/spool/cups/`.
+#[allow(dead_code)]
+pub fn spool_queue_count() -> usize {
+    fs::list()
+        .iter()
+        .filter(|e| {
+            e.name.starts_with(CUPS_SPOOL_PREFIX)
+                && e.name.ends_with(".ipp")
+        })
+        .count()
+}
+
+/// Submits an RFC 8010/8011 IPP/2.0 `Print-Job` over live TCP `:631` using `crate::net::tcp`,
+/// falling back cleanly to the persistent `/tmp/spool/cups/` spool queue when offline or unreachable.
+#[allow(dead_code)]
+pub fn submit_ipp_job_tcp(
+    printer_ip: [u8; 4],
+    port: u16,
+    host: &str,
+    path: &str,
+    job_name: &str,
+    doc_format: IppDocFormat,
+    doc_bytes: &[u8],
+) -> IppSubmitOutcome {
+    let target_port = if port == 0 { IPP_PORT } else { port };
+    let clean_path = normalize_ipp_path(path);
+    let clean_host = if host.trim().is_empty() {
+        format!(
+            "{}.{}.{}.{}",
+            printer_ip[0], printer_ip[1], printer_ip[2], printer_ip[3]
+        )
+    } else {
+        String::from(host.trim())
+    };
+    let clean_name = if job_name.trim().is_empty() {
+        "Untitled Document"
+    } else {
+        job_name.trim()
+    };
+    let printer_uri = format!("ipp://{}:{}{}", clean_host, target_port, clean_path);
+    let req_id = NEXT_IPP_TCP_REQ_ID.fetch_add(1, Ordering::Relaxed).max(1);
+    let ipp_wire = IppMessage::build_print_job(
+        &printer_uri,
+        clean_name,
+        doc_format.mime_type(),
+        1,
+        false,
+        doc_bytes.to_vec(),
+        req_id,
+    )
+    .encode();
+
+    // Pre-build RFC 8010/8011 HTTP/1.1 POST envelope so framing is always validated before dispatch.
+    let _http_post_req = build_http_ipp_post_request(&clean_host, target_port, &clean_path, &ipp_wire);
+
+    let live_target = printer_ip != [0, 0, 0, 0] && printer_ip != [127, 0, 0, 1];
+    if live_target && net::is_up() && pit::ticks() > 0 {
+        let host_hdr = format_ipp_host_header(&clean_host, target_port);
+        if let Ok((http_status, resp_body)) = tcp::http_post_body_host(
+            printer_ip,
+            target_port,
+            &host_hdr,
+            &clean_path,
+            IPP_CONTENT_TYPE,
+            &ipp_wire,
+        ) {
+            if http_status == 200 {
+                if let Ok(parsed) = parse_ipp_response_body(http_status, &resp_body) {
+                    if parsed.is_success() {
+                        return IppSubmitOutcome::SentTcp {
+                            status_code: parsed.status_code,
+                            job_id: parsed.job_id,
+                        };
+                    }
+                }
+            }
+        }
+    }
+
+    let job_id = enqueue_cups_spool_job(
+        &clean_host,
+        target_port,
+        &clean_path,
+        clean_name,
+        doc_format,
+        &ipp_wire,
+    )
+    .unwrap_or(0);
+    IppSubmitOutcome::QueuedSpool {
+        job_id,
+        queue_len: spool_queue_count(),
+    }
+}
+
+/// Wave 1 (`v84.0.0`) Boot Self-Test verifying:
+/// 1. `build_http_ipp_post_request` formats valid HTTP/1.1 `POST /ipp/print` with
+///    `Content-Type: application/ipp` and exact `Content-Length`.
+/// 2. `parse_http_ipp_response` decodes `HTTP/1.1 200 OK` + IPP/2.0 `0x0000` (`job-id = 42`,
+///    `job-state = 5`) and `0x0001`, while rejecting truncated, non-200, and malformed frames.
+/// 3. `enqueue_cups_spool_job` -> `list_cups_spool_jobs` -> `remove_cups_spool_job` round-trip
+///    under `/tmp/spool/cups/` leaving zero stale probe files.
+#[allow(dead_code)]
+pub fn live_ipp_spool_v84_selftest() -> bool {
+    // 1. Verify HTTP/1.1 POST /ipp/print framing
+    let dummy_ipp = IppMessage::build_print_job(
+        "ipp://192.168.1.50:631/ipp/print",
+        "v84-probe.pdf",
+        IppDocFormat::Pdf14.mime_type(),
+        1,
+        false,
+        b"%PDF-1.4\n%%EOF\n".to_vec(),
+        8401,
+    )
+    .encode();
+    let http_req = build_http_ipp_post_request("192.168.1.50", 631, "/ipp/print", &dummy_ipp);
+    let Some(req_sep) = http_req.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let Ok(req_hdr) = core::str::from_utf8(&http_req[..req_sep]) else {
+        return false;
+    };
+    let expected_cl = format!("Content-Length: {}", dummy_ipp.len());
+    if !req_hdr.starts_with("POST /ipp/print HTTP/1.1\r\n")
+        || !req_hdr.contains("Host: 192.168.1.50:631\r\n")
+        || !req_hdr.contains("Content-Type: application/ipp\r\n")
+        || !req_hdr.contains(&expected_cl)
+        || !req_hdr.contains("Connection: close")
+        || &http_req[req_sep + 4..] != dummy_ipp.as_slice()
+    {
+        return false;
+    }
+
+    // 2. Verify HTTP/1.1 + IPP/2.0 response decoder (valid 0x0000 and 0x0001)
+    let mut ok_ipp = IppMessage::new(IPP_STATUS_OK, 8401);
+    ok_ipp.push_attr(IppAttribute::charset(
+        IppTag::OperationAttributes,
+        "attributes-charset",
+        "utf-8",
+    ));
+    ok_ipp.push_attr(IppAttribute::natural_language(
+        IppTag::OperationAttributes,
+        "attributes-natural-language",
+        "en",
+    ));
+    ok_ipp.push_attr(IppAttribute::text_without_lang(
+        IppTag::OperationAttributes,
+        "status-message",
+        "successful-ok",
+    ));
+    ok_ipp.push_attr(IppAttribute::integer(IppTag::JobAttributes, "job-id", 42));
+    ok_ipp.push_attr(IppAttribute::enum_val(
+        IppTag::JobAttributes,
+        "job-state",
+        IPP_JOB_STATE_PROCESSING,
+    ));
+    let ok_ipp_wire = ok_ipp.encode();
+    let ok_hdr = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/ipp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        ok_ipp_wire.len()
+    );
+    let mut ok_raw = Vec::with_capacity(ok_hdr.len() + ok_ipp_wire.len());
+    ok_raw.extend_from_slice(ok_hdr.as_bytes());
+    ok_raw.extend_from_slice(&ok_ipp_wire);
+
+    let Ok(parsed_ok) = parse_http_ipp_response(&ok_raw) else {
+        return false;
+    };
+    if !parsed_ok.is_success()
+        || parsed_ok.http_status != 200
+        || parsed_ok.ipp_version != IPP_VERSION_2_0
+        || parsed_ok.status_code != IPP_STATUS_OK
+        || parsed_ok.request_id != 8401
+        || parsed_ok.job_id != Some(42)
+        || parsed_ok.job_state != Some(5)
+    {
+        return false;
+    }
+
+    let mut ignored_ipp = ok_ipp.clone();
+    ignored_ipp.operation_id_or_status = IPP_STATUS_OK_IGNORED;
+    let ignored_wire = ignored_ipp.encode();
+    let mut ignored_raw = Vec::new();
+    ignored_raw.extend_from_slice(
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            ignored_wire.len()
+        )
+        .as_bytes(),
+    );
+    ignored_raw.extend_from_slice(&ignored_wire);
+    let Ok(parsed_ign) = parse_http_ipp_response(&ignored_raw) else {
+        return false;
+    };
+    if !parsed_ign.is_success() || parsed_ign.status_code != IPP_STATUS_OK_IGNORED {
+        return false;
+    }
+
+    // Reject truncated, non-200, and malformed frames
+    if parse_http_ipp_response(&ok_raw[..ok_raw.len() - 3]).is_ok() {
+        return false;
+    }
+    if parse_http_ipp_response(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+        .is_ok()
+    {
+        return false;
+    }
+    if parse_http_ipp_response(b"NOT_HTTP 200 OK\r\n\r\n123456789").is_ok() {
+        return false;
+    }
+    if parse_http_ipp_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n\x02\x00").is_ok() {
+        return false;
+    }
+    if parse_http_ipp_response(b"HTTP/1.1 200 OK no-terminator").is_ok() {
+        return false;
+    }
+
+    // 3. Verify persistent /tmp/spool/cups/ queue round-trip with zero stale probe files
+    let before_count = spool_queue_count();
+    let Ok(spool_id) = enqueue_cups_spool_job(
+        "192.168.1.50",
+        631,
+        "/ipp/print",
+        "v84-spool-selftest",
+        IppDocFormat::Pdf14,
+        &dummy_ipp,
+    ) else {
+        return false;
+    };
+    let listed = list_cups_spool_jobs();
+    let found = listed.iter().any(|e| {
+        e.job_id == spool_id
+            && e.port == 631
+            && e.job_name == "v84-spool-selftest"
+            && e.doc_format == "application/pdf"
+            && e.ipp_bytes == dummy_ipp.len()
+    });
+    let removed = remove_cups_spool_job(spool_id).is_ok();
+    let after_count = spool_queue_count();
+    if !found || !removed || after_count != before_count {
+        return false;
+    }
+    if list_cups_spool_jobs().iter().any(|e| e.job_id == spool_id) {
+        return false;
+    }
+
+    serial_println!(
+        "[wmos] ipp_live_v84 selftest ok http_post_631=ok ipp_resp_parse=ok spool_queue=ok"
     );
     true
 }

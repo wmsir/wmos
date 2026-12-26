@@ -1,4 +1,4 @@
-//! Wave 1 (`v83.0.0`) System Overlays: 32-Emoji Picker, Print-to-PDF Dialog,
+//! Wave 1 (`v84.0.0`) System Overlays: 32-Emoji Picker, Print-to-PDF Dialog,
 //! Local LAN AirDrop Sheet, Per-App Audio Mixer & Chimes, and Capture HUD helper.
 //!
 //! 100% pure-integer `#![no_std]` Apple Liquid Glass system popovers with zero floating-point math.
@@ -19,7 +19,7 @@ use crate::gfx::fb::Framebuffer;
 use crate::gfx::ime;
 use crate::gfx::productivity::{self, PdfDocument};
 use crate::gfx::richtext::{self, EmojiEntry, EXTENDED_EMOJIS};
-use crate::net::ipp_cups::{self, CupsPrintSpooler, DriverlessFormat};
+use crate::net::ipp_cups::{self, CupsPrintSpooler, IppDocFormat, IppSubmitOutcome};
 use crate::net::softbus::{self, DeviceFormFactor, HandoffBundle, SoftBusCaps, SoftBusPeer};
 use crate::net::superdev;
 
@@ -466,6 +466,7 @@ pub struct SysOverlayManager {
     print_pdf_counter: u32,
     print_last_job_id: u32,
     print_last_ipp_bytes: usize,
+    print_last_outcome: Option<IppSubmitOutcome>,
     // 3. AirDropSheet state
     airdrop_path: String,
     airdrop_visibility: u8, // 0 = Receiving Off, 1 = Contacts Only, 2 = Everyone
@@ -504,6 +505,7 @@ impl SysOverlayManager {
             print_pdf_counter: 0,
             print_last_job_id: 0,
             print_last_ipp_bytes: 0,
+            print_last_outcome: None,
             airdrop_path: String::from("/disk/Documents/share.txt"),
             airdrop_visibility: 2,
             airdrop_radar_phase: 0,
@@ -573,6 +575,11 @@ impl SysOverlayManager {
     /// Returns the encoded RFC 8010 binary IPP/2.0 wire length of the most recent `Print-Job`.
     pub const fn last_ipp_packet_bytes(&self) -> usize {
         self.print_last_ipp_bytes
+    }
+
+    /// Returns the live TCP `:631` or persistent spool queue outcome of the most recent print submission.
+    pub fn last_submit_outcome(&self) -> Option<&IppSubmitOutcome> {
+        self.print_last_outcome.as_ref()
     }
 
     pub fn open_airdrop(&mut self, path: &str) {
@@ -712,7 +719,8 @@ impl SysOverlayManager {
             return self.execute_save_pdf();
         };
         let negotiated_mime = printer.negotiated_driverless_mime();
-        let doc_bytes = if negotiated_mime == "image/pwg-raster" {
+        let doc_format = IppDocFormat::from_mime(negotiated_mime);
+        let doc_bytes = if doc_format == IppDocFormat::PwgRaster {
             ipp_cups::render_document_pwg_raster(
                 &self.print_title,
                 &self.print_body,
@@ -723,13 +731,32 @@ impl SysOverlayManager {
             self.build_print_pdf_bytes()
         };
 
-        let receipt = match self.print_spooler.submit_prepared_document(
+        let target_host = if printer.host.is_empty() {
+            format!(
+                "{}.{}.{}.{}",
+                printer.ip[0], printer.ip[1], printer.ip[2], printer.ip[3]
+            )
+        } else {
+            printer.host.clone()
+        };
+        let outcome = ipp_cups::submit_ipp_job_tcp(
+            printer.ip,
+            printer.port,
+            &target_host,
+            &printer.rp_path,
+            &self.print_title,
+            doc_format,
+            &doc_bytes,
+        );
+
+        let receipt = match self.print_spooler.record_submitted_job(
             &printer,
             &self.print_title,
             negotiated_mime,
             self.print_copies,
             self.print_landscape,
             doc_bytes,
+            &outcome,
         ) {
             Ok(r) => r,
             Err(_) => return self.execute_save_pdf(),
@@ -741,32 +768,54 @@ impl SysOverlayManager {
         let copies = self.print_copies;
         let landscape = self.print_landscape;
         let range_cur = self.print_range_current;
+        let doc_bytes_mirror = if doc_format == IppDocFormat::PwgRaster {
+            ipp_cups::render_document_pwg_raster(&title_copy, &body_copy, copies, landscape)
+        } else {
+            ipp_cups::render_document_pdf14(&title_copy, &body_copy, landscape, range_cur)
+        };
+        let outcome_copy = outcome.clone();
         ipp_cups::with_global_spooler(|global| {
             let gidx = global.register_printer(printer);
-            let _ = global.submit_text_document(
-                gidx,
-                &title_copy,
-                &body_copy,
-                copies,
-                landscape,
-                range_cur,
-                DriverlessFormat::Auto,
-            );
+            if let Some(gp) = global.printers().get(gidx).cloned() {
+                let _ = global.record_submitted_job(
+                    &gp,
+                    &title_copy,
+                    negotiated_mime,
+                    copies,
+                    landscape,
+                    doc_bytes_mirror,
+                    &outcome_copy,
+                );
+            }
         });
 
         self.print_last_job_id = receipt.local_job_id;
         self.print_last_ipp_bytes = receipt.ipp_wire_len;
+        let status_summary = match &outcome {
+            IppSubmitOutcome::SentTcp {
+                status_code,
+                job_id,
+            } => match job_id {
+                Some(jid) => format!("Sent TCP:631 ok=0x{:04x} job#{}", status_code, jid),
+                None => format!("Sent TCP:631 ok=0x{:04x}", status_code),
+            },
+            IppSubmitOutcome::QueuedSpool { job_id, queue_len } => {
+                format!("Queued spool #{} ({} pending)", job_id, queue_len)
+            }
+        };
+        self.print_last_outcome = Some(outcome);
         play_ui_chime(0);
         self.close();
         SysOverlayAction::Toast(
             String::from("Print Job Submitted"),
             format!(
-                "{} (#{} · {}x · {} · {} B IPP)",
+                "{} (#{} · {}x · {} · {} B IPP · {})",
                 receipt.printer_name,
                 receipt.local_job_id,
                 copies,
                 receipt.format_badge,
-                self.print_last_ipp_bytes
+                self.print_last_ipp_bytes,
+                status_summary
             ),
         )
     }
@@ -1060,7 +1109,14 @@ impl SysOverlayManager {
 
         // Header
         fb.draw_str_clipped(x + 18, y + 14, 100, "Print", pal.text_primary, None);
-        fb.draw_str_clipped(x + 70, y + 14, 330, &self.print_title, pal.text_muted, None);
+        fb.draw_str_clipped(x + 70, y + 14, 240, &self.print_title, pal.text_muted, None);
+        let spool_pending = ipp_cups::spool_queue_count();
+        if spool_pending > 0 {
+            let badge = format!("Spool:{}", spool_pending);
+            let bx = x + w - 108;
+            fb.fill_rounded_rect_alpha(bx, y + 10, 72, 18, 9, pal.accent, 64);
+            fb.draw_str_centered(bx, y + 15, 72, &badge, pal.accent_bright, None);
+        }
         let close_hov = point_in_rect(mouse_pos.0, mouse_pos.1, x + w - 30, y + 8, 22, 22);
         draw_close_circle(fb, x + w - 18, y + 18, close_hov, light);
         fb.fill_rect_alpha(x + 14, y + 36, w - 28, 1, pal.win_border, 110);
@@ -1242,20 +1298,30 @@ impl SysOverlayManager {
             None,
         );
 
-        // Spec badge (y+252)
-        let spec = if self.print_printer_idx == 0 {
-            "Engine: Pure-Integer PDF 1.4 Writer"
-        } else if self
-            .print_spooler
-            .printers()
-            .get(self.print_printer_idx - 1)
-            .is_some_and(|p| p.negotiated_driverless_mime() == "image/pwg-raster")
-        {
-            "CUPS IPP/2.0 · PWG-Raster RaS2 300dpi"
-        } else {
-            "CUPS IPP/2.0 AirPrint · PDF 1.4 + RaS2"
+        // Spec + live TCP:631 / spool queue status badge (y+252)
+        let status_line = match &self.print_last_outcome {
+            Some(IppSubmitOutcome::SentTcp {
+                status_code,
+                job_id,
+            }) => match job_id {
+                Some(jid) => format!("TCP:631 ok=0x{:04x} job#{}", status_code, jid),
+                None => format!("TCP:631 ok=0x{:04x}", status_code),
+            },
+            Some(IppSubmitOutcome::QueuedSpool { job_id, queue_len }) => {
+                format!("Spool #{job_id} ({queue_len} queued)")
+            }
+            None if self.print_printer_idx == 0 => String::from("Engine: Pure-Integer PDF 1.4 Writer"),
+            None if self
+                .print_spooler
+                .printers()
+                .get(self.print_printer_idx - 1)
+                .is_some_and(|p| p.negotiated_driverless_mime() == "image/pwg-raster") =>
+            {
+                String::from("CUPS IPP/2.0 · PWG-Raster RaS2 300dpi")
+            }
+            None => String::from("CUPS IPP/2.0 AirPrint · PDF 1.4 + RaS2"),
         };
-        fb.draw_str_clipped(fx, y + 256, fw, spec, pal.text_muted, None);
+        fb.draw_str_clipped(fx, y + 256, fw, &status_line, pal.text_muted, None);
 
         // Bottom Action Bar (y+292)
         let by = y + h - 46;
@@ -2121,7 +2187,7 @@ impl SysOverlayManager {
 }
 
 // ============================================================================
-// Self-Test Suite (`v83.0.0`)
+// Self-Test Suite (`v84.0.0`)
 // ============================================================================
 
 /// Verifies all Wave 1 S4 deliverables:
@@ -2254,6 +2320,9 @@ pub fn sys_overlays_v74_selftest() -> bool {
     let ipp_act = mgr.handle_click(px + 370, py + ph - 30, sw, sh);
     if !matches!(ipp_act, SysOverlayAction::Toast(_, _)) || mgr.print_last_ipp_bytes < 32 {
         return false;
+    }
+    if let Some(IppSubmitOutcome::QueuedSpool { job_id, .. }) = mgr.last_submit_outcome() {
+        let _ = ipp_cups::remove_cups_spool_job(*job_id);
     }
 
     // 4. Verify AirDropSheet visibility toggle + peer click

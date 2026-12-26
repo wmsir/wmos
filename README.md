@@ -1,6 +1,6 @@
-# WMOS (`v83.0.0` — Linux `glibc`/`musl` `PT_INTERP` + Ring-3 `vDSO` + Binary Wayland Compositor, Deep Win64 Wine GDI/D3D11 + Android ART/Binder/SurfaceFlinger, Multi-Core Lockless Epoch-RCU/SeqLock/IrqWaitQueue & Dual-Arch `wmos-core` 24-App Suite + Microsoft UEFI CA `.sbat`/TPM2 Kit) — Dual-Arch Universal Commercial OS
+# WMOS (`v84.0.0` — Async Non-Blocking Live-Web Browser + HTTP/Brotli/RFC 6265 Cookies + Live Win64/APK/Wayland Desktop Windows + Photo Booth 6-Filter UVC Camera & Live TCP `:631` IPP/2.0 Spooler) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v83.0.0` 完成六大商用深水区全量收官**：落地 Linux `glibc`/`musl` `PT_INTERP` 动态链接 Sysroot、W^X Ring-3 `linux-vdso.so.1` ELF64 页与真实二进制 Wayland `wl_shm`/`xdg_wm_base` 合成器；将跨生态容器升级为深度 Win64 Wine 多 DLL 子系统（`GS` TEB/PEB + `ntdll`/层级注册表/`user32`/`gdi32` 窗口渲染 + `d3d11`/`dxgi` Q16 3D 交换链）与 Android ART `.oat` 多类分派 + `/dev/binder` `Parcel` IPC + `SurfaceFlinger` `Canvas`；引入多核无锁 Epoch-RCU、`SeqLock`、Per-CPU 对象弹匣、64 槽无锁 RCU VFS Dentry 缓存与 MSI-X 中断驱动 `IrqWaitQueue`；通过 `wmos-core::unified_suite` 将全部 **24 款苹果对标商业应用** 100% 跨架构统一至原生 `ARM64` 桌面/平板/手机三形态，并交付微软 UEFI 第三方 CA `.sbat` 注入、`MSCF` `.cab` 审核包、外部 PKCS#7 签名拼接与 TPM 2.0 `PCR0..PCR7` 安全启动链校验套件；完整继承 `v81`–`v82` 的 256 GiB/32 GiB 大内存、免 VT-x WebGL/Wasm/WebRTC 浏览器、裸金属 GPU 3D SPIR-V/4K60 HEVC-AV1-HDR10、内置 12 芯片无线固件及 `WMOS-Launcher.apk v83.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v84.0.0` 落地异步实时网页浏览器与桌面全功能活接线**：原生 Chrome 新增分帧非阻塞异步加载状态机与进度条、多跳 `301/302/303/307/308` 重定向、`chunked`/`deflate`/`Brotli` (`br`) 解码、完整 RFC 6265 Cookie Jar、响应式 `@media`、外链 `<script src>` 与 `chrome://linux-vm` `.wmvm` 扩展包检查面板；桌面新增 `XPlatformWindowManager` 支持可拖动/聚焦/交互的 Win64 Wine GDI/D3D11、Android APK `SurfaceFlinger`/Binder 手机框与 Wayland `wl_shm`/`xdg_toplevel` 独立浮窗，并打通访达双击 `.exe`/`.apk` 与 `wine-gui`/`apk-gui`/`wayland-win` 命令；苹果实用工具新增 **Photo Booth** 6 滤镜实时相机与 BMP24 相册直存；打印弹窗接入 TCP `:631` HTTP/1.1 IPP/2.0 真机网络投递与离线 `/tmp/spool/cups/` 假脱机队列，配套 `tools/wmos_chromium_bundle_mgr.py` `.wmvm` 扩展镜像工具；完整继承 `v81`–`v83` 256 GiB/32 GiB 大内存、双架构 24 应用与 `WMOS-Launcher.apk v84.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v83.0.0`：Linux `glibc`/`vDSO`/Wayland 合成器、深度 Win64 Wine GDI/D3D11 + Android ART/Binder/SurfaceFlinger、多核无锁 RCU/IrqWaitQueue 与双架构 24 应用统一 + 微软 UEFI CA `.sbat`/TPM2 套件）
+## 核心特性（`v84.0.0`：异步非阻塞实时网页浏览器、跨生态桌面活窗口、Photo Booth 相机与 TCP `:631` IPP/2.0 打印）
 
-- **Linux `glibc`/`musl` `PT_INTERP` 动态链接、Ring-3 `vDSO`、二进制 Wayland 合成器与深度 Win64 Wine / Android ART 容器（`v83.0.0` 新增，`kernel/src/user/{wayland_sysroot,elf,pe_apk}.rs`）**：
+- **异步非阻塞现代浏览器与协议长尾（`v84.0.0` 新增，`kernel/src/gfx/{browser,web_engine}.rs`、`kernel/src/net/cookie.rs`、`tools/wmos_chromium_bundle_mgr.py`）**：
+  - 分帧 `AsyncNavJob` 非阻塞加载状态机与顶部 3px 进度条、最多 8 跳 `301/302/303/307/308` 跨域名/升级重定向、`Transfer-Encoding: chunked`、`deflate`/`zlib` 与纯整数 RFC 7932 `Brotli` (`br`) 解码、完整 RFC 6265 Cookie Jar、视口响应式 `@media`、外链 `<script src>` 以及 `chrome://linux-vm` `.wmvm` 扩展镜像包管理器。
+- **跨生态桌面活窗口、Photo Booth 6 滤镜相机与 TCP `:631` IPP/2.0 打印（`v84.0.0` 新增，`kernel/src/gfx/{xplatform_win,desktop,apple_utils,sys_overlays}.rs`、`kernel/src/drivers/uvc_cam.rs`、`kernel/src/net/ipp_cups.rs`、`kernel/src/shell.rs`）**：
+  - 新增 `XPlatformWindowManager` 在桌面原生渲染可交互的 Win64 Wine、Android APK 手机框与 Wayland `xdg_toplevel` 顶层窗口（支持双击 `.exe`/`.apk` 与 `wine-gui`/`apk-gui`/`wayland-win`）；新增第 7 个实用工具标签页 `Photo Booth`（6 滤镜实时预览、快门闪光与 BMP24 相册直存）；打印弹窗接入 TCP `:631` HTTP/1.1 `POST /ipp/print` 与 `/tmp/spool/cups/` 假脱机队列（新增 `h33_v84` 聚合自检）。
+
+- **Linux `glibc`/`musl` `PT_INTERP` 动态链接、Ring-3 `vDSO`、二进制 Wayland 合成器与深度 Win64 Wine / Android ART 容器（`v83.0.0`，`kernel/src/user/{wayland_sysroot,elf,pe_apk}.rs`）**：
   - 支持 `PT_INTERP` Sysroot 共享库解析、TLS 重定位、W^X Ring-3 `linux-vdso.so.1` 页（`AT_SYSINFO_EHDR`）与真实二进制 Wayland `wl_shm`/`xdg_wm_base` 共享内存窗口合成；Win64 Wine 子系统完整实现 `GS` TEB/PEB、层级注册表、`USER32`/`GDI32` 窗口绘制与 `D3D11`/`DXGI` Q16 3D 交换链；Android 子系统升级支持 ART `.oat` 多类分派、`/dev/binder` `Parcel` IPC 与 `SurfaceFlinger` `Canvas` 抗锯齿渲染。
 - **多核无锁 Epoch-RCU / `SeqLock` / `IrqWaitQueue`、双架构 `wmos-core` 24 款商业应用全量统一与微软 UEFI 第三方 CA 套件（`v83.0.0` 新增，`kernel/src/{arch/sync,fs/mod,net/mod}.rs`、`wmos-core/src/unified_suite.rs`、`kernel-aarch64/src/apps_ui.rs`、`tools/wmos_msft_uefi_ca_kit.py`）**：
   - 实现 64 字节缓存行对齐的 `RcuDomain`、`SeqLock`、`PerCpuMagazine`、64 槽无锁 RCU VFS Dentry 缓存与 MSI-X 中断驱动网络完成队列；通过 `wmos-core` 将全部 24 款商业应用跨架构统一至 `ARM64` 桌面/平板/手机三形态（新增 `h32_v83` 与 `[wmos-arm64] unified_24apps_v83` 聚合自检）；新增微软 UEFI CA `.sbat` 注入、`MSCF` `.cab` 提交档案、外部 PKCS#7 签名拼接与 TPM 2.0 `PCR0..PCR7` 校验工具。

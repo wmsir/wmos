@@ -42,5 +42,6 @@ pub mod wayland;
 pub mod web_engine;
 pub mod webp_gbk;
 pub mod winsrv;
+pub mod xplatform_win;
 
 pub use desktop::DesktopState;

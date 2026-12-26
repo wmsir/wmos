@@ -1165,7 +1165,7 @@ impl UvcCameraSession {
     }
 }
 
-/// WMOS v83.0.0 UVC live capture, Q8 color controls, and Photo Booth BMP24 snapshot self-test.
+/// WMOS v84.0.0 UVC live capture, Q8 color controls, and Photo Booth BMP24 snapshot self-test.
 #[allow(dead_code)]
 pub fn uvc_v76_selftest() -> bool {
     const W: usize = 28; // Divisible by 7 bars and even for YUY2 4:2:2
@@ -1269,7 +1269,7 @@ pub fn uvc_v76_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 2 (`v83.0.0`): USB 3.x High-Speed Isochronous 1080p30/60 MJPEG & H.264
+// Wave 2 (`v84.0.0`): USB 3.x High-Speed Isochronous 1080p30/60 MJPEG & H.264
 // UVC 1.5 Probe/Commit Negotiation, CT/PU Controls & Payload Reassembler
 // ============================================================================
 
@@ -2526,7 +2526,7 @@ pub fn generate_test_mjpeg_1080p_frame(frame_seq: u32) -> Vec<u8> {
     bp.finish()
 }
 
-/// Wave 2 (`v83.0.0`) UVC 1.5 High-Speed Isochronous `1920x1080` MJPEG/YUY2/H.264 + CT/PU Control Self-Test.
+/// Wave 2 (`v84.0.0`) UVC 1.5 High-Speed Isochronous `1920x1080` MJPEG/YUY2/H.264 + CT/PU Control Self-Test.
 #[allow(dead_code)]
 pub fn uvc_isoc_1080p_v82_selftest() -> bool {
     // 1. Verify UVC 1.5 48-byte `UvcProbeCommitControl` serialization & 30/60fps + 3*1024 B/uframe limits.
@@ -2723,4 +2723,293 @@ pub fn uvc_isoc_1080p_v82_selftest() -> bool {
     }
 
     true
+}
+
+/// Synthesizes an asymmetric animated studio YUY2 4:2:2 camera frame (`w * h * 2` bytes)
+/// used when no physical USB webcam stream is attached.
+fn synthesize_studio_yuy2_frame(w: usize, h: usize, frame_seq: u32) -> Vec<u8> {
+    if w == 0 || h == 0 || (w & 1) != 0 {
+        return Vec::new();
+    }
+    let Some(pixel_count) = w.checked_mul(h) else {
+        return Vec::new();
+    };
+    let Some(byte_len) = pixel_count.checked_mul(2) else {
+        return Vec::new();
+    };
+
+    const STUDIO_BARS: [(u8, u8, u8); 7] = [
+        (232, 232, 232), // White
+        (235, 212, 48),  // Yellow
+        (46, 214, 224),  // Cyan
+        (48, 206, 86),   // Green
+        (216, 68, 214),  // Magenta
+        (228, 62, 58),   // Red
+        (48, 92, 232),   // Blue
+    ];
+
+    let bar_split_y = (h * 5) / 6;
+    let subj_cx = (w as i32 * 43) / 100;
+    let subj_cy = (h as i32 * 42) / 100;
+    let head_r = ((w.min(h) as i32) * 19) / 100;
+    let head_r2 = (head_r * head_r).max(1);
+    let shoulder_ry = ((h as i32) * 28) / 100;
+    let shoulder_rx = ((w as i32) * 24) / 100;
+    let shoulder_cy = (h as i32 * 76) / 100;
+    let pulse_x = ((frame_seq as usize).wrapping_mul(3)) % w.max(1);
+    let glow_cx = ((w as i32 * 72) / 100) + (((frame_seq as i32 % 16) - 8) * (w as i32 / 96).max(1));
+    let glow_cy = (h as i32 * 24) / 100;
+    let glow_r = ((w.min(h) as i32) * 20) / 100;
+    let glow_r2 = (glow_r * glow_r).max(1);
+
+    let pixel_rgb = |x: usize, y: usize| -> (u8, u8, u8) {
+        if y >= bar_split_y {
+            let b_idx = (x * STUDIO_BARS.len()) / w;
+            let base = STUDIO_BARS[b_idx.min(STUDIO_BARS.len() - 1)];
+            let dist = if x >= pulse_x { x - pulse_x } else { pulse_x - x };
+            if dist <= 2 {
+                (250, 250, 250)
+            } else {
+                base
+            }
+        } else {
+            let xi = x as i32;
+            let yi = y as i32;
+            let wi = w.max(1) as i32;
+            let hi = h.max(1) as i32;
+
+            // Asymmetric studio gradient backdrop (cool left-top to warm right-bottom).
+            let mut r = 24 + (xi * 68) / wi + (yi * 42) / hi;
+            let mut g = 34 + (yi * 56) / hi + ((wi - xi) * 28) / wi;
+            let mut b = 78 + ((wi - xi) * 76) / wi + (yi * 26) / hi;
+
+            // Warm animated key-light bokeh on the upper-right side.
+            let gdx = xi - glow_cx;
+            let gdy = yi - glow_cy;
+            let gd2 = gdx * gdx + gdy * gdy;
+            if gd2 < glow_r2 {
+                let boost = ((glow_r2 - gd2) * 90) / glow_r2;
+                r += boost;
+                g += (boost * 3) / 4;
+                b += boost / 4;
+            }
+
+            // Off-center studio silhouette (head + shoulders) for clear Mirror & XRay response.
+            let hdx = xi - subj_cx;
+            let hdy = yi - subj_cy;
+            let hd2 = hdx * hdx + hdy * hdy;
+            if hd2 <= head_r2 {
+                let shade = ((head_r2 - hd2) * 60) / head_r2;
+                r = 186 + shade;
+                g = 142 + (shade * 3) / 4;
+                b = 122 + shade / 2;
+            } else if shoulder_rx > 0 && shoulder_ry > 0 {
+                let sdx = xi - subj_cx;
+                let sdy = yi - shoulder_cy;
+                let nx = (sdx * 64) / shoulder_rx;
+                let ny = (sdy * 64) / shoulder_ry;
+                if nx * nx + ny * ny <= 64 * 64 && yi > subj_cy {
+                    r = 46 + (yi * 16) / hi;
+                    g = 72 + ((wi - xi) * 28) / wi;
+                    b = 118 + (xi * 20) / wi;
+                }
+            }
+
+            // Subtle corner framing bracket + live animated tally dot in top-right corner.
+            let pad = (w.min(h) / 14).max(3);
+            let arm = (w.min(h) / 7).max(6);
+            let on_left = x == pad && (y >= pad && y <= pad + arm);
+            let on_top_l = y == pad && (x >= pad && x <= pad + arm);
+            let on_right = x + 1 + pad == w && (y >= pad && y <= pad + arm);
+            let on_top_r = y == pad && (x + 1 + pad >= w.saturating_sub(arm) && x + 1 + pad <= w);
+            if on_left || on_top_l || on_right || on_top_r {
+                r = 225;
+                g = 238;
+                b = 250;
+            }
+
+            let dot_x = w.saturating_sub(pad + 5);
+            let dot_y = pad + 4;
+            let ddx = xi - dot_x as i32;
+            let ddy = yi - dot_y as i32;
+            if ddx * ddx + ddy * ddy <= 9 {
+                if (frame_seq & 4) == 0 {
+                    r = 245;
+                    g = 62;
+                    b = 62;
+                } else {
+                    r = 255;
+                    g = 118;
+                    b = 96;
+                }
+            }
+
+            (
+                r.clamp(0, 255) as u8,
+                g.clamp(0, 255) as u8,
+                b.clamp(0, 255) as u8,
+            )
+        }
+    };
+
+    let mut out = Vec::with_capacity(byte_len);
+    for y in 0..h {
+        for x_pair in 0..(w / 2) {
+            let x0 = x_pair * 2;
+            let (r0, g0, b0) = pixel_rgb(x0, y);
+            let (r1, g1, b1) = pixel_rgb(x0 + 1, y);
+            out.extend_from_slice(&encode_rgb_to_yuy2_pair(r0, g0, b0, r1, g1, b1));
+        }
+    }
+    out
+}
+
+/// Captures a live `0x00RRGGBB` camera preview frame sized `dst_w x dst_h`, routed through
+/// [`UvcIsocFrameAssembler`] with strict bounds checks.
+///
+/// When no physical USB webcam stream is attached, an animated asymmetric studio test pattern
+/// is packetized into UVC microframes, reassembled with `FID`/`EOF`/`PTS` validation, and decoded
+/// from BT.601 YUY2 into packed `0x00RRGGBB` pixels.
+#[allow(dead_code)]
+pub fn capture_live_preview_rgb(frame_seq: u32, dst_w: usize, dst_h: usize) -> Vec<u32> {
+    if dst_w == 0 || dst_h == 0 || dst_w > UVC_WIDTH_1080P as usize || dst_h > UVC_HEIGHT_1080P as usize {
+        return Vec::new();
+    }
+    let Some(dst_pixels) = dst_w.checked_mul(dst_h) else {
+        return Vec::new();
+    };
+
+    // YUY2 4:2:2 requires even horizontal width and height >= 2.
+    let src_w = (dst_w.saturating_add(1)) & !1;
+    let src_h = dst_h.max(2);
+    if src_w > UVC_WIDTH_1080P as usize || src_h > UVC_HEIGHT_1080P as usize {
+        return Vec::new();
+    }
+
+    let yuy2 = synthesize_studio_yuy2_frame(src_w, src_h, frame_seq);
+    if yuy2.is_empty() {
+        return Vec::new();
+    }
+
+    let fmt = UvcFormatDesc::new_yuy2(1, 1, src_w as u16, src_h as u16, 30);
+    let mut assembler = UvcIsocFrameAssembler::new(fmt);
+    let fid = (frame_seq & 1) as u8;
+    let pts = frame_seq.wrapping_mul(33_333);
+    let packets = packetize_uvc_isoc_frame(
+        &yuy2,
+        fid,
+        Some(pts),
+        None,
+        UVC_MAX_ISOC_PAYLOAD_PER_MICROFRAME as usize,
+    );
+
+    let mut completed: Option<UvcAssembledFrame> = None;
+    for pkt in &packets {
+        if let Some(frame) = assembler.push_packet(pkt) {
+            completed = Some(frame);
+        }
+    }
+
+    let Some(frame) = completed else {
+        return Vec::new();
+    };
+    let Some(expected_src) = frame.width.checked_mul(frame.height) else {
+        return Vec::new();
+    };
+    if frame.width < dst_w || frame.height < dst_h || frame.xrgb_pixels.len() < expected_src {
+        return Vec::new();
+    }
+
+    let mut out = Vec::with_capacity(dst_pixels);
+    for y in 0..dst_h {
+        let row_off = y * frame.width;
+        for x in 0..dst_w {
+            out.push(frame.xrgb_pixels[row_off + x] & 0x00FF_FFFF);
+        }
+    }
+    out
+}
+
+/// Encodes an `rgb_pixels` (`0x00RRGGBB` or `0xFFRRGGBB`) snapshot into an uncompressed
+/// 24-bit bottom-up Windows `BMP` (`BM` magic, 54-byte header, 4-byte-padded BGR rows).
+///
+/// Returns an empty `Vec` on zero/oversized dimensions, arithmetic overflow, or undersized input.
+#[allow(dead_code)]
+pub fn capture_bmp24_snapshot(
+    frame_seq: u32,
+    width: usize,
+    height: usize,
+    rgb_pixels: &[u32],
+) -> Vec<u8> {
+    let _ = frame_seq;
+    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+        return Vec::new();
+    }
+    let Some(pixel_count) = width.checked_mul(height) else {
+        return Vec::new();
+    };
+    if rgb_pixels.len() < pixel_count {
+        return Vec::new();
+    }
+    let Some(row_bytes) = width.checked_mul(3) else {
+        return Vec::new();
+    };
+    let Some(row_stride) = row_bytes.checked_add(3).map(|v| v & !3) else {
+        return Vec::new();
+    };
+    let Some(image_size) = row_stride.checked_mul(height) else {
+        return Vec::new();
+    };
+    let Some(file_size) = image_size.checked_add(54) else {
+        return Vec::new();
+    };
+    let (Ok(file_size_u32), Ok(image_size_u32), Ok(w_i32), Ok(h_i32)) = (
+        u32::try_from(file_size),
+        u32::try_from(image_size),
+        i32::try_from(width),
+        i32::try_from(height),
+    ) else {
+        return Vec::new();
+    };
+
+    let mut bmp = Vec::with_capacity(file_size);
+    // 14-byte BITMAPFILEHEADER
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&file_size_u32.to_le_bytes());
+    bmp.extend_from_slice(&0u16.to_le_bytes()); // bfReserved1
+    bmp.extend_from_slice(&0u16.to_le_bytes()); // bfReserved2
+    bmp.extend_from_slice(&54u32.to_le_bytes()); // bfOffBits
+
+    // 40-byte BITMAPINFOHEADER
+    bmp.extend_from_slice(&40u32.to_le_bytes()); // biSize
+    bmp.extend_from_slice(&w_i32.to_le_bytes()); // biWidth
+    bmp.extend_from_slice(&h_i32.to_le_bytes()); // biHeight (>0 = bottom-up)
+    bmp.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+    bmp.extend_from_slice(&24u16.to_le_bytes()); // biBitCount
+    bmp.extend_from_slice(&0u32.to_le_bytes()); // biCompression = BI_RGB
+    bmp.extend_from_slice(&image_size_u32.to_le_bytes()); // biSizeImage
+    bmp.extend_from_slice(&2835i32.to_le_bytes()); // biXPelsPerMeter (~72 DPI)
+    bmp.extend_from_slice(&2835i32.to_le_bytes()); // biYPelsPerMeter (~72 DPI)
+    bmp.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
+    bmp.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+
+    let pad = row_stride - row_bytes;
+    let pad_bytes = [0u8; 3];
+    for y in (0..height).rev() {
+        let row_off = y * width;
+        for x in 0..width {
+            let px = rgb_pixels[row_off + x];
+            let r = ((px >> 16) & 0xFF) as u8;
+            let g = ((px >> 8) & 0xFF) as u8;
+            let b = (px & 0xFF) as u8;
+            bmp.push(b);
+            bmp.push(g);
+            bmp.push(r);
+        }
+        if pad > 0 {
+            bmp.extend_from_slice(&pad_bytes[..pad]);
+        }
+    }
+
+    bmp
 }

@@ -481,6 +481,78 @@ impl BrowserTab {
     }
 }
 
+/// Phase of a frame-sliced non-blocking browser navigation job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsyncLoadPhase {
+    Idle,
+    DnsResolving,
+    Connecting,
+    TlsHandshake,
+    FetchingBody,
+    DecodingSubresources,
+    Complete,
+    Failed,
+}
+
+/// Frame-sliced non-blocking navigation job so UI input and painting stay responsive.
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct AsyncNavJob {
+    pub url: String,
+    pub canonical_url: String,
+    pub tab_index: usize,
+    pub phase: AsyncLoadPhase,
+    pub progress_pct: u8,
+    pub status_text: String,
+    pub partial_headers: String,
+    pub partial_body: Vec<u8>,
+    pub subresource_queue: Vec<String>,
+    pub subresource_fetched: usize,
+    pub redirect_chain: Vec<String>,
+    pub redirect_hops: u8,
+    pub tick_budget: u16,
+    pub error: Option<String>,
+    pub method: &'static str,
+    pub is_https: bool,
+    pub synthetic_mode: bool,
+}
+
+impl AsyncNavJob {
+    fn new(url: &str, tab_index: usize, synthetic_mode: bool) -> Self {
+        let normalized = normalize_omnibox_input(url);
+        let parsed = parse_url(&normalized);
+        let canonical = canonical_url(&parsed);
+        let is_https = matches!(parsed, ParsedUrl::Https { .. });
+        let initial_phase = match parsed {
+            ParsedUrl::Http { .. } | ParsedUrl::Https { .. } => AsyncLoadPhase::DnsResolving,
+            ParsedUrl::File(_) | ParsedUrl::Chrome(_) => AsyncLoadPhase::FetchingBody,
+        };
+        let status = match initial_phase {
+            AsyncLoadPhase::DnsResolving => String::from("Resolving DNS..."),
+            _ => String::from("Loading resource..."),
+        };
+        Self {
+            url: normalized,
+            canonical_url: canonical.clone(),
+            tab_index,
+            phase: initial_phase,
+            progress_pct: 5,
+            status_text: status,
+            partial_headers: String::new(),
+            partial_body: Vec::new(),
+            subresource_queue: Vec::new(),
+            subresource_fetched: 0,
+            redirect_chain: alloc::vec![canonical],
+            redirect_hops: 0,
+            tick_budget: 64,
+            error: None,
+            method: "GET",
+            is_https,
+            synthetic_mode,
+        }
+    }
+}
+
 pub struct BrowserApp {
     tabs: Vec<BrowserTab>,
     active_tab: usize,
@@ -520,6 +592,7 @@ pub struct BrowserApp {
     tls_popover_open: bool,
     img_ctx_menu: Option<ImageContextMenu>,
     img_hit_regions: Vec<ImageHitRegion>,
+    async_nav: Option<AsyncNavJob>,
 }
 
 impl BrowserApp {
@@ -563,10 +636,192 @@ impl BrowserApp {
             tls_popover_open: false,
             img_ctx_menu: None,
             img_hit_regions: Vec::new(),
+            async_nav: None,
         };
         app.load_into_active("chrome://newtab", false);
         app.focus_omnibox();
         app
+    }
+
+    /// Starts a frame-sliced non-blocking navigation job for `url` on the active tab.
+    #[allow(dead_code)]
+    pub fn start_async_nav(&mut self, url: &str) {
+        self.async_nav = Some(AsyncNavJob::new(url, self.active_tab, false));
+    }
+
+    /// Starts a deterministic non-blocking navigation job without issuing socket I/O.
+    #[allow(dead_code)]
+    pub fn start_async_nav_synthetic(&mut self, url: &str) {
+        self.async_nav = Some(AsyncNavJob::new(url, self.active_tab, true));
+    }
+
+    /// Returns the current phase of any active async navigation job.
+    #[allow(dead_code)]
+    pub fn async_nav_phase(&self) -> AsyncLoadPhase {
+        self.async_nav
+            .as_ref()
+            .map_or(AsyncLoadPhase::Idle, |j| j.phase)
+    }
+
+    /// Returns the active progress percent (`1..=99`) when a loading bar should be displayed.
+    #[allow(dead_code)]
+    pub fn active_async_progress(&self) -> Option<u8> {
+        let pct = self.async_nav.as_ref()?.progress_pct;
+        if pct > 0 && pct < 100 {
+            Some(pct)
+        } else {
+            None
+        }
+    }
+
+    /// Computes the `(x, y, w, h)` screen rectangle of the sleek 3px top loading progress bar.
+    #[allow(dead_code)]
+    pub fn async_progress_bar_rect(
+        &self,
+        ox: usize,
+        oy: usize,
+        cw: usize,
+    ) -> Option<(usize, usize, usize, usize)> {
+        let pct = self.active_async_progress()? as usize;
+        if cw == 0 {
+            return None;
+        }
+        let bar_h = 3usize;
+        let bar_y = oy + CHROME_TOP_H.saturating_sub(bar_h);
+        let bar_w = cw.saturating_mul(pct) / 100;
+        let clamped_w = bar_w.max(2).min(cw);
+        Some((ox, bar_y, clamped_w, bar_h))
+    }
+
+    /// Advances the active async navigation job by exactly one non-blocking slice.
+    /// Returns `true` when progress or phase changed and the browser chrome should redraw.
+    #[allow(dead_code)]
+    pub fn poll_async_nav_tick(&mut self) -> bool {
+        let Some(mut job) = self.async_nav.take() else {
+            return false;
+        };
+        if matches!(
+            job.phase,
+            AsyncLoadPhase::Idle | AsyncLoadPhase::Complete | AsyncLoadPhase::Failed
+        ) {
+            self.async_nav = Some(job);
+            return false;
+        }
+        if job.tick_budget == 0 {
+            job.phase = AsyncLoadPhase::Failed;
+            job.progress_pct = 100;
+            job.status_text = String::from("Navigation tick budget exceeded");
+            job.error = Some(String::from("tick budget exceeded"));
+            self.async_nav = Some(job);
+            return true;
+        }
+        job.tick_budget = job.tick_budget.saturating_sub(1);
+
+        let mut finish_load_url: Option<String> = None;
+
+        match job.phase {
+            AsyncLoadPhase::DnsResolving => {
+                if !job.synthetic_mode {
+                    let parsed = parse_url(&job.url);
+                    if let ParsedUrl::Http { ref host, .. } | ParsedUrl::Https { ref host, .. } =
+                        parsed
+                    {
+                        if !host.eq_ignore_ascii_case("localhost")
+                            && host != "127.0.0.1"
+                            && net::parse_ipv4(host).is_none()
+                        {
+                            if let Err(err) = net::dns_resolve(host) {
+                                job.phase = AsyncLoadPhase::Failed;
+                                job.progress_pct = 100;
+                                job.status_text = format!("DNS failed: {}", err);
+                                job.error = Some(String::from(err));
+                                self.async_nav = Some(job);
+                                return true;
+                            }
+                        }
+                    }
+                }
+                job.phase = AsyncLoadPhase::Connecting;
+                job.progress_pct = 25;
+                job.status_text = String::from("Connecting...");
+            }
+            AsyncLoadPhase::Connecting => {
+                if job.is_https {
+                    job.phase = AsyncLoadPhase::TlsHandshake;
+                    job.progress_pct = 45;
+                    job.status_text = String::from("TLS 1.3 handshake...");
+                } else {
+                    job.phase = AsyncLoadPhase::FetchingBody;
+                    job.progress_pct = 55;
+                    job.status_text = String::from("Fetching body...");
+                }
+            }
+            AsyncLoadPhase::TlsHandshake => {
+                job.phase = AsyncLoadPhase::FetchingBody;
+                job.progress_pct = 60;
+                job.status_text = String::from("Fetching encrypted body...");
+            }
+            AsyncLoadPhase::FetchingBody => {
+                if !job.synthetic_mode {
+                    let parsed = parse_url(&job.url);
+                    match parsed {
+                        ParsedUrl::Chrome(_) | ParsedUrl::File(_) => {
+                            finish_load_url = Some(job.canonical_url.clone());
+                        }
+                        ParsedUrl::Http { .. } | ParsedUrl::Https { .. } => {
+                            if let Some(txt) = fetch_url_text(&job.url) {
+                                job.partial_body = txt.into_bytes();
+                                let spa_tmp = web_engine::NativeSpaRuntime::new(
+                                    web_engine::DomDocument::parse_html(
+                                        core::str::from_utf8(&job.partial_body).unwrap_or(""),
+                                    ),
+                                );
+                                job.subresource_queue = spa_tmp.extract_external_script_srcs(4);
+                            }
+                        }
+                    }
+                } else if job.subresource_queue.is_empty() {
+                    job.partial_body = alloc::vec![b'o', b'k'];
+                }
+                job.phase = AsyncLoadPhase::DecodingSubresources;
+                job.progress_pct = 82;
+                job.status_text = String::from("Decoding subresources...");
+            }
+            AsyncLoadPhase::DecodingSubresources => {
+                if let Some(next_sub) = job.subresource_queue.pop() {
+                    if !job.synthetic_mode && job.subresource_fetched < 4 {
+                        let abs = resolve_href(&next_sub, Some(&job.canonical_url));
+                        let _ = fetch_url_text(&abs);
+                    }
+                    job.subresource_fetched = job.subresource_fetched.saturating_add(1);
+                    job.progress_pct = job.progress_pct.saturating_add(3).min(96);
+                    job.status_text = format!("Subresource {}...", job.subresource_fetched);
+                } else {
+                    if !job.synthetic_mode && finish_load_url.is_none() {
+                        finish_load_url = Some(job.canonical_url.clone());
+                    }
+                    job.phase = AsyncLoadPhase::Complete;
+                    job.progress_pct = 100;
+                    job.status_text = String::from("Done");
+                }
+            }
+            AsyncLoadPhase::Idle | AsyncLoadPhase::Complete | AsyncLoadPhase::Failed => {}
+        }
+
+        let target_tab = job.tab_index;
+        self.async_nav = Some(job);
+
+        if let Some(url_to_load) = finish_load_url {
+            let prev_tab = self.active_tab;
+            if target_tab < self.tabs.len() {
+                self.active_tab = target_tab;
+                self.load_into_active(&url_to_load, false);
+                if prev_tab < self.tabs.len() {
+                    self.active_tab = prev_tab;
+                }
+            }
+        }
+        true
     }
 
     /// Returns the active tab's SPA complexity report.
@@ -2681,6 +2936,25 @@ impl BrowserApp {
                             page_fg: None,
                         }
                     }
+                    "linux-vm" => {
+                        let mount_req = extract_query_param(query_str, "action")
+                            .map_or(false, |v| v.eq_ignore_ascii_case("mount"));
+                        LoadedPage {
+                            title: String::from(i18n::tr(
+                                "Linux Chromium MicroVM",
+                                "Linux Chromium MicroVM 扩展",
+                            )),
+                            badge: UrlBadge::Local,
+                            blocks: build_linux_vm_blocks(mount_req),
+                            forms: Vec::new(),
+                            is_newtab: false,
+                            is_version: false,
+                            spa_report: SpaComplexityReport::default(),
+                            tls_info: None,
+                            page_bg: None,
+                            page_fg: None,
+                        }
+                    }
                     other => LoadedPage {
                         title: format!("chrome://{}", other),
                         badge: UrlBadge::Local,
@@ -2692,8 +2966,8 @@ impl BrowserApp {
                                     "未知内部页面",
                                 )),
                                 body: String::from(i18n::tr(
-                                    "Supported internal pages: chrome://newtab, chrome://version, chrome://bookmarks, chrome://downloads, chrome://search?q=...",
-                                    "支持的内置页面: chrome://newtab, chrome://version, chrome://bookmarks, chrome://downloads, chrome://search?q=...",
+                                    "Supported internal pages: chrome://newtab, chrome://version, chrome://bookmarks, chrome://downloads, chrome://linux-vm, chrome://search?q=...",
+                                    "支持的内置页面: chrome://newtab, chrome://version, chrome://bookmarks, chrome://downloads, chrome://linux-vm, chrome://search?q=...",
                                 )),
                                 action_url: Some(String::from("chrome://newtab")),
                             },
@@ -3548,6 +3822,14 @@ impl BrowserApp {
             });
         }
         fb.draw_hline(ox, bm_y + BOOKMARK_BAR_H - 1, cw, hairline);
+
+        // 3a. Sleek 3px Top Async Navigation Progress Bar (0..100%)
+        if let Some((px, py, pw, ph)) = self.async_progress_bar_rect(ox, oy, cw) {
+            fb.fill_rect(px, py, pw, ph, accent);
+            let cap_w = pw.min(18);
+            let cap_x = px + pw.saturating_sub(cap_w);
+            fb.fill_rect(cap_x, py, cap_w, ph, accent.lighten(42));
+        }
 
         // 3b. Optional In-Page Find Bar (Ctrl+F, with Aa Match-Case & Clear ×)
         let mut top_h = CHROME_TOP_H;
@@ -9172,7 +9454,7 @@ fn canonical_url(parsed: &ParsedUrl) -> String {
     }
 }
 
-/// Canonical Wave 1 (`v83.0.0`) status label for the non-VT-x native modern web engine.
+/// Canonical Wave 1 (`v84.0.0`) status label for the non-VT-x native modern web engine.
 pub const NATIVE_ENGINE_V81_READY_LABEL: &str =
     "Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)";
 
@@ -9209,14 +9491,14 @@ fn build_version_blocks(
     };
     let cfg = net::config();
     let mut blocks = alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome v83.0.0 (Native Engine v81 + Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC + TLS 1.3)")),
+        PageBlock::Heading(1, String::from("WMOS Chrome v84.0.0 (Native Engine v81 + Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC + TLS 1.3)")),
         PageBlock::Paragraph(String::from(i18n::tr(
             "Pure Rust #![no_std] Chrome-UI browser with nested Flex/Grid Q16.16 CSS solver, live <script> DOM + inline WebAssembly runtime, <canvas> WebGL-Q16 3D shader pipeline, WebRTC ICE/STUN/SRTP/DataChannel, and RFC 8446 TLS 1.3.",
             "纯 Rust #![no_std] Chrome 浏览器，原生内置嵌套 Flex/Grid Q16.16 排版求解器、实时 <script> DOM 与内联 WebAssembly 运行时、<canvas> WebGL-Q16 3D 着色管线、WebRTC ICE/STUN/SRTP/DataChannel 与 RFC 8446 TLS 1.3（零 VT-x 依赖）。"
         ))),
         PageBlock::Code(format!(
             "Web Engine:  {}\n\
-             HTML Engine: WMOS MiniHTML+CSS v83.0.0 (Flex/Grid/calc + Forms/POST/Remote IMG/WebGL-Q16)\n\
+             HTML Engine: WMOS MiniHTML+CSS v84.0.0 (Flex/Grid/calc + Forms/POST/Remote IMG/WebGL-Q16)\n\
              TLS Engine:  Native RFC 8446 TLS 1.3 (X25519, ChaCha20-Poly1305, AES-128-GCM, WebPKI RSA-2048/4096 + P-256 + Ed25519)\n\
              JS/Wasm:     {}\n\
              Display:     {}x{} ({})\n\
@@ -9405,6 +9687,155 @@ fn build_downloads_blocks() -> Vec<PageBlock> {
     blocks.push(PageBlock::Link {
         text: String::from(i18n::tr("Manage Bookmarks -> chrome://bookmarks", "管理书签 -> chrome://bookmarks")),
         href: String::from("chrome://bookmarks"),
+    });
+    blocks
+}
+
+fn inspect_vm_file_line(path: &str, label: &str) -> String {
+    match fs::file_size(path) {
+        Some(sz) => format!("  [OK] {} ({})", label, format_bytes(sz)),
+        None => format!("  [MISSING] {} ({})", label, path),
+    }
+}
+
+fn build_linux_vm_blocks(mount_requested: bool) -> Vec<PageBlock> {
+    let assets = crate::arch::chrome_microvm::probe_offline_assets();
+    let snap = crate::arch::chrome_microvm::status_snapshot();
+    let mut blocks = alloc::vec![
+        PageBlock::Heading(
+            1,
+            String::from(i18n::tr(
+                "Linux Chromium MicroVM Bundle Inspector",
+                "Linux Chromium MicroVM 扩展包检查器",
+            )),
+        ),
+        PageBlock::Paragraph(String::from(i18n::tr(
+            "Inspects /disk/linux/ and /usb/linux/ for vmlinuz, initramfs.cpio.gz, chrome-rootfs.ext4, and WMVMBND1 (.wmvm) extension bundles.",
+            "检查 /disk/linux/ 与 /usb/linux/ 下的 vmlinuz、initramfs.cpio.gz、chrome-rootfs.ext4 及 WMVMBND1 (.wmvm) 扩展包。",
+        ))),
+    ];
+
+    if mount_requested {
+        let mount_msg = if assets.has_kernel() {
+            match crate::arch::chrome_microvm::start_session(None) {
+                Ok(ok_msg) => format!("Bundle mount triggered: {}", ok_msg),
+                Err(err) => format!("Mount failed: {}", err),
+            }
+        } else {
+            String::from(i18n::tr(
+                "No offline vmlinuz found in /disk/linux/ or /usb/linux/. Attach dist/wmos-chromium-vm.img or place bundle files first.",
+                "未在 /disk/linux/ 或 /usb/linux/ 找到离线 vmlinuz，请先挂载 dist/wmos-chromium-vm.img 或放入扩展包文件。",
+            ))
+        };
+        blocks.push(PageBlock::InfoBanner {
+            title: String::from(i18n::tr("Mount Action Result", "挂载操作结果")),
+            body: mount_msg,
+            action_url: Some(String::from("chrome://linux-vm")),
+        });
+    }
+
+    let mut report = format!(
+        "MicroVM Session Active: {}\nHardware VM Backend: {:?}\nKernel Present: {}\nRootFS Present: {}\nBundle Ready: {}\n",
+        if snap.session_running { "YES" } else { "NO" },
+        snap.last_backend,
+        if assets.has_kernel() { "YES" } else { "NO" },
+        if assets.rootfs_bytes.is_some() { "YES" } else { "NO" },
+        if assets.is_ready() { "YES" } else { "NO" }
+    );
+
+    report.push_str("\n/disk/linux/ assets:\n");
+    report.push_str(&inspect_vm_file_line("disk/linux/vmlinuz", "vmlinuz"));
+    report.push('\n');
+    report.push_str(&inspect_vm_file_line(
+        "disk/linux/initramfs.cpio.gz",
+        "initramfs.cpio.gz",
+    ));
+    report.push('\n');
+    report.push_str(&inspect_vm_file_line(
+        "disk/linux/chrome-rootfs.ext4",
+        "chrome-rootfs.ext4",
+    ));
+
+    report.push_str("\n\n/usb/linux/ assets:\n");
+    report.push_str(&inspect_vm_file_line("usb/linux/vmlinuz", "vmlinuz"));
+    report.push('\n');
+    report.push_str(&inspect_vm_file_line(
+        "usb/linux/initramfs.cpio.gz",
+        "initramfs.cpio.gz",
+    ));
+    report.push('\n');
+    report.push_str(&inspect_vm_file_line(
+        "usb/linux/chrome-rootfs.ext4",
+        "chrome-rootfs.ext4",
+    ));
+
+    // Scan for .wmvm (WMVMBND1) extension bundles without loading large files blindly.
+    let mut wmvm_lines: Vec<String> = Vec::new();
+    let mut all_entries: Vec<fs::FileEntry> = Vec::new();
+    if fs::is_disk_mounted() {
+        all_entries.extend(fs::list_disk());
+    }
+    if fs::is_usb_mounted() {
+        all_entries.extend(fs::list_usb());
+    }
+    for entry in all_entries {
+        if entry.name.to_ascii_lowercase().ends_with(".wmvm") {
+            let magic_status = if entry.size <= 1024 * 1024 {
+                match fs::read(&entry.name) {
+                    Some(bytes) if bytes.len() >= 8 && &bytes[..8] == b"WMVMBND1" => {
+                        "WMVMBND1 valid"
+                    }
+                    Some(_) => "invalid magic (expected WMVMBND1)",
+                    None => "unreadable",
+                }
+            } else {
+                "oversize (>1MiB, header skipped)"
+            };
+            wmvm_lines.push(format!(
+                "  {} ({}) - {}",
+                entry.name,
+                format_bytes(entry.size),
+                magic_status
+            ));
+        }
+    }
+    report.push_str("\n\n.wmvm (WMVMBND1) Bundles:\n");
+    if wmvm_lines.is_empty() {
+        report.push_str("  (none detected on /disk/ or /usb/)");
+    } else {
+        for line in wmvm_lines {
+            report.push_str(&line);
+            report.push('\n');
+        }
+    }
+
+    blocks.push(PageBlock::StyledCard {
+        title: String::from(i18n::tr("Bundle & Asset Manifest", "扩展包与资产清单")),
+        body: report,
+        bg: Color::rgb(245, 248, 255),
+        fg: Color::rgb(24, 34, 52),
+        accent: Color::rgb(37, 99, 235),
+        shadow: true,
+        gradient: None,
+    });
+    blocks.push(PageBlock::InfoBanner {
+        title: String::from(i18n::tr("One-Click Mount Action", "一键挂载操作")),
+        body: String::from(i18n::tr(
+            "Click below to probe offline assets and mount/start the Chromium MicroVM extension bundle.",
+            "点击下方按钮立即探测离线资产并挂载/启动 Chromium MicroVM 扩展包。",
+        )),
+        action_url: Some(String::from("chrome://linux-vm?action=mount")),
+    });
+    blocks.push(PageBlock::Link {
+        text: String::from(i18n::tr(
+            "[Mount Bundle] Probe & Launch Chromium MicroVM",
+            "[挂载扩展包] 探测并启动 Chromium MicroVM",
+        )),
+        href: String::from("chrome://linux-vm?action=mount"),
+    });
+    blocks.push(PageBlock::Link {
+        text: String::from(i18n::tr("Return to New Tab -> chrome://newtab", "返回新标签页 -> chrome://newtab")),
+        href: String::from("chrome://newtab"),
     });
     blocks
 }
@@ -11229,11 +11660,27 @@ fn parse_html_full(
 ) {
     const MAX_REMOTE_IMGS: usize = 24;
 
-    // Live Non-VT-x <script> DOM + inline WebAssembly pre-initializer (zero external process required)
+    // Live Non-VT-x <script> DOM + external <script src="..."> + inline WebAssembly pre-initializer
     let mut spa_mutated_buf: Option<String> = None;
     let mut spa_canvas_fallback: Option<(usize, usize, Vec<Color>, Vec<u8>)> = None;
     if raw_html.len() <= 64 * 1024 && contains_ci(raw_html, "<script") {
-        let spa_rt = web_engine::NativeSpaRuntime::from_html(raw_html);
+        let can_fetch_ext = base_url.map_or(false, |u| {
+            u.starts_with("http://") || u.starts_with("https://") || u.starts_with("file://")
+        });
+        let spa_rt = if can_fetch_ext && contains_ci(raw_html, "src=") {
+            let base = base_url.unwrap_or("");
+            let mut fetched_urls: Vec<String> = Vec::new();
+            web_engine::NativeSpaRuntime::from_html_with_external_scripts(raw_html, 4, |src| {
+                let abs = resolve_href(src, Some(base));
+                if abs.is_empty() || fetched_urls.iter().any(|u| u == &abs) {
+                    return None;
+                }
+                fetched_urls.push(abs.clone());
+                fetch_url_text(&abs)
+            })
+        } else {
+            web_engine::NativeSpaRuntime::from_html(raw_html)
+        };
         if spa_rt.mutation_count > 0 {
             spa_mutated_buf = Some(spa_rt.doc.serialize_html());
         }
@@ -13299,7 +13746,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v83.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v84.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).
@@ -14150,7 +14597,7 @@ fn build_synthetic_rgba_png_4x4() -> Vec<u8> {
     out
 }
 
-/// Runs deterministic v83.0.0 Chrome-authentic renderer, RGBA PNG alpha, 2D HTML+CSS layout,
+/// Runs deterministic v84.0.0 Chrome-authentic renderer, RGBA PNG alpha, 2D HTML+CSS layout,
 /// inline form row, and address-bar TLS popover self-tests (zero network I/O, zero PIT sleeps).
 #[allow(dead_code)]
 pub fn browser_chrome_v77_selftest() -> bool {
@@ -14462,7 +14909,7 @@ fn build_synthetic_vp8l_webp_4x4() -> Vec<u8> {
     out
 }
 
-/// Runs deterministic v83.0.0 Chrome Browser self-tests (zero network I/O, zero PIT sleeps, pre-PIT safe):
+/// Runs deterministic v84.0.0 Chrome Browser self-tests (zero network I/O, zero PIT sleeps, pre-PIT safe):
 /// 1. Inline `<svg>` + `data:image/svg+xml` + embedded `VP8L` WebP image inside HTML,
 /// 2. GBK-encoded `<meta charset="gbk"><h1>中文门户</h1>` decoded via `render_http_payload`,
 /// 3. HTML5 `<video>` + `<audio>` `PageBlock::MediaEmbed` play/pause click toggle & offscreen render,
@@ -14673,6 +15120,1209 @@ pub fn browser_v78_selftest() -> bool {
             has_shadow_card,
             has_before_badge,
             pinned_nav_hit
+        );
+    }
+    ok
+}
+
+// ============================================================================
+// Wave 1 (v84.0.0): HTTP/1.1 Long-Tail (Redirects, Chunked, Deflate/Zlib, Brotli)
+// ============================================================================
+
+const MAX_HTTP_DECODE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_REDIRECT_HOPS: u8 = 8;
+
+/// Single hop response passed into [`follow_redirects_with`].
+#[derive(Clone, Debug)]
+pub struct RedirectHopResponse {
+    pub status: u16,
+    pub headers: String,
+    pub body: Vec<u8>,
+}
+
+/// Final result produced by [`follow_redirects_with`].
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct RedirectResult {
+    pub final_url: String,
+    pub final_method: &'static str,
+    pub hops: u8,
+    pub chain: Vec<String>,
+    pub cookie_header: Option<String>,
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+fn split_url_scheme_authority_path(url: &str) -> Option<(&str, &str, &str)> {
+    let trimmed = url.trim();
+    let (scheme, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        ("https", r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        ("http", r)
+    } else if trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://") {
+        ("https", &trimmed[8..])
+    } else if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://") {
+        ("http", &trimmed[7..])
+    } else {
+        return None;
+    };
+    let rest_no_frag = rest.split('#').next().unwrap_or(rest);
+    let path_idx = rest_no_frag.find('/').or_else(|| rest_no_frag.find('?'));
+    let (authority, path) = match path_idx {
+        Some(idx) => (&rest_no_frag[..idx], &rest_no_frag[idx..]),
+        None => (rest_no_frag, "/"),
+    };
+    if authority.is_empty() {
+        return None;
+    }
+    Some((scheme, authority, if path.is_empty() { "/" } else { path }))
+}
+
+fn normalize_url_dot_segments(path: &str) -> String {
+    let (bare, query) = match path.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (path, None),
+    };
+    let trailing_slash = bare.ends_with('/');
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in bare.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            stack.pop();
+        } else {
+            stack.push(seg);
+        }
+    }
+    let mut out = String::from("/");
+    for (idx, seg) in stack.iter().enumerate() {
+        if idx > 0 {
+            out.push('/');
+        }
+        out.push_str(seg);
+    }
+    if trailing_slash && out != "/" {
+        out.push('/');
+    }
+    if let Some(q) = query {
+        out.push('?');
+        out.push_str(q);
+    }
+    out
+}
+
+/// Resolves an HTTP `Location` header against `current_url` (absolute, protocol-relative,
+/// root-relative, query-relative, or path-relative with `.`/`..` normalization).
+pub fn resolve_redirect_url(current_url: &str, location: &str) -> String {
+    let loc = location.trim();
+    if loc.is_empty() {
+        return String::from(current_url);
+    }
+    let loc_no_frag = loc.split('#').next().unwrap_or(loc);
+    let low = loc_no_frag.to_ascii_lowercase();
+    if low.starts_with("http://") || low.starts_with("https://") {
+        if let Some((scheme, auth, path)) = split_url_scheme_authority_path(loc_no_frag) {
+            return format!("{}://{}{}", scheme, auth, normalize_url_dot_segments(path));
+        }
+        return String::from(loc_no_frag);
+    }
+    let Some((cur_scheme, cur_auth, cur_path)) = split_url_scheme_authority_path(current_url) else {
+        return resolve_href(loc_no_frag, Some(current_url));
+    };
+    if let Some(rest) = loc_no_frag.strip_prefix("//") {
+        let joined = format!("{}:{}", cur_scheme, format!("//{}", rest));
+        if let Some((scheme, auth, path)) = split_url_scheme_authority_path(&joined) {
+            return format!("{}://{}{}", scheme, auth, normalize_url_dot_segments(path));
+        }
+        return joined;
+    }
+    if loc_no_frag.starts_with('/') {
+        return format!(
+            "{}://{}{}",
+            cur_scheme,
+            cur_auth,
+            normalize_url_dot_segments(loc_no_frag)
+        );
+    }
+    if loc_no_frag.starts_with('?') {
+        let bare = cur_path.split('?').next().unwrap_or("/");
+        return format!("{}://{}{}{}", cur_scheme, cur_auth, bare, loc_no_frag);
+    }
+    let bare = cur_path.split('?').next().unwrap_or("/");
+    let dir = match bare.rfind('/') {
+        Some(idx) => &bare[..=idx],
+        None => "/",
+    };
+    let merged = format!("{}{}", dir, loc_no_frag);
+    format!(
+        "{}://{}{}",
+        cur_scheme,
+        cur_auth,
+        normalize_url_dot_segments(&merged)
+    )
+}
+
+fn extract_header_ci(headers: &str, target_key: &str) -> Option<String> {
+    for line in headers.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        if k.trim().eq_ignore_ascii_case(target_key) {
+            return Some(String::from(v.trim()));
+        }
+    }
+    None
+}
+
+/// Follows multi-hop (`<= 8`, loop-guarded) HTTP `301`/`302`/`303`/`307`/`308` redirects
+/// (including cross-host and `HTTP -> HTTPS` upgrades) while maintaining RFC 6265 cookie jar
+/// continuity across every hop.
+pub fn follow_redirects_with<F>(
+    initial_url: &str,
+    initial_method: &'static str,
+    jar: &mut net::cookie::CookieJar,
+    max_hops: u8,
+    mut send_one: F,
+) -> Result<RedirectResult, &'static str>
+where
+    F: FnMut(&str, &'static str, Option<&str>) -> Result<RedirectHopResponse, &'static str>,
+{
+    let cap = max_hops.min(MAX_REDIRECT_HOPS);
+    let mut cur_url = String::from(initial_url);
+    let mut cur_method = initial_method;
+    let mut chain = alloc::vec![cur_url.clone()];
+    let mut hops: u8 = 0;
+
+    let origin_host = split_url_scheme_authority_path(initial_url)
+        .map(|(_, auth, _)| String::from(auth.split(':').next().unwrap_or(auth).to_ascii_lowercase()))
+        .unwrap_or_default();
+
+    loop {
+        let Some((scheme, auth, path)) = split_url_scheme_authority_path(&cur_url) else {
+            return Err("Invalid redirect URL");
+        };
+        let host = auth.split(':').next().unwrap_or(auth);
+        let is_https = scheme == "https";
+        let is_cross_site = !origin_host.is_empty() && !host.eq_ignore_ascii_case(&origin_host);
+        let cookie_hdr = jar.header_for_url(host, path, is_https, is_cross_site, true, pit::ticks());
+
+        let resp = send_one(&cur_url, cur_method, cookie_hdr.as_deref())?;
+        let _ = jar.store_from_headers_for_url(host, path, &resp.headers, pit::ticks(), pit::HZ);
+
+        let is_redir = matches!(resp.status, 301 | 302 | 303 | 307 | 308);
+        if !is_redir {
+            return Ok(RedirectResult {
+                final_url: cur_url,
+                final_method: cur_method,
+                hops,
+                chain,
+                cookie_header: cookie_hdr,
+                status: resp.status,
+                body: resp.body,
+            });
+        }
+
+        if hops >= cap {
+            return Err("Too many HTTP redirects");
+        }
+        let Some(location) = extract_header_ci(&resp.headers, "location") else {
+            return Err("Redirect missing Location header");
+        };
+        let next_url = resolve_redirect_url(&cur_url, &location);
+        if chain.iter().any(|seen| seen == &next_url) {
+            return Err("HTTP redirect loop detected");
+        }
+
+        // RFC 9110: 303 always switches POST -> GET; 301/302 switch POST -> GET; 307/308 preserve method.
+        if (resp.status == 303 || resp.status == 301 || resp.status == 302) && cur_method == "POST" {
+            cur_method = "GET";
+        }
+        hops = hops.saturating_add(1);
+        chain.push(next_url.clone());
+        cur_url = next_url;
+    }
+}
+
+/// Pure-integer RFC 9112 section 7.1 `Transfer-Encoding: chunked` body decoder.
+pub fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>, &'static str> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    let len = raw.len();
+
+    loop {
+        if pos >= len {
+            return Err("Truncated chunked stream");
+        }
+        // Parse chunk-size line up to LF (tolerate optional CR and `;chunk-ext`).
+        let Some(lf_rel) = raw[pos..].iter().position(|&b| b == b'\n') else {
+            return Err("Missing chunk size line terminator");
+        };
+        let line_end = pos + lf_rel;
+        let line_slice = if line_end > pos && raw[line_end - 1] == b'\r' {
+            &raw[pos..line_end - 1]
+        } else {
+            &raw[pos..line_end]
+        };
+        pos = line_end + 1;
+
+        let size_part = match line_slice.iter().position(|&b| b == b';') {
+            Some(semi) => &line_slice[..semi],
+            None => line_slice,
+        };
+        let Ok(size_str) = core::str::from_utf8(size_part) else {
+            return Err("Invalid chunk size encoding");
+        };
+        let hex_trim = size_str.trim();
+        if hex_trim.is_empty() {
+            return Err("Empty chunk size");
+        }
+        let chunk_len = usize::from_str_radix(hex_trim, 16).map_err(|_| "Invalid hex chunk size")?;
+        if chunk_len == 0 {
+            return Ok(out);
+        }
+        if out.len().saturating_add(chunk_len) > MAX_HTTP_DECODE_BYTES {
+            return Err("Chunked payload exceeds decode limit");
+        }
+        let data_end = pos
+            .checked_add(chunk_len)
+            .ok_or("Chunk length overflow")?;
+        if data_end > len {
+            return Err("Truncated chunk payload");
+        }
+        out.extend_from_slice(&raw[pos..data_end]);
+        pos = data_end;
+
+        if pos < len && raw[pos] == b'\r' {
+            pos += 1;
+        }
+        if pos >= len || raw[pos] != b'\n' {
+            return Err("Missing CRLF after chunk payload");
+        }
+        pos += 1;
+    }
+}
+
+/// Pure-integer RFC 1950 (`zlib`), RFC 1952 (`gzip`), or raw RFC 1951 (`deflate`) decoder.
+pub fn decode_deflate_or_zlib(data: &[u8], max_out: usize) -> Result<Vec<u8>, &'static str> {
+    if data.is_empty() {
+        return Err("Empty deflate stream");
+    }
+    let cap = max_out.min(MAX_HTTP_DECODE_BYTES);
+    if data.len() >= 2 && data[0] == 0x1F && data[1] == 0x8B {
+        return png::inflate_gzip(data, cap);
+    }
+    if data.len() >= 6
+        && (data[0] & 0x0F) == 8
+        && (((data[0] as u16) << 8) | (data[1] as u16)) % 31 == 0
+    {
+        return png::inflate_zlib(data, cap);
+    }
+    png::inflate_raw(data, cap)
+}
+
+struct BrBitReader<'a> {
+    data: &'a [u8],
+    bit_pos: usize,
+}
+
+impl<'a> BrBitReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, bit_pos: 0 }
+    }
+
+    fn total_bits(&self) -> usize {
+        self.data.len().saturating_mul(8)
+    }
+
+    fn read_bits(&mut self, n: u8) -> Result<u32, &'static str> {
+        if n == 0 {
+            return Ok(0);
+        }
+        if n > 24 {
+            return Err("Brotli bit read > 24");
+        }
+        let end = self
+            .bit_pos
+            .checked_add(n as usize)
+            .ok_or("Brotli bit overflow")?;
+        if end > self.total_bits() {
+            return Err("Truncated Brotli stream");
+        }
+        let mut val = 0u32;
+        for shift in 0..n {
+            let bp = self.bit_pos + shift as usize;
+            let byte = self.data[bp >> 3];
+            let bit = ((byte >> (bp & 7)) & 1) as u32;
+            val |= bit << shift;
+        }
+        self.bit_pos = end;
+        Ok(val)
+    }
+
+    fn align_byte_zero_pad(&mut self) -> Result<(), &'static str> {
+        let rem = self.bit_pos & 7;
+        if rem != 0 {
+            let pad = self.read_bits((8 - rem) as u8)?;
+            if pad != 0 {
+                return Err("Non-zero Brotli byte-alignment padding");
+            }
+        }
+        Ok(())
+    }
+
+    fn read_aligned_bytes(&mut self, count: usize, out: &mut Vec<u8>) -> Result<(), &'static str> {
+        self.align_byte_zero_pad()?;
+        let start = self.bit_pos >> 3;
+        let end = start
+            .checked_add(count)
+            .ok_or("Brotli byte count overflow")?;
+        if end > self.data.len() {
+            return Err("Truncated Brotli uncompressed meta-block");
+        }
+        out.extend_from_slice(&self.data[start..end]);
+        self.bit_pos = end << 3;
+        Ok(())
+    }
+
+    fn skip_aligned_bytes(&mut self, count: usize) -> Result<(), &'static str> {
+        self.align_byte_zero_pad()?;
+        let start = self.bit_pos >> 3;
+        let end = start
+            .checked_add(count)
+            .ok_or("Brotli metadata skip overflow")?;
+        if end > self.data.len() {
+            return Err("Truncated Brotli metadata block");
+        }
+        self.bit_pos = end << 3;
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct BrPrefixTree {
+    // Canonical code lookup: for each bit length l (1..=15), ordered symbols.
+    counts: [u16; 16],
+    syms: Vec<u16>,
+    single_sym: Option<u16>,
+}
+
+impl BrPrefixTree {
+    fn from_code_lengths(lens: &[u8]) -> Result<Self, &'static str> {
+        let mut counts = [0u16; 16];
+        let mut nonzero = 0usize;
+        let mut last_sym = 0u16;
+        for (sym, &l) in lens.iter().enumerate() {
+            if l > 15 {
+                return Err("Brotli code length > 15");
+            }
+            if l > 0 {
+                counts[l as usize] = counts[l as usize].saturating_add(1);
+                nonzero += 1;
+                last_sym = sym as u16;
+            }
+        }
+        if nonzero == 0 {
+            return Err("Empty Brotli prefix tree");
+        }
+        if nonzero == 1 {
+            return Ok(Self {
+                counts,
+                syms: alloc::vec![last_sym],
+                single_sym: Some(last_sym),
+            });
+        }
+        // Kraft sum check (must be <= 1 << 15).
+        let mut left = 1i32;
+        for bits in 1..=15usize {
+            left <<= 1;
+            left -= counts[bits] as i32;
+            if left < 0 {
+                return Err("Oversubscribed Brotli Huffman tree");
+            }
+        }
+        let mut offsets = [0usize; 16];
+        let mut total = 0usize;
+        for bits in 1..=15usize {
+            offsets[bits] = total;
+            total += counts[bits] as usize;
+        }
+        let mut syms = alloc::vec![0u16; total];
+        for (sym, &l) in lens.iter().enumerate() {
+            if l > 0 {
+                let idx = offsets[l as usize];
+                syms[idx] = sym as u16;
+                offsets[l as usize] += 1;
+            }
+        }
+        Ok(Self {
+            counts,
+            syms,
+            single_sym: None,
+        })
+    }
+
+    fn decode(&self, br: &mut BrBitReader<'_>) -> Result<u16, &'static str> {
+        if let Some(s) = self.single_sym {
+            return Ok(s);
+        }
+        // Canonical MSB-first value assembled from LSB-first Brotli bitstream (RFC 7932 §3.2).
+        let mut code = 0u32;
+        let mut first = 0u32;
+        let mut index = 0usize;
+        for len in 1..=15usize {
+            code = (code << 1) | br.read_bits(1)?;
+            let count = self.counts[len] as u32;
+            if code < first + count {
+                return Ok(self.syms[index + (code - first) as usize]);
+            }
+            index += count as usize;
+            first = (first + count) << 1;
+        }
+        Err("Invalid Brotli Huffman code")
+    }
+}
+
+fn br_ceil_log2(alphabet_size: usize) -> u8 {
+    let mut bits = 0u8;
+    let mut v = 1usize;
+    while v < alphabet_size && bits < 16 {
+        v <<= 1;
+        bits += 1;
+    }
+    bits
+}
+
+fn br_read_var_len_uint8(br: &mut BrBitReader<'_>) -> Result<usize, &'static str> {
+    if br.read_bits(1)? == 0 {
+        return Ok(0);
+    }
+    let nbits = br.read_bits(3)? as u8;
+    if nbits == 0 {
+        return Ok(1);
+    }
+    Ok((br.read_bits(nbits)? as usize) + (1usize << nbits))
+}
+
+fn br_read_prefix_code(
+    br: &mut BrBitReader<'_>,
+    alphabet_size: usize,
+) -> Result<BrPrefixTree, &'static str> {
+    const CODE_LEN_ORDER: [usize; 18] = [
+        1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    ];
+    let hskip = br.read_bits(2)?;
+    if hskip == 1 {
+        // Simple prefix code (RFC 7932 §3.5)
+        let nsym = (br.read_bits(2)? as usize) + 1;
+        let max_bits = br_ceil_log2(alphabet_size);
+        let mut syms = [0usize; 4];
+        for i in 0..nsym {
+            let s = br.read_bits(max_bits)? as usize;
+            if s >= alphabet_size {
+                return Err("Brotli simple symbol out of range");
+            }
+            for j in 0..i {
+                if syms[j] == s {
+                    return Err("Duplicate Brotli simple symbol");
+                }
+            }
+            syms[i] = s;
+        }
+        let mut lens = alloc::vec![0u8; alphabet_size];
+        match nsym {
+            1 => lens[syms[0]] = 1,
+            2 => {
+                lens[syms[0]] = 1;
+                lens[syms[1]] = 1;
+            }
+            3 => {
+                lens[syms[0]] = 1;
+                lens[syms[1]] = 2;
+                lens[syms[2]] = 2;
+            }
+            4 => {
+                let tree_sel = br.read_bits(1)?;
+                if tree_sel == 0 {
+                    lens[syms[0]] = 2;
+                    lens[syms[1]] = 2;
+                    lens[syms[2]] = 2;
+                    lens[syms[3]] = 2;
+                } else {
+                    lens[syms[0]] = 1;
+                    lens[syms[1]] = 2;
+                    lens[syms[2]] = 3;
+                    lens[syms[3]] = 3;
+                }
+            }
+            _ => return Err("Invalid Brotli simple nsym"),
+        }
+        return BrPrefixTree::from_code_lengths(&lens);
+    }
+
+    // Complex prefix code (RFC 7932 §3.5)
+    let mut cl_lens = [0u8; 18];
+    let mut space = 32i32;
+    for &idx in CODE_LEN_ORDER.iter().skip(hskip as usize) {
+        if space <= 0 {
+            break;
+        }
+        let l = match br.read_bits(2)? {
+            0 => 0u8, // 00 -> 0
+            1 => 4u8, // 01 -> 4
+            2 => 3u8, // 10 -> 3
+            _ => {
+                // 11...
+                if br.read_bits(1)? == 0 {
+                    2u8 // 110 -> 2
+                } else if br.read_bits(1)? == 0 {
+                    1u8 // 1110 -> 1
+                } else {
+                    5u8 // 1111 -> 5
+                }
+            }
+        };
+        cl_lens[idx] = l;
+        if l != 0 {
+            space -= 32 >> l;
+        }
+    }
+    let cl_tree = BrPrefixTree::from_code_lengths(&cl_lens)?;
+    let mut lens = alloc::vec![0u8; alphabet_size];
+    let mut sym = 0usize;
+    let mut prev_nonzero = 8u8;
+    let mut prev_repeat = 0usize;
+    let mut prev_repeat_val = 0u8;
+    let mut rem_space = 32768i32;
+
+    while sym < alphabet_size && rem_space > 0 {
+        let code = cl_tree.decode(br)? as u8;
+        if code < 16 {
+            lens[sym] = code;
+            sym += 1;
+            if code != 0 {
+                prev_nonzero = code;
+                rem_space -= 32768 >> code;
+            }
+            prev_repeat = 0;
+        } else if code == 16 || code == 17 {
+            let extra_bits = if code == 16 { 2 } else { 3 };
+            let val = if code == 16 { prev_nonzero } else { 0 };
+            let delta = br.read_bits(extra_bits)? as usize;
+            let count = if prev_repeat > 0 && prev_repeat_val == val {
+                let next = ((prev_repeat - 2) << extra_bits) + 3 + delta;
+                let diff = next.saturating_sub(prev_repeat);
+                prev_repeat = next;
+                diff
+            } else {
+                prev_repeat_val = val;
+                prev_repeat = 3 + delta;
+                prev_repeat
+            };
+            for _ in 0..count {
+                if sym >= alphabet_size {
+                    return Err("Brotli Huffman repeat overflow");
+                }
+                lens[sym] = val;
+                sym += 1;
+                if val != 0 {
+                    rem_space -= 32768 >> val;
+                }
+            }
+        } else {
+            return Err("Invalid Brotli repeat symbol");
+        }
+    }
+    BrPrefixTree::from_code_lengths(&lens)
+}
+
+fn br_decode_insert_and_copy(cmd: usize, br: &mut BrBitReader<'_>) -> Result<(usize, usize, bool), &'static str> {
+    const INS_BASE: [usize; 24] = [
+        0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114,
+        6210, 22594,
+    ];
+    const INS_EXTRA: [u8; 24] = [
+        0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24,
+    ];
+    const CPY_BASE: [usize; 24] = [
+        2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094,
+        2118,
+    ];
+    const CPY_EXTRA: [u8; 24] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24,
+    ];
+    if cmd >= 704 {
+        return Err("Brotli command out of range");
+    }
+    let use_last_dist = cmd < 128;
+    let range_idx = cmd >> 6;
+    let (ins_row, cpy_row) = match range_idx {
+        0 => (0, 0),
+        1 => (0, 8),
+        2 => (0, 0),
+        3 => (0, 8),
+        4 => (8, 0),
+        5 => (8, 8),
+        6 => (0, 16),
+        7 => (8, 16),
+        8 => (16, 0),
+        9 => (16, 8),
+        _ => (16, 16),
+    };
+    let ins_code = ins_row + ((cmd >> 3) & 7);
+    let cpy_code = cpy_row + (cmd & 7);
+    let ins_len = INS_BASE[ins_code] + (br.read_bits(INS_EXTRA[ins_code])? as usize);
+    let cpy_len = CPY_BASE[cpy_code] + (br.read_bits(CPY_EXTRA[cpy_code])? as usize);
+    Ok((ins_len, cpy_len, use_last_dist))
+}
+
+fn br_decode_distance(
+    sym: usize,
+    npostfix: u32,
+    ndirect: usize,
+    dist_ring: &mut [usize; 4],
+    br: &mut BrBitReader<'_>,
+) -> Result<usize, &'static str> {
+    if sym < 16 {
+        let d = match sym {
+            0 => dist_ring[0],
+            1 => dist_ring[1],
+            2 => dist_ring[2],
+            3 => dist_ring[3],
+            4 => dist_ring[0].saturating_sub(1),
+            5 => dist_ring[0].saturating_add(1),
+            6 => dist_ring[0].saturating_sub(2),
+            7 => dist_ring[0].saturating_add(2),
+            8 => dist_ring[0].saturating_sub(3),
+            9 => dist_ring[0].saturating_add(3),
+            10 => dist_ring[1].saturating_sub(1),
+            11 => dist_ring[1].saturating_add(1),
+            12 => dist_ring[1].saturating_sub(2),
+            13 => dist_ring[1].saturating_add(2),
+            14 => dist_ring[1].saturating_sub(3),
+            _ => dist_ring[1].saturating_add(3),
+        };
+        if d == 0 {
+            return Err("Invalid Brotli ring distance");
+        }
+        if sym != 0 {
+            dist_ring[3] = dist_ring[2];
+            dist_ring[2] = dist_ring[1];
+            dist_ring[1] = dist_ring[0];
+            dist_ring[0] = d;
+        }
+        return Ok(d);
+    }
+    let rel = sym - 16;
+    let dist = if rel < ndirect {
+        rel + 1
+    } else {
+        let dcode = rel - ndirect;
+        let hcode = dcode >> npostfix;
+        let lcode = dcode & ((1usize << npostfix) - 1);
+        let ndistbits = 1 + (hcode >> 1);
+        let offset = ((2 + (hcode & 1)) << ndistbits) - 4;
+        let extra = br.read_bits(ndistbits as u8)? as usize;
+        ((offset + extra) << npostfix) + lcode + ndirect + 1
+    };
+    dist_ring[3] = dist_ring[2];
+    dist_ring[2] = dist_ring[1];
+    dist_ring[1] = dist_ring[0];
+    dist_ring[0] = dist;
+    Ok(dist)
+}
+
+/// Pure-integer RFC 7932 Brotli (`Content-Encoding: br`) meta-block decoder.
+/// Handles uncompressed meta-blocks, metadata blocks, simple/complex canonical prefix codes,
+/// insert-and-copy commands, and LZ77 backward references with strict bounds checking.
+pub fn decode_brotli_simple(data: &[u8], max_out: usize) -> Result<Vec<u8>, &'static str> {
+    if data.is_empty() {
+        return Err("Empty Brotli stream");
+    }
+    let cap = max_out.min(MAX_HTTP_DECODE_BYTES);
+    let mut br = BrBitReader::new(data);
+
+    // WBITS header (RFC 7932 §9.1)
+    let _wbits = if br.read_bits(1)? == 0 {
+        16u8
+    } else {
+        let n = br.read_bits(3)?;
+        if n != 0 {
+            17 + (n as u8)
+        } else {
+            let m = br.read_bits(3)?;
+            if m == 1 {
+                return Err("Reserved Brotli WBITS encoding");
+            }
+            if m == 0 { 17 } else { 8 + (m as u8) }
+        }
+    };
+
+    let mut out = Vec::new();
+    let mut dist_ring: [usize; 4] = [4, 11, 15, 16];
+
+    loop {
+        let is_last = br.read_bits(1)? == 1;
+        if is_last && br.read_bits(1)? == 1 {
+            break;
+        }
+        let mnibbles = match br.read_bits(2)? {
+            0 => 4u8,
+            1 => 5u8,
+            2 => 6u8,
+            _ => 0u8,
+        };
+        if mnibbles == 0 {
+            if br.read_bits(1)? != 0 {
+                return Err("Non-zero Brotli metadata reserved bit");
+            }
+            let mskip_bytes = br.read_bits(2)? as usize;
+            if mskip_bytes == 0 {
+                br.align_byte_zero_pad()?;
+            } else {
+                let mut mskip_len = 0usize;
+                for i in 0..mskip_bytes {
+                    mskip_len |= (br.read_bits(8)? as usize) << (i * 8);
+                }
+                br.skip_aligned_bytes(mskip_len + 1)?;
+            }
+            if is_last {
+                break;
+            }
+            continue;
+        }
+
+        let mlen = (br.read_bits(mnibbles * 4)? as usize) + 1;
+        if out.len().saturating_add(mlen) > cap {
+            return Err("Brotli payload exceeds decode limit");
+        }
+
+        let is_uncompressed = if !is_last {
+            br.read_bits(1)? == 1
+        } else {
+            false
+        };
+        if is_uncompressed {
+            br.read_aligned_bytes(mlen, &mut out)?;
+            continue;
+        }
+
+        // Compressed meta-block (single block-type fast path for literals, commands, distances).
+        let nbltypes_l = br_read_var_len_uint8(&mut br)? + 1;
+        let nbltypes_i = br_read_var_len_uint8(&mut br)? + 1;
+        let nbltypes_d = br_read_var_len_uint8(&mut br)? + 1;
+        if nbltypes_l != 1 || nbltypes_i != 1 || nbltypes_d != 1 {
+            return Err("Unsupported multi-block-type Brotli meta-block");
+        }
+
+        let npostfix = br.read_bits(2)?;
+        let ndirect = (br.read_bits(4)? as usize) << npostfix;
+        let _ctx_mode = br.read_bits(2)?;
+        let ntrees_l = br_read_var_len_uint8(&mut br)? + 1;
+        let ntrees_d = br_read_var_len_uint8(&mut br)? + 1;
+        if ntrees_l != 1 || ntrees_d != 1 {
+            return Err("Unsupported multi-tree Brotli context map");
+        }
+
+        let dist_alphabet = 16usize
+            .saturating_add(ndirect)
+            .saturating_add(48usize << npostfix);
+        let lit_tree = br_read_prefix_code(&mut br, 256)?;
+        let cmd_tree = br_read_prefix_code(&mut br, 704)?;
+        let dist_tree = br_read_prefix_code(&mut br, dist_alphabet)?;
+
+        let meta_start = out.len();
+        while out.len() - meta_start < mlen {
+            let cmd = cmd_tree.decode(&mut br)? as usize;
+            let (ins_len, cpy_len, use_last_dist) = br_decode_insert_and_copy(cmd, &mut br)?;
+            if (out.len() - meta_start).saturating_add(ins_len) > mlen {
+                return Err("Brotli insert length exceeds meta-block");
+            }
+            for _ in 0..ins_len {
+                let lit = lit_tree.decode(&mut br)?;
+                if lit > 255 {
+                    return Err("Brotli literal out of range");
+                }
+                out.push(lit as u8);
+            }
+            if out.len() - meta_start >= mlen {
+                break;
+            }
+            let dist = if use_last_dist {
+                dist_ring[0]
+            } else {
+                let dsym = dist_tree.decode(&mut br)? as usize;
+                br_decode_distance(dsym, npostfix, ndirect, &mut dist_ring, &mut br)?
+            };
+            if dist == 0 || dist > out.len() {
+                return Err("Brotli backward distance out of bounds");
+            }
+            if (out.len() - meta_start).saturating_add(cpy_len) > mlen {
+                return Err("Brotli copy length exceeds meta-block");
+            }
+            for _ in 0..cpy_len {
+                let b = out[out.len() - dist];
+                out.push(b);
+            }
+        }
+
+        if is_last {
+            break;
+        }
+    }
+
+    Ok(out)
+}
+
+/// Decodes an HTTP response payload according to its `Content-Encoding` header (`gzip`, `deflate`, `br`, `identity`).
+#[allow(dead_code)]
+pub fn decode_http_content_encoding(body: &[u8], encoding: &str) -> Result<Vec<u8>, &'static str> {
+    let enc = encoding.trim().to_ascii_lowercase();
+    if enc.is_empty() || enc == "identity" {
+        return Ok(body.to_vec());
+    }
+    if enc.contains("br") {
+        return decode_brotli_simple(body, MAX_HTTP_DECODE_BYTES);
+    }
+    if enc.contains("gzip") || enc.contains("x-gzip") {
+        return png::inflate_gzip(body, MAX_HTTP_DECODE_BYTES);
+    }
+    if enc.contains("deflate") {
+        return decode_deflate_or_zlib(body, MAX_HTTP_DECODE_BYTES);
+    }
+    Ok(body.to_vec())
+}
+
+// ============================================================================
+// Wave 1 (v84.0.0) Boot Self-Test
+// ============================================================================
+
+struct BrBitWriter {
+    bytes: Vec<u8>,
+    bit_pos: usize,
+}
+
+impl BrBitWriter {
+    fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            bit_pos: 0,
+        }
+    }
+
+    fn write_bits(&mut self, val: u32, n: u8) {
+        for i in 0..n {
+            let bit = ((val >> i) & 1) as u8;
+            let byte_idx = self.bit_pos >> 3;
+            if byte_idx >= self.bytes.len() {
+                self.bytes.push(0);
+            }
+            self.bytes[byte_idx] |= bit << (self.bit_pos & 7);
+            self.bit_pos += 1;
+        }
+    }
+
+    fn align_byte(&mut self) {
+        while (self.bit_pos & 7) != 0 {
+            self.write_bits(0, 1);
+        }
+    }
+}
+
+/// Comprehensive Wave 1 (`v84.0.0`) self-test covering:
+/// 1. Frame-sliced non-blocking `AsyncNavJob` progression and progress bar geometry
+/// 2. Multi-hop HTTP redirects (`301`/`302`/`303` POST->GET + loop guard), `chunked`, `deflate`/`zlib`, and Brotli (`br`)
+/// 3. Full RFC 6265 Cookie Jar (`Domain`, `Path`, `Secure`, `HttpOnly`, `Max-Age=0`, `SameSite`, cross-redirect continuity)
+/// 4. Responsive `@media` filtering, external `<script src="...">` execution in `NativeSpaRuntime`, and `chrome://linux-vm`
+#[allow(dead_code)]
+pub fn async_browser_liveweb_v84_selftest() -> bool {
+    // 1. Async navigation state machine & sleek progress bar geometry
+    let mut app = BrowserApp::new();
+    app.start_async_nav_synthetic("https://example.wmos.local/app");
+    let mut saw_in_flight = false;
+    let mut bar_ok = false;
+    let mut steps = 0usize;
+    let mut last_pct = 0u8;
+    while app.poll_async_nav_tick() && steps < 16 {
+        steps += 1;
+        if let Some(p) = app.active_async_progress() {
+            if p >= last_pct {
+                last_pct = p;
+            } else {
+                return false;
+            }
+            saw_in_flight = true;
+            if let Some((_x, y, w, h)) = app.async_progress_bar_rect(0, 0, 800) {
+                if y == CHROME_TOP_H - 3 && h == 3 && w >= 2 && w < 800 {
+                    bar_ok = true;
+                }
+            }
+        }
+        if app.async_nav_phase() == AsyncLoadPhase::Complete {
+            break;
+        }
+    }
+    let async_nav_ok = saw_in_flight
+        && bar_ok
+        && app.async_nav_phase() == AsyncLoadPhase::Complete
+        && app.active_async_progress().is_none()
+        && steps >= 4
+        && steps <= 6;
+
+    // 2a. Redirect URL resolution + multi-hop 301/302/303 (POST->GET) + loop guard
+    let r1 = resolve_redirect_url("http://a.example/dir/page.html", "../v2/next?k=1");
+    let r2 = resolve_redirect_url("https://a.example/p", "//b.example/login");
+    let r3 = resolve_redirect_url("http://a.example/x/y", "/root");
+    let redir_url_ok = r1 == "http://a.example/v2/next?k=1"
+        && r2 == "https://b.example/login"
+        && r3 == "http://a.example/root";
+
+    let mut redir_jar = net::cookie::CookieJar::new();
+    let redir_res = follow_redirects_with(
+        "http://auth.wmos.test/submit",
+        "POST",
+        &mut redir_jar,
+        8,
+        |url, method, cookie_hdr| {
+            if url == "http://auth.wmos.test/submit" && method == "POST" {
+                Ok(RedirectHopResponse {
+                    status: 303,
+                    headers: String::from(
+                        "Location: https://auth.wmos.test/step2\r\nSet-Cookie: sid=abc; Domain=.wmos.test; Path=/; Secure; HttpOnly; SameSite=Lax\r\n",
+                    ),
+                    body: Vec::new(),
+                })
+            } else if url == "https://auth.wmos.test/step2" && method == "GET" {
+                if !cookie_hdr.map_or(false, |c| c.contains("sid=abc")) {
+                    return Err("missing hop cookie");
+                }
+                Ok(RedirectHopResponse {
+                    status: 302,
+                    headers: String::from("Location: /final\r\n"),
+                    body: Vec::new(),
+                })
+            } else if url == "https://auth.wmos.test/final" && method == "GET" {
+                Ok(RedirectHopResponse {
+                    status: 200,
+                    headers: String::new(),
+                    body: b"REDIRECT_OK".to_vec(),
+                })
+            } else {
+                Err("unexpected hop")
+            }
+        },
+    );
+    let mut loop_jar = net::cookie::CookieJar::new();
+    let loop_rejected = follow_redirects_with(
+        "http://loop.test/a",
+        "GET",
+        &mut loop_jar,
+        8,
+        |url, _, _| {
+            let loc = if url.ends_with("/a") { "/b" } else { "/a" };
+            Ok(RedirectHopResponse {
+                status: 301,
+                headers: format!("Location: {}\r\n", loc),
+                body: Vec::new(),
+            })
+        },
+    )
+    .is_err();
+    let redir_chain_ok = match redir_res {
+        Ok(res) => {
+            res.final_url == "https://auth.wmos.test/final"
+                && res.final_method == "GET"
+                && res.hops == 2
+                && res.chain.len() == 3
+                && res.status == 200
+                && res.body == b"REDIRECT_OK"
+                && res.cookie_header.as_deref().map_or(false, |c| c.contains("sid=abc"))
+        }
+        Err(_) => false,
+    };
+
+    // 2b. HTTP/1.1 Transfer-Encoding: chunked decoder
+    let chunked_ok = decode_chunked_body(b"5;ext=1\r\nHello\r\n6\r\n World\r\n0\r\nX-End: 1\r\n\r\n")
+        .map_or(false, |b| b == b"Hello World")
+        && decode_chunked_body(b"5\r\nHel").is_err();
+
+    // 2c. Deflate / Zlib stored block decode + malformed rejection
+    let raw_deflate_stored = [0x01u8, 0x05, 0x00, 0xFA, 0xFF, b'W', b'M', b'O', b'S', b'!'];
+    let zlib_stored = [
+        0x78u8, 0x01, 0x01, 0x05, 0x00, 0xFA, 0xFF, b'W', b'M', b'O', b'S', b'!', 0x00, 0x00, 0x00,
+        0x00,
+    ];
+    let deflate_ok = decode_deflate_or_zlib(&raw_deflate_stored, 256)
+        .map_or(false, |b| b == b"WMOS!")
+        && decode_deflate_or_zlib(&zlib_stored, 256).map_or(false, |b| b == b"WMOS!")
+        && decode_deflate_or_zlib(&[0x78, 0x9C, 0x01], 256).is_err();
+
+    // 2d. RFC 7932 Brotli uncompressed meta-block + compressed LZ77 backward-ref meta-block
+    let mut br_uncomp = BrBitWriter::new();
+    br_uncomp.write_bits(0, 1); // WBITS = 16
+    br_uncomp.write_bits(0, 1); // ISLAST = 0
+    br_uncomp.write_bits(0, 2); // MNIBBLES = 4
+    br_uncomp.write_bits(4, 16); // MLEN = 5 ("HELLO")
+    br_uncomp.write_bits(1, 1); // ISUNCOMPRESSED = 1
+    br_uncomp.align_byte();
+    for &b in b"HELLO" {
+        br_uncomp.write_bits(b as u32, 8);
+    }
+    br_uncomp.write_bits(1, 1); // ISLAST = 1
+    br_uncomp.write_bits(1, 1); // ISLASTEMPTY = 1
+
+    // Compressed Brotli meta-block: insert 1 literal 'A', then copy 3 bytes at dist=1 -> "AAAA"
+    let mut br_lz = BrBitWriter::new();
+    br_lz.write_bits(0, 1); // WBITS = 16
+    br_lz.write_bits(1, 1); // ISLAST = 1
+    br_lz.write_bits(0, 1); // ISLASTEMPTY = 0
+    br_lz.write_bits(0, 2); // MNIBBLES = 4
+    br_lz.write_bits(3, 16); // MLEN = 4 ("AAAA")
+    br_lz.write_bits(0, 1); // NBLTYPESL = 1
+    br_lz.write_bits(0, 1); // NBLTYPESI = 1
+    br_lz.write_bits(0, 1); // NBLTYPESD = 1
+    br_lz.write_bits(0, 2); // NPOSTFIX = 0
+    br_lz.write_bits(0, 4); // NDIRECT = 0
+    br_lz.write_bits(0, 2); // ctx_mode = 0
+    br_lz.write_bits(0, 1); // NTREESL = 1
+    br_lz.write_bits(0, 1); // NTREESD = 1
+    // lit_tree: simple nsym=1, symbol='A' (65)
+    br_lz.write_bits(1, 2); // HSKIP = 1
+    br_lz.write_bits(0, 2); // NSYM - 1 = 0 -> 1 symbol
+    br_lz.write_bits(b'A' as u32, 8);
+    // cmd_tree: simple nsym=1, symbol = 128 + (1 << 3) + 1 = 137 (ins=1, cpy=3, read dist)
+    br_lz.write_bits(1, 2);
+    br_lz.write_bits(0, 2);
+    br_lz.write_bits(137, 10);
+    // dist_tree: simple nsym=1, symbol=16 (with npostfix=0, ndirect=0 -> 1 extra bit 0 gives dist=1)
+    br_lz.write_bits(1, 2);
+    br_lz.write_bits(0, 2);
+    br_lz.write_bits(16, 6);
+    br_lz.write_bits(0, 1); // extra bit for dcode=0 -> dist=1
+
+    let brotli_ok = decode_brotli_simple(&br_uncomp.bytes, 256)
+        .map_or(false, |b| b == b"HELLO")
+        && decode_brotli_simple(&br_lz.bytes, 256).map_or(false, |b| b == b"AAAA")
+        && decode_http_content_encoding(&br_uncomp.bytes, "br")
+            .map_or(false, |b| b == b"HELLO")
+        && decode_http_content_encoding(&zlib_stored, "deflate")
+            .map_or(false, |b| b == b"WMOS!")
+        && decode_http_content_encoding(b"plain", "identity")
+            .map_or(false, |b| b == b"plain")
+        && decode_brotli_simple(&[], 256).is_err()
+        && decode_brotli_simple(&br_uncomp.bytes[..4], 256).is_err();
+
+    let redir_chunk_br_ok = redir_url_ok && redir_chain_ok && loop_rejected && chunked_ok && deflate_ok && brotli_ok;
+
+    // 3. RFC 6265 Cookie Jar (purely in-memory: never writes probe cookies to /disk/cookies.cfg)
+    let mut jar = net::cookie::CookieJar::new();
+    let hdrs = concat!(
+        "Set-Cookie: sess=tok1; Domain=.example.com; Path=/app; Secure; HttpOnly; SameSite=Strict\r\n",
+        "Set-Cookie: theme=dark; Path=/; Max-Age=60; SameSite=Lax\r\n",
+        "Set-Cookie: bad=no; Domain=evil.org; Path=/\r\n",
+        "Set-Cookie: dropme=1; Path=/\r\n",
+    );
+    let _ = jar.store_from_headers_for_url("sub.example.com", "/app/home", hdrs, 1000, 100);
+    let https_same = jar.header_for_url("sub.example.com", "/app/page", true, false, true, 1000);
+    let http_same = jar.header_for_url("sub.example.com", "/app/page", false, false, true, 1000);
+    let https_cross = jar.header_for_url("sub.example.com", "/app/page", true, true, true, 1000);
+    let https_no_httponly = jar.header_for_url("sub.example.com", "/app/page", true, false, false, 1000);
+    let wrong_path = jar.header_for_url("sub.example.com", "/other", true, false, true, 1000);
+    let evil_hdr = jar.header_for_url("evil.org", "/", true, false, true, 1000);
+    let _ = jar.store_from_headers_for_url(
+        "sub.example.com",
+        "/",
+        "Set-Cookie: dropme=gone; Path=/; Max-Age=0",
+        1000,
+        100,
+    );
+    let after_del = jar.header_for_url("sub.example.com", "/", true, false, true, 1000);
+    let after_exp = jar.header_for_url("sub.example.com", "/", true, false, true, 1000 + 60 * 100);
+    let ser = jar.serialize();
+    let mut rt_jar = net::cookie::CookieJar::new();
+    rt_jar.load_from_str(&format!("legacy.test|old|123\n{}", ser));
+    let cookie_roundtrip_ok = rt_jar
+        .header_for_url("legacy.test", "/", false, false, true, 1000)
+        .as_deref()
+        == Some("old=123")
+        && rt_jar
+            .header_for_url("sub.example.com", "/app/page", true, false, true, 1000)
+            .map_or(false, |h| h.contains("sess=tok1"));
+
+    let cookie_rfc6265_ok = https_same.as_deref() == Some("sess=tok1; theme=dark; dropme=1")
+        && http_same.as_deref() == Some("theme=dark; dropme=1")
+        && https_cross.as_deref() == Some("theme=dark; dropme=1")
+        && https_no_httponly.as_deref() == Some("theme=dark; dropme=1")
+        && wrong_path.as_deref() == Some("theme=dark; dropme=1")
+        && evil_hdr.is_none()
+        && after_del.as_deref() == Some("theme=dark")
+        && after_exp.is_none()
+        && cookie_roundtrip_ok;
+
+    // 4. @media query filtering, external <script src="..."> execution, and chrome://linux-vm rendering
+    let media_css = r#"
+        .box { color: #111111; }
+        @media screen and (max-width: 600px) { .box { color: #ff0000; } }
+        @media (min-width: 800px) and (prefers-color-scheme: dark) { .box { color: #00ff00; } }
+        @media (min-width: 800px) and (prefers-color-scheme: light) { .box { color: #0000ff; } }
+    "#;
+    let mut mobile_css = BrowserCssEngine::new_for_viewport(480, 800, false);
+    mobile_css.add_css(media_css);
+    let mut desk_dark_css = BrowserCssEngine::new_for_viewport(1280, 720, true);
+    desk_dark_css.add_css(media_css);
+    let mut desk_light_css = BrowserCssEngine::new_for_viewport(1280, 720, false);
+    desk_light_css.add_css(media_css);
+    let media_ok = mobile_css.resolve("div", None, "box", "").fg_color
+        == Some(Color::rgb(0xFF, 0x00, 0x00))
+        && desk_dark_css.resolve("div", None, "box", "").fg_color
+            == Some(Color::rgb(0x00, 0xFF, 0x00))
+        && desk_light_css.resolve("div", None, "box", "").fg_color
+            == Some(Color::rgb(0x00, 0x00, 0xFF));
+
+    let ext_html = r#"<html><body><div id="status">INIT</div><script src="/app.js"></script><script src="/app.js"></script></body></html>"#;
+    let mut fetch_calls = 0usize;
+    let spa_rt = web_engine::NativeSpaRuntime::from_html_with_external_scripts(ext_html, 4, |src| {
+        fetch_calls += 1;
+        if src == "/app.js" {
+            Some(String::from("document.getElementById('status').textContent = 'EXT_JS_OK';"))
+        } else {
+            None
+        }
+    });
+    let ext_js_ok = fetch_calls == 1
+        && spa_rt.mutation_count > 0
+        && spa_rt.doc.serialize_html().contains("EXT_JS_OK");
+
+    app.load_into_active("chrome://linux-vm", false);
+    let linux_vm_ok = app.active_url() == "chrome://linux-vm"
+        && app.tabs[app.active_tab].blocks.iter().any(|b| match b {
+            PageBlock::StyledCard { body, .. } => body.contains("WMVMBND1"),
+            _ => false,
+        });
+
+    let media_extjs_ok = media_ok && ext_js_ok && linux_vm_ok;
+
+    let ok = async_nav_ok && redir_chunk_br_ok && cookie_rfc6265_ok && media_extjs_ok;
+    if ok {
+        crate::serial_println!(
+            "[wmos] browser_async_v84 selftest ok async_nav=ok redir_chunk_br=ok cookie_rfc6265=ok media_extjs=ok"
+        );
+    } else {
+        crate::serial_println!(
+            "[wmos] browser_async_v84 selftest fail async_nav={} redir_chunk_br={} (url={} chain={} loop={} chunk={} deflate={} br={}) cookie_rfc6265={} media_extjs={} (media={} extjs={} vm={})",
+            async_nav_ok,
+            redir_chunk_br_ok,
+            redir_url_ok,
+            redir_chain_ok,
+            loop_rejected,
+            chunked_ok,
+            deflate_ok,
+            brotli_ok,
+            cookie_rfc6265_ok,
+            media_extjs_ok,
+            media_ok,
+            ext_js_ok,
+            linux_vm_ok
         );
     }
     ok

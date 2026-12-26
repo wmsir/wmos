@@ -1,4 +1,4 @@
-# WMOS v83.0.0 Production High-Availability Cloud Stack (Docker Compose v2)
+# WMOS v84.0.0 Production High-Availability Cloud Stack (Docker Compose v2)
 # Security invariants:
 #   - Zero hardcoded secrets or keys; all sensitive material injected via external file paths.
 #   - Non-root execution (UID/GID 10001:10001), read-only root filesystem, dropped Linux capabilities.
@@ -20,7 +20,7 @@ x-hardened-defaults: &hardened-defaults
 services:
   wmos-cloud-primary:
     <<: *hardened-defaults
-    image: ${WMOS_CLOUD_IMAGE:-ghcr.io/wmos-os/wmos-prod-cloud-ha:v83.0.0}
+    image: ${WMOS_CLOUD_IMAGE:-ghcr.io/wmos-os/wmos-prod-cloud-ha:v84.0.0}
     container_name: wmos-cloud-primary
     command:
       - python3
@@ -68,7 +68,7 @@ services:
 
   wmos-wal-replicator:
     <<: *hardened-defaults
-    image: ${WMOS_CLOUD_IMAGE:-ghcr.io/wmos-os/wmos-prod-cloud-ha:v83.0.0}
+    image: ${WMOS_CLOUD_IMAGE:-ghcr.io/wmos-os/wmos-prod-cloud-ha:v84.0.0}
     container_name: wmos-wal-replicator
     depends_on:
       wmos-cloud-primary:
@@ -106,7 +106,7 @@ services:
 
   wmos-cloud-replica:
     <<: *hardened-defaults
-    image: ${WMOS_CLOUD_IMAGE:-ghcr.io/wmos-os/wmos-prod-cloud-ha:v83.0.0}
+    image: ${WMOS_CLOUD_IMAGE:-ghcr.io/wmos-os/wmos-prod-cloud-ha:v84.0.0}
     container_name: wmos-cloud-replica
     depends_on:
       wmos-wal-replicator:

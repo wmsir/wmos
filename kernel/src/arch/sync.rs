@@ -1574,7 +1574,7 @@ impl SeqLockProbeRecord {
 
 static SELFTEST_MAGAZINE: PerCpuMagazine<u64, 8> = PerCpuMagazine::new(0);
 
-/// Boot self-test for `v83.0.0` Pillar 6A: Epoch-RCU, `RcuSnapshotCell`, `SeqLock`,
+/// Boot self-test for `v84.0.0` Pillar 6A: Epoch-RCU, `RcuSnapshotCell`, `SeqLock`,
 /// `PerCpuMagazine`, Lock-Free RCU VFS Dentry Cache, and MSI-X `IrqWaitQueue`.
 #[allow(dead_code)]
 pub fn smp_rcu_async_io_v83_selftest() -> bool {
