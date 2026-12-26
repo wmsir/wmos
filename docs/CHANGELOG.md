@@ -18,6 +18,25 @@
 
 ---
 
+## [v85.0.0] - 2026-12-26 (Wave 2 Ring-3 FXSAVE64/FXRSTOR64 SIMD Isolation + Shared musl 1.2.5, Win64 GS_BASE/MS-x64↔SysV Trampoline/UNWIND_INFO + Android AXML/ARSC/Dalvik Exceptions, IA32_PAT WC Framebuffer & xHCI USBLEGSUP 3-Tier Hub Enumeration)
+
+- **变更类型**：`feat` / `arch` / `user` / `compat` / `mem` / `gfx` / `drivers` / `tools` / `docs`
+- **改动文件**：
+  - `H1-Ring3-FXSAVE-musl`：`kernel/src/arch/cpu.rs`、`kernel/src/arch/syscall.rs`、`kernel/src/user/{proc,r3sched}.rs`、`scripts/build-images.sh`
+  - `H2-Win64-ABI-Android-AXML`：`kernel/src/user/{compat_win,pe_apk}.rs`
+  - `H3-PAT-WC-Framebuffer`：`kernel/src/mem/vmm.rs`、`kernel/src/gfx/fb.rs`
+  - `H4-xHCI-Handoff-Hub-FW`：`kernel/src/drivers/xhci.rs`、`tools/wmos_pack_linux_fw.py`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/verify-qemu.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `85.0.0` / `26M8500`
+- **变更摘要**：
+  - **Ring-3 16 字节对齐 `FXSAVE64`/`FXRSTOR64` 与共享 `musl 1.2.5` 运行时（`cpu.rs`、`proc.rs`、`r3sched.rs`、`build-images.sh`）**：新增 `Ring3FxSaveArea([u8; 512])`（零内核浮点、`FCW=0x037F`、`MXCSR=0x1F80`）实现每进程/线程 SSE/x87 上下文严格隔离，随盘打包基线 `x86-64-v1` `/lib/ld-musl-x86_64.so.1` 与 `/bin/musl_dyn_app.elf`（`ring3_fxsave_musl_v85_selftest()`）。
+  - **Win64 `GS_BASE`/MS-x64↔SysV 跳板/`.pdata` 与 Android `AXML`/`resources.arsc`/Dalvik 异常展开（`compat_win.rs`、`pe_apk.rs`）**：补齐 `Win64GsBaseGuard`、`emit_msx64_to_sysv_trampoline`、`parse_pe_pdata_xdata`、二进制 `AXML`/`resources.arsc` 解析与 Dalvik 数组/`try_item` 异常展开（`win64_abi_android_axml_v85_selftest()`）。
+  - **`IA32_PAT` Write-Combining 帧缓冲、xHCI `USBLEGSUP` 交接与三级 Hub 级联枚举（`vmm.rs`、`fb.rs`、`xhci.rs`、`wmos_pack_linux_fw.py`）**：编程 `IA32_PAT` (`0x277`) `PA4=WC (0x01)` 与 64 字节展开 `sfence` 扫描线刷新（`pat_wc_fb_v85_selftest()`）；xHCI 在 `HCRST` 前执行 `CapID=1` `USBLEGSUP` 交接与 20-bit `Route String` 三级 Hub 枚举（`xhci_handoff_hub_v85_selftest()` 与 `h34_v85` 聚合自检）；固件打包工具新增 `--harvest-upstream` 与 `--coverage-report`。
+- **验证结果**：
+  - 本地双架构门禁：`x86_64`、`wmos-core` (`aarch64`)、`kernel-aarch64` 全部 **0 errors, 0 warnings**；`wmos_pack_linux_fw.py --self-test` 通过；`wmos_redteam_audit.py audit` **`OVERALL VERDICT: PASS`**（`15/15`、`f32/f64 = 0`）；`scripts/*.sh` `CR = 0`。
+  - 云端 8 阶段 QEMU CI 与 6 屏视觉终审：待本轮 CI 与视觉终审完成后回填精确数据与运行链接。
+
+---
+
 ## [v84.0.0] - 2026-12-26 (Wave 1 Async Non-Blocking Live-Web Browser + HTTP Chunked/Deflate/Brotli/RFC 6265 Cookies/@media/ext-JS, Live Desktop Wine64/APK/Wayland GUI Windows, Photo Booth 6-Filter UVC Camera & Live TCP :631 IPP/2.0 Spooler + .wmvm Chromium Bundle Manager)
 
 - **变更类型**：`feat` / `browser` / `gfx` / `desktop` / `camera` / `print` / `tools` / `ci` / `docs`
