@@ -18,6 +18,25 @@
 
 ---
 
+## [v86.0.0] - 2026-12-26 (Wave 3 ARM64 UEFI BOOTAA64.EFI Dual Images + wmos-core Shared FAT32/HTTP/PNG/WAV Stack + Full GB2312 6,763-Hanzi WMFNT2 Font Pack & 512-Slot Glyph LRU + /Users/wmos Persistent Home Sync + 9-Stage AAVMF CI & 20 Release Assets)
+
+- **变更类型**：`feat` / `arm64` / `uefi` / `core` / `gfx` / `fs` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - `A1-ARM64-UEFI-BOOTAA64`：`tools/wmos_arm64_uefi_builder.py`、`kernel-aarch64/src/uefi_boot.rs`
+  - `A2-wmos-core-Shared-Stack`：`wmos-core/src/{shared_stack,lib}.rs`、`kernel-aarch64/src/{vfs,net_audio}.rs`
+  - `A3-GB2312-Font-LRU`：`tools/wmos_pack_gb2312_font.py`、`kernel/src/gfx/{font_cjk,ttf}.rs`
+  - `A4-HomeSync-DESIGN-v86`：`kernel/src/fs/{home_sync,mod}.rs`、`docs/DESIGN.md`
+  - 集成、校验与文档：`kernel/src/main.rs`、`kernel-aarch64/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`.github/workflows/build.yml`、`docs/CHANGELOG.md`、`README.md` 及全栈版本常量同步至 `86.0.0` / `26M8600`
+- **变更摘要**：
+  - **ARM64 UEFI `BOOTAA64.EFI` 与双镜像构建器（`wmos_arm64_uefi_builder.py`、`uefi_boot.rs`）**：生成符合 UEFI CA 2023（`.sbat`、`NX_COMPAT`、`SectionAlignment=4096`、`10/10 PASS`）的 `PE32+` `0xAA64` `BOOTAA64.EFI`，构建 GPT+FAT32 `dist/wmos-arm64.img` 与 El Torito `0xEF` `dist/wmos-arm64.iso`；`verify-qemu.sh` 升级为 **9 阶段**（新增 Stage `[9/9]` `qemu-system-aarch64 -M virt` `AAVMF` 引导 `dist/wmos-arm64.img`），`.github/workflows/build.yml` 发布 **20 项 GitHub Release 资产**。
+  - **`wmos-core::shared_stack` 跨架构协议下沉（`shared_stack.rs`、`vfs.rs`、`net_audio.rs`）**：在 `#![no_std]` + `#![forbid(unsafe_code)]` 下实现共享 `CoreFat32Volume`、`CoreHttpCodec` 与 `CoreMediaCodec`（PNG/WAV）并接入 `kernel-aarch64`（`[wmos-arm64] uefi_core_v86`）。
+  - **全量 GB2312 6,763 汉字 `WMFNT2` 字库、512 槽 `GlyphLruCache` 与 `/Users/wmos` 自动持久化（`wmos_pack_gb2312_font.py`、`font_cjk.rs`、`ttf.rs`、`home_sync.rs`、`DESIGN.md`）**：随盘内置 `/fonts/gb2312_6763.wmfnt`（459,912 字节，O(log n) 检索）与 512 槽真 LRU 缓存；新增 `WMHOME86` 持久化清单支持 `/Users/wmos`（兼容 `/home/wmos`）跨重启同步与 Live ISO 只读横幅（`h35_v86`）；全面刷新 `docs/DESIGN.md` 第 6/7 节至 `v86.0.0`。
+- **验证结果**：
+  - 本地双架构门禁：`x86_64`、`wmos-core` (`aarch64`)、`kernel-aarch64` 全部 **0 errors, 0 warnings**；`WMOS_ARM64_UEFI_BUILDER_SELFTEST_PASS` 与 `WMOS_GB2312_FONT_PACK_SELFTEST_PASS` 通过；`wmos_redteam_audit.py audit` **`OVERALL VERDICT: PASS`**（`241` Rust 文件 / `442,214` 行、`15/15`、`f32/f64 = 0`）；`bash -n` 与 `CR = 0` 全部通过。
+  - 云端 9 阶段 QEMU CI（含 Stage `[9/9]` `AAVMF` UEFI）与 6 屏视觉终审：待本轮 CI 与视觉终审完成后回填精确数据与运行链接。
+
+---
+
 ## [v85.0.0] - 2026-12-26 (Wave 2 Ring-3 FXSAVE64/FXRSTOR64 SIMD Isolation + Shared musl 1.2.5, Win64 GS_BASE/MS-x64↔SysV Trampoline/UNWIND_INFO + Android AXML/ARSC/Dalvik Exceptions, IA32_PAT WC Framebuffer & xHCI USBLEGSUP 3-Tier Hub Enumeration)
 
 - **变更类型**：`feat` / `arch` / `user` / `compat` / `mem` / `gfx` / `drivers` / `tools` / `docs`
