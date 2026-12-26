@@ -205,7 +205,7 @@ MUSL_VER = ${MUSL_VER}
 LINUX_VER = ${LINUX_VER}
 DL_CMD = wget -c --tries=5 --timeout=30 -O
 BINUTILS_CONFIG += --disable-gprofng --disable-nls --disable-shared --disable-plugins --disable-gold --disable-gdb --disable-gdbserver --disable-sim --without-zstd --without-debuginfod
-GCC_CONFIG += --enable-languages=c --disable-multilib --disable-nls --disable-libsanitizer --disable-libgomp --disable-libquadmath --disable-libvtv --disable-libitm --disable-libatomic --disable-decimal-float --disable-fixed-point --disable-plugin --disable-lto --disable-shared --with-arch=x86-64 --with-tune=generic --with-native-system-header-dir=/include
+GCC_CONFIG += --enable-languages=c --disable-multilib --disable-nls --disable-libsanitizer --disable-libgomp --disable-libquadmath --disable-libvtv --disable-libitm --disable-libatomic --disable-decimal-float --disable-fixed-point --disable-plugin --disable-lto --disable-shared --with-arch=x86-64 --with-tune=generic --with-native-system-header-dir=/include --with-build-sysroot=${CROSS_DIR}/${TARGET}
 COMMON_CONFIG += CC="${TARGET}-gcc -static --static" CXX="${TARGET}-g++ -static --static" CFLAGS="-g0 -Os ${BASELINE_X64_V1}" CXXFLAGS="-g0 -Os ${BASELINE_X64_V1}" CFLAGS_FOR_TARGET="-g0 -Os ${BASELINE_X64_V1}" CXXFLAGS_FOR_TARGET="-g0 -Os ${BASELINE_X64_V1}" LDFLAGS="-s -static"
 MUSL_CONFIG += --disable-shared --enable-static CFLAGS="-g0 -Os ${BASELINE_X64_V1}"
 EOF
