@@ -3797,3 +3797,435 @@ pub fn glyph_12x12(ch: char) -> Option<&'static [u16; 12]> {
         .ok()
         .map(|idx| &CJK_GLYPHS[idx].1)
 }
+
+// ---------------------------------------------------------------------------
+// WMFNT2 Full GB2312-80 (6,763 Hanzi) 16x16 2-bpp Compact Font Pack Loader
+// ---------------------------------------------------------------------------
+
+use alloc::vec;
+use alloc::vec::Vec;
+use core::arch::asm;
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use crate::arch::cpu;
+use crate::fs;
+
+pub const WMFNT2_MAGIC: [u8; 8] = *b"WMFNT2\0\0";
+pub const WMFNT2_VERSION: u32 = 2;
+pub const WMFNT2_HEADER_LEN: usize = 24;
+pub const WMFNT2_GLYPH_W: u16 = 16;
+pub const WMFNT2_GLYPH_H: u16 = 16;
+pub const WMFNT2_BPP: u16 = 2;
+pub const WMFNT2_GLYPH_BYTES: usize = 64;
+pub const WMFNT2_TRAILER_LEN: usize = 4;
+pub const GB2312_FULL_COUNT: usize = 6763;
+pub const GB2312_FONT_PATHS: [&str; 2] = [
+    "disk/fonts/gb2312_6763.wmfnt",
+    "fonts/gb2312_6763.wmfnt",
+];
+
+const CRC32_NIBBLE: [u32; 16] = [
+    0x0000_0000, 0x1DB7_1064, 0x3B6E_20C8, 0x26D9_30AC,
+    0x76DC_4190, 0x6B6B_51F4, 0x4DB2_6158, 0x5005_713C,
+    0xEDB8_8320, 0xF00F_9344, 0xD6D6_A3E8, 0xCB61_B38C,
+    0x9B64_C2B0, 0x86D3_D2D4, 0xA00A_E278, 0xBDBD_F21C,
+];
+
+/// Computes IEEE 802.3 CRC32 using a compact 16-entry nibble table (pure integer, zero heap).
+pub fn wmfnt2_crc32(bytes: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in bytes {
+        let lo = ((crc ^ (b as u32)) & 0x0F) as usize;
+        crc = (crc >> 4) ^ CRC32_NIBBLE[lo];
+        let hi = ((crc ^ ((b >> 4) as u32)) & 0x0F) as usize;
+        crc = (crc >> 4) ^ CRC32_NIBBLE[hi];
+    }
+    !crc
+}
+
+#[inline]
+fn le16(b: &[u8], off: usize) -> Option<u16> {
+    let end = off.checked_add(2)?;
+    if end > b.len() {
+        return None;
+    }
+    Some(u16::from_le_bytes([b[off], b[off + 1]]))
+}
+
+#[inline]
+fn le32(b: &[u8], off: usize) -> Option<u32> {
+    let end = off.checked_add(4)?;
+    if end > b.len() {
+        return None;
+    }
+    Some(u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]]))
+}
+
+/// Unpacks a 64-byte LSB-first 2-bpp 16x16 glyph bitmap into 256 alpha values (`0, 85, 170, 255`).
+pub fn unpack_alpha_16x16(packed: &[u8; WMFNT2_GLYPH_BYTES]) -> [u8; 256] {
+    let mut out = [0u8; 256];
+    for i in 0..WMFNT2_GLYPH_BYTES {
+        let b = packed[i];
+        let base = i << 2;
+        out[base] = (b & 0x03) * 85;
+        out[base + 1] = ((b >> 2) & 0x03) * 85;
+        out[base + 2] = ((b >> 4) & 0x03) * 85;
+        out[base + 3] = ((b >> 6) & 0x03) * 85;
+    }
+    out
+}
+
+/// Pure-integer scaler for a 16x16 alpha tile to `target_px x target_px` (clamped to `1..=64`).
+/// Uses integer box averaging when downscaling and Q16 bilinear interpolation when upscaling.
+pub fn scale_alpha_16x16(src: &[u8; 256], target_px: usize) -> Vec<u8> {
+    let target = target_px.clamp(1, 64);
+    if target == 16 {
+        return src.to_vec();
+    }
+    let mut dst = vec![0u8; target * target];
+    if target < 16 {
+        for dy in 0..target {
+            let sy0 = (dy * 16) / target;
+            let sy1 = (((dy + 1) * 16 + target - 1) / target).max(sy0 + 1).min(16);
+            for dx in 0..target {
+                let sx0 = (dx * 16) / target;
+                let sx1 = (((dx + 1) * 16 + target - 1) / target).max(sx0 + 1).min(16);
+                let mut sum: u32 = 0;
+                let mut cnt: u32 = 0;
+                for sy in sy0..sy1 {
+                    let row = sy << 4;
+                    for sx in sx0..sx1 {
+                        sum += src[row + sx] as u32;
+                        cnt += 1;
+                    }
+                }
+                dst[dy * target + dx] = ((sum + (cnt >> 1)) / cnt.max(1)).min(255) as u8;
+            }
+        }
+        return dst;
+    }
+
+    // Q16 integer bilinear upscale
+    let denom = (target - 1).max(1) as u32;
+    let step_q16 = (15u32 << 16) / denom;
+    let mut v_q16: u32 = 0;
+    for dy in 0..target {
+        let sy0 = ((v_q16 >> 16) as usize).min(15);
+        let sy1 = (sy0 + 1).min(15);
+        let fy = (v_q16 >> 8) & 0xFF;
+        let ify = 256 - fy;
+        let row0 = sy0 << 4;
+        let row1 = sy1 << 4;
+        let mut u_q16: u32 = 0;
+        for dx in 0..target {
+            let sx0 = ((u_q16 >> 16) as usize).min(15);
+            let sx1 = (sx0 + 1).min(15);
+            let fx = (u_q16 >> 8) & 0xFF;
+            let ifx = 256 - fx;
+
+            let p00 = src[row0 + sx0] as u32;
+            let p10 = src[row0 + sx1] as u32;
+            let p01 = src[row1 + sx0] as u32;
+            let p11 = src[row1 + sx1] as u32;
+            let top = (p00 * ifx + p10 * fx) >> 8;
+            let bot = (p01 * ifx + p11 * fx) >> 8;
+            let val = (top * ify + bot * fy) >> 8;
+            dst[dy * target + dx] = val.min(255) as u8;
+            u_q16 += step_q16;
+        }
+        v_q16 += step_q16;
+    }
+    dst
+}
+
+/// Compact O(log n) binary-searchable `WMFNT2` 16x16 2-bpp GB2312-80 font pack.
+pub struct Gb2312FontPack {
+    data: Vec<u8>,
+    glyph_count: usize,
+    glyph_w: u16,
+    glyph_h: u16,
+    bpp: u16,
+}
+
+impl Gb2312FontPack {
+    /// Parses and validates a `WMFNT2` binary buffer (header, size, CRC32, sorted Unicode index).
+    pub fn parse(data: Vec<u8>) -> Option<Self> {
+        if data.len() < WMFNT2_HEADER_LEN + WMFNT2_TRAILER_LEN {
+            return None;
+        }
+        if data[0..8] != WMFNT2_MAGIC {
+            return None;
+        }
+        let version = le32(&data, 8)?;
+        let glyph_w = le16(&data, 12)?;
+        let glyph_h = le16(&data, 14)?;
+        let bpp = le16(&data, 16)?;
+        let reserved = le16(&data, 18)?;
+        let glyph_count = le32(&data, 20)? as usize;
+
+        if version != WMFNT2_VERSION
+            || glyph_w != WMFNT2_GLYPH_W
+            || glyph_h != WMFNT2_GLYPH_H
+            || bpp != WMFNT2_BPP
+            || reserved != 0
+            || glyph_count == 0
+        {
+            return None;
+        }
+
+        let index_bytes = glyph_count.checked_mul(4)?;
+        let payload_bytes = glyph_count.checked_mul(WMFNT2_GLYPH_BYTES)?;
+        let expected_len = WMFNT2_HEADER_LEN
+            .checked_add(index_bytes)?
+            .checked_add(payload_bytes)?
+            .checked_add(WMFNT2_TRAILER_LEN)?;
+        if data.len() != expected_len {
+            return None;
+        }
+
+        let body_len = data.len() - WMFNT2_TRAILER_LEN;
+        let stored_crc = le32(&data, body_len)?;
+        if wmfnt2_crc32(&data[..body_len]) != stored_crc {
+            return None;
+        }
+
+        // Verify strictly ascending Unicode codepoint index table.
+        let mut prev = le32(&data, WMFNT2_HEADER_LEN)?;
+        for i in 1..glyph_count {
+            let cur = le32(&data, WMFNT2_HEADER_LEN + i * 4)?;
+            if cur <= prev {
+                return None;
+            }
+            prev = cur;
+        }
+
+        Some(Self {
+            data,
+            glyph_count,
+            glyph_w,
+            glyph_h,
+            bpp,
+        })
+    }
+
+    /// Loads `path` from VFS: `Ok(None)` if absent, `Ok(Some(pack))` if valid, `Err` if malformed.
+    pub fn try_load_path(path: &str) -> Result<Option<Self>, &'static str> {
+        let Some(bytes) = fs::read(path) else {
+            return Ok(None);
+        };
+        Self::parse(bytes)
+            .map(Some)
+            .ok_or("malformed WMFNT2 GB2312 font pack")
+    }
+
+    /// Attempts to load the GB2312-80 pack from standard VFS locations.
+    pub fn load_from_vfs() -> Option<Self> {
+        for &path in &GB2312_FONT_PATHS {
+            if let Ok(Some(pack)) = Self::try_load_path(path) {
+                return Some(pack);
+            }
+        }
+        None
+    }
+
+    #[inline]
+    pub fn glyph_count(&self) -> usize {
+        self.glyph_count
+    }
+
+    #[inline]
+    pub fn glyph_w(&self) -> u16 {
+        self.glyph_w
+    }
+
+    #[inline]
+    pub fn glyph_h(&self) -> u16 {
+        self.glyph_h
+    }
+
+    #[inline]
+    pub fn bpp(&self) -> u16 {
+        self.bpp
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn bytes_len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// O(log n) binary search for Unicode scalar `ch` in the sorted `WMFNT2` index table.
+    pub fn lookup_index(&self, ch: char) -> Option<usize> {
+        let target = ch as u32;
+        let mut lo = 0usize;
+        let mut hi = self.glyph_count;
+        while lo < hi {
+            let mid = lo + ((hi - lo) >> 1);
+            let off = WMFNT2_HEADER_LEN + (mid << 2);
+            let cp = u32::from_le_bytes([
+                self.data[off],
+                self.data[off + 1],
+                self.data[off + 2],
+                self.data[off + 3],
+            ]);
+            if cp < target {
+                lo = mid + 1;
+            } else if cp > target {
+                hi = mid;
+            } else {
+                return Some(mid);
+            }
+        }
+        None
+    }
+
+    /// Returns the packed 64-byte 2-bpp 16x16 bitmap slice for `ch`, if present.
+    pub fn lookup_packed(&self, ch: char) -> Option<&[u8; WMFNT2_GLYPH_BYTES]> {
+        let idx = self.lookup_index(ch)?;
+        let payload_base = WMFNT2_HEADER_LEN + (self.glyph_count << 2);
+        let off = payload_base + idx * WMFNT2_GLYPH_BYTES;
+        self.data[off..off + WMFNT2_GLYPH_BYTES].try_into().ok()
+    }
+
+    /// Unpacks the 16x16 2-bpp glyph for `ch` into 256 alpha values (`0, 85, 170, 255`).
+    pub fn glyph_alpha_16x16(&self, ch: char) -> Option<[u8; 256]> {
+        let packed = self.lookup_packed(ch)?;
+        Some(unpack_alpha_16x16(packed))
+    }
+}
+
+/// Builds a synthetic `WMFNT2` binary buffer from `(codepoint, 64-byte tile)` pairs (sorted).
+#[allow(dead_code)]
+pub fn build_synthetic_wmfnt2(entries: &[(u32, [u8; WMFNT2_GLYPH_BYTES])]) -> Vec<u8> {
+    let mut sorted = entries.to_vec();
+    sorted.sort_by_key(|&(cp, _)| cp);
+    let count = sorted.len();
+    let total = WMFNT2_HEADER_LEN + count * 4 + count * WMFNT2_GLYPH_BYTES + WMFNT2_TRAILER_LEN;
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&WMFNT2_MAGIC);
+    out.extend_from_slice(&WMFNT2_VERSION.to_le_bytes());
+    out.extend_from_slice(&WMFNT2_GLYPH_W.to_le_bytes());
+    out.extend_from_slice(&WMFNT2_GLYPH_H.to_le_bytes());
+    out.extend_from_slice(&WMFNT2_BPP.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(count as u32).to_le_bytes());
+    for &(cp, _) in &sorted {
+        out.extend_from_slice(&cp.to_le_bytes());
+    }
+    for &(_, ref tile) in &sorted {
+        out.extend_from_slice(tile);
+    }
+    let crc = wmfnt2_crc32(&out);
+    out.extend_from_slice(&crc.to_le_bytes());
+    out
+}
+
+struct PackLock {
+    locked: AtomicBool,
+    inner: UnsafeCell<Option<Gb2312FontPack>>,
+}
+
+unsafe impl Sync for PackLock {}
+
+static GB2312_PACK: PackLock = PackLock {
+    locked: AtomicBool::new(false),
+    inner: UnsafeCell::new(None),
+};
+static GB2312_PACK_LOADED: AtomicBool = AtomicBool::new(false);
+static GB2312_PACK_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+struct PackGuard<'a> {
+    lock: &'a PackLock,
+    saved_if: bool,
+}
+
+impl<'a> PackGuard<'a> {
+    fn acquire(lock: &'a PackLock) -> Self {
+        let rflags: u64;
+        unsafe {
+            asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+        }
+        let saved_if = (rflags & 0x200) != 0;
+        cpu::cli();
+        while lock
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self { lock, saved_if }
+    }
+
+    fn inner_mut(&mut self) -> &mut Option<Gb2312FontPack> {
+        unsafe { &mut *self.lock.inner.get() }
+    }
+}
+
+impl Drop for PackGuard<'_> {
+    fn drop(&mut self) {
+        self.lock.locked.store(false, Ordering::Release);
+        if self.saved_if {
+            cpu::sti();
+        }
+    }
+}
+
+/// Installs a validated `Gb2312FontPack` as the global lazy-loaded GB2312 fallback pack.
+#[allow(dead_code)]
+pub fn install_gb2312_pack(pack: Gb2312FontPack) {
+    let count = pack.glyph_count();
+    let mut g = PackGuard::acquire(&GB2312_PACK);
+    *g.inner_mut() = Some(pack);
+    GB2312_PACK_COUNT.store(count, Ordering::Release);
+    GB2312_PACK_LOADED.store(true, Ordering::Release);
+}
+
+/// Lazily loads `/disk/fonts/gb2312_6763.wmfnt` or `/fonts/gb2312_6763.wmfnt` if present.
+#[allow(dead_code)]
+pub fn init_gb2312_pack_from_vfs() -> bool {
+    if GB2312_PACK_LOADED.load(Ordering::Acquire) {
+        return true;
+    }
+    if let Some(pack) = Gb2312FontPack::load_from_vfs() {
+        install_gb2312_pack(pack);
+        return true;
+    }
+    false
+}
+
+/// Returns true if a global `WMFNT2` GB2312-80 font pack is loaded (lock-free fast check).
+#[inline]
+pub fn has_gb2312_pack() -> bool {
+    GB2312_PACK_LOADED.load(Ordering::Relaxed)
+}
+
+/// Returns the glyph count of the loaded global GB2312-80 font pack (0 if none).
+#[inline]
+#[allow(dead_code)]
+pub fn gb2312_pack_count() -> usize {
+    GB2312_PACK_COUNT.load(Ordering::Relaxed)
+}
+
+/// Looks up a 16x16 2-bpp unpacked alpha tile from the global GB2312-80 pack.
+#[allow(dead_code)]
+pub fn gb2312_glyph_alpha_16x16(ch: char) -> Option<[u8; 256]> {
+    if !has_gb2312_pack() {
+        return None;
+    }
+    let mut g = PackGuard::acquire(&GB2312_PACK);
+    g.inner_mut().as_ref()?.glyph_alpha_16x16(ch)
+}
+
+/// Looks up and scales a GB2312-80 glyph from the global `WMFNT2` pack to `target_px x target_px`.
+pub fn gb2312_lookup_scaled(ch: char, target_px: usize) -> Option<Vec<u8>> {
+    if !has_gb2312_pack() {
+        return None;
+    }
+    let alpha = {
+        let mut g = PackGuard::acquire(&GB2312_PACK);
+        g.inner_mut().as_ref()?.glyph_alpha_16x16(ch)?
+    };
+    Some(scale_alpha_16x16(&alpha, target_px))
+}

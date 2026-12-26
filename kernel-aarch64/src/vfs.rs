@@ -178,7 +178,7 @@ fn build_initial_tree() -> BTreeMap<String, VfsNode> {
     tree.insert(
         String::from("/etc/os-release"),
         VfsNode::File(
-            b"NAME=\"WMOS ARM64 Unified OS\"\nID=wmos-arm64\nVERSION=\"85.0.0\"\nARCH=aarch64\nPRETTY_NAME=\"WMOS ARM64 Unified OS\"\n"
+            b"NAME=\"WMOS ARM64 Unified OS\"\nID=wmos-arm64\nVERSION=\"86.0.0\"\nARCH=aarch64\nPRETTY_NAME=\"WMOS ARM64 Unified OS\"\n"
                 .to_vec(),
         ),
     );
@@ -260,7 +260,7 @@ fn write_proc_virtual<W: Write>(norm: &str, out: &mut W) -> bool {
     match norm {
         "/proc/version" => {
             let _ = out.write_str(
-                "WMOS version 85.0.0-aarch64 (WMOS ARM64 Unified OS, Rust stable no_std) #1 SMP PREEMPT\n",
+                "WMOS version 86.0.0-aarch64 (WMOS ARM64 Unified OS, Rust stable no_std) #1 SMP PREEMPT\n",
             );
             true
         }
@@ -1148,4 +1148,35 @@ pub fn vfs_selftest() -> bool {
     }
 
     true
+}
+
+/// Adapter bridging ARM64 `virtio_blk::read_sector` to `wmos_core::shared_stack::BlockRead512`.
+#[allow(dead_code)]
+pub struct VirtioBlkFatReader;
+
+impl wmos_core::shared_stack::BlockRead512 for VirtioBlkFatReader {
+    fn read_sector(&self, lba: u64, out: &mut [u8; 512]) -> bool {
+        crate::virtio_blk::read_sector(lba, out)
+    }
+}
+
+/// Mounts a shared `CoreFat32Volume` on `dev` starting at `base_lba` and reads `path` (up to `max_bytes`).
+#[allow(dead_code)]
+pub fn mount_and_read_fat32<B: wmos_core::shared_stack::BlockRead512>(
+    dev: &B,
+    base_lba: u64,
+    path: &str,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
+    let vol = wmos_core::shared_stack::CoreFat32Volume::mount(dev, base_lba)?;
+    vol.read_file(path, max_bytes)
+}
+
+/// Mounts a shared `CoreFat32Volume` on the active VirtIO-Blk device and reads `path` (up to `max_bytes`).
+#[allow(dead_code)]
+pub fn read_fat32_virtio(base_lba: u64, path: &str, max_bytes: usize) -> Option<Vec<u8>> {
+    if crate::virtio_blk::info().is_none() {
+        return None;
+    }
+    mount_and_read_fat32(&VirtioBlkFatReader, base_lba, path, max_bytes)
 }

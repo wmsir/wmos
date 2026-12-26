@@ -40,7 +40,7 @@ use crate::user::proc::{self, ProcState};
 use super::{format_human_size, CompatResult, ShellContext, ShellOut};
 
 const KERNEL_NAME: &str = "WMOS";
-const KERNEL_RELEASE: &str = "85.0.0";
+const KERNEL_RELEASE: &str = "86.0.0";
 const KERNEL_VERSION: &str = "WMOS-Kernel-x86_64";
 const KERNEL_MACHINE: &str = "x86_64";
 const KERNEL_OS: &str = "GNU/macOS-compat";

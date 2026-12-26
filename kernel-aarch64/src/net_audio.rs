@@ -1,4 +1,4 @@
-//! Wave 2 (`v85.0.0`) Native ARM64 Network Stack (`wmos_core::net_proto` over VirtIO-Net)
+//! Wave 2 (`v86.0.0`) Native ARM64 Network Stack (`wmos_core::net_proto` over VirtIO-Net)
 //! + HTTP/1.1 Fetch/Browser Client + Pure-Integer 48 kHz PCM Audio Synthesizer & Mixer.
 //!
 //! 100% Rust Stable `#![no_std]` (`alloc`), pure integer arithmetic throughout, zero `unsafe`
@@ -18,6 +18,9 @@ use wmos_core::net_proto::{
     EthHdr, IcmpEcho, Ipv4Hdr, UdpHdr, ARP_OP_REPLY, ARP_OP_REQUEST, ARP_PACKET_LEN, ETH_HDR_LEN,
     ETH_TYPE_ARP, ETH_TYPE_IPV4, ICMP_TYPE_ECHO_REPLY, ICMP_TYPE_ECHO_REQUEST, IPV4_MIN_HDR_LEN,
     IP_PROTO_ICMP, IP_PROTO_TCP, IP_PROTO_UDP, UDP_HDR_LEN,
+};
+use wmos_core::shared_stack::{
+    BlockRead512, CoreFat32Volume, CoreHttpCodec, CoreMediaCodec, CorePngHeader, CoreWavHeader,
 };
 
 use crate::alloc_heap;
@@ -1019,59 +1022,49 @@ fn sanitize_header_value(s: &str) -> String {
 
 /// Builds a standards-compliant HTTP/1.1 `GET` request frame for `(host, path)`.
 pub fn build_http_get(host: &str, path: &str) -> Vec<u8> {
-    let clean_host = sanitize_header_value(host.trim());
-    let eff_host = if clean_host.is_empty() {
-        "localhost"
-    } else {
-        clean_host.as_str()
-    };
+    CoreHttpCodec::build_get(host, path, "WMOS-ARM64/75.0 (AArch64; LiquidGlass)", &[])
+}
 
-    let clean_path = sanitize_header_value(path.trim());
-    let mut eff_path = String::with_capacity(clean_path.len() + 1);
-    if clean_path.is_empty() {
-        eff_path.push('/');
-    } else if clean_path.starts_with('/') {
-        eff_path.push_str(&clean_path);
-    } else {
-        eff_path.push('/');
-        eff_path.push_str(&clean_path);
-    }
+/// Builds an HTTP/1.1 `GET` request frame with RFC 6265 `Cookie` pairs via `CoreHttpCodec`.
+pub fn build_http_get_with_cookies(host: &str, path: &str, cookies: &[(&str, &str)]) -> Vec<u8> {
+    CoreHttpCodec::build_get(host, path, "WMOS-ARM64/86.0 (AArch64; LiquidGlass)", cookies)
+}
 
-    let req = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: WMOS-ARM64/75.0 (AArch64; LiquidGlass)\r\nAccept: text/html, text/plain;q=0.9, */*;q=0.8\r\nConnection: close\r\n\r\n",
-        eff_path, eff_host
-    );
-    req.into_bytes()
+/// Builds an HTTP/1.1 `POST` request frame with `Content-Type`, body, and optional RFC 6265 cookies.
+pub fn build_http_post_with_cookies(
+    host: &str,
+    path: &str,
+    content_type: &str,
+    body: &[u8],
+    cookies: &[(&str, &str)],
+) -> Vec<u8> {
+    CoreHttpCodec::build_post(
+        host,
+        path,
+        "WMOS-ARM64/86.0 (AArch64; LiquidGlass)",
+        content_type,
+        body,
+        cookies,
+    )
+}
+
+/// Validates and parses a PNG `IHDR` header via `wmos_core::shared_stack::CoreMediaCodec`.
+pub fn parse_png_header(data: &[u8]) -> Option<CorePngHeader> {
+    CoreMediaCodec::parse_png_header(data)
+}
+
+/// Decodes a stored-zlib 8-bit PNG into tightly packed RGB bytes via `CoreMediaCodec`.
+pub fn decode_png_rgb_stored(data: &[u8], max_pixels: usize) -> Option<(CorePngHeader, Vec<u8>)> {
+    CoreMediaCodec::decode_png_rgb_stored(data, max_pixels)
+}
+
+/// Parses a 16-bit PCM `RIFF`/`WAVE` buffer and extracts signed samples via `CoreMediaCodec`.
+pub fn parse_wav_pcm16_samples(data: &[u8], max_samples: usize) -> Option<(CoreWavHeader, Vec<i16>)> {
+    CoreMediaCodec::extract_wav_pcm16_samples(data, max_samples)
 }
 
 fn decode_chunked_body(raw: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    let mut chunks = 0usize;
-    while pos < raw.len() && chunks < 256 {
-        chunks += 1;
-        let line_rel = find_subslice(&raw[pos..], b"\r\n")?;
-        let size_str = core::str::from_utf8(&raw[pos..pos + line_rel]).ok()?;
-        let chunk_len = parse_hex_usize(size_str)?;
-        pos += line_rel + 2;
-        if chunk_len == 0 {
-            return Some(out);
-        }
-        let end = pos.checked_add(chunk_len)?;
-        if end > raw.len() || out.len().saturating_add(chunk_len) > MAX_HTTP_RESPONSE_BYTES {
-            return None;
-        }
-        out.extend_from_slice(&raw[pos..end]);
-        pos = end;
-        if pos + 2 <= raw.len() && &raw[pos..pos + 2] == b"\r\n" {
-            pos += 2;
-        }
-    }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    CoreHttpCodec::decode_chunked_body(raw, MAX_HTTP_RESPONSE_BYTES)
 }
 
 fn decode_html_entities_basic(s: &str) -> String {
@@ -1256,7 +1249,7 @@ fn wrap_http_wire_response(status_code: u16, reason: &str, content_type: &str, b
 fn serve_local_system_page(parsed: &ParsedUrl) -> ArmHttpResponse {
     // Pull real live ARM64 VFS, Kernel Heap, GIC Timer, and VirtIO telemetry.
     let hostname = read_vfs_text_trimmed("/etc/hostname", "wmos-arm64");
-    let proc_version = read_vfs_text_trimmed("/proc/version", "WMOS ARM64 v85.0.0");
+    let proc_version = read_vfs_text_trimmed("/proc/version", "WMOS ARM64 v86.0.0");
     let proc_uptime = read_vfs_text_trimmed("/proc/uptime", "0.000 0.000 ticks=0");
     let proc_meminfo = read_vfs_text_trimmed("/proc/meminfo", "MemTotal: 4096 kB");
     let vfs_files = vfs::file_count();
@@ -1304,7 +1297,7 @@ fn serve_local_system_page(parsed: &ParsedUrl) -> ArmHttpResponse {
             let mut html = String::with_capacity(1024);
             let _ = write!(
                 html,
-                "<!doctype html><html><head><title>WMOS ARM64 v85.0.0</title></head><body>\
+                "<!doctype html><html><head><title>WMOS ARM64 v86.0.0</title></head><body>\
                  <h1>WMOS ARM64 Liquid Glass OS</h1>\
                  <p>Host: <strong>{}</strong> | Arch: <code>aarch64-unknown-none</code> | Mode: 100% Stable Rust no_std</p>\
                  <ul>\
@@ -1410,7 +1403,7 @@ fn serve_local_system_page(parsed: &ParsedUrl) -> ArmHttpResponse {
             let _ = write!(
                 html,
                 "<!doctype html><html><head><title>About WMOS ARM64</title></head><body>\
-                 <h1>About WMOS v85.0.0 (AArch64)</h1>\
+                 <h1>About WMOS v86.0.0 (AArch64)</h1>\
                  <p>{}</p>\
                  <p>Hostname: {} | VFS Files: {} | Heap Used: {} KiB / {} KiB</p>\
                  <p>VirtIO-Net: {} | VirtIO-Blk: {}</p>\
@@ -2221,7 +2214,7 @@ pub fn encode_wav_pcm16_mono(samples: &[i16], sample_rate: u32) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Wave 2 (`v85.0.0`) End-to-End Self-Test
+// 7. Wave 2 (`v86.0.0`) End-to-End Self-Test
 // ---------------------------------------------------------------------------
 
 /// Verifies RFC 1071 checksums, Ethernet/ARP/UDP/TCP wire codecs, RFC 1035 DNS query/parse
@@ -2497,6 +2490,359 @@ pub fn net_audio_v75_selftest() -> bool {
         || u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]) != expected_data_bytes
     {
         return false;
+    }
+
+    true
+}
+
+// ---------------------------------------------------------------------------
+// 8. Wave 3 (`v86.0.0`) Shared Core Stack Self-Test
+// ---------------------------------------------------------------------------
+
+struct MemBlockDevice {
+    sectors: Vec<[u8; 512]>,
+}
+
+impl BlockRead512 for MemBlockDevice {
+    fn read_sector(&self, lba: u64, out: &mut [u8; 512]) -> bool {
+        let idx = match usize::try_from(lba) {
+            Ok(i) => i,
+            Err(_) => return false,
+        };
+        if idx >= self.sectors.len() {
+            return false;
+        }
+        out.copy_from_slice(&self.sectors[idx]);
+        true
+    }
+}
+
+fn fat32_lfn_csum(short_name: &[u8; 11]) -> u8 {
+    let mut sum: u8 = 0;
+    for &b in short_name {
+        sum = ((sum & 1) << 7).wrapping_add(sum >> 1).wrapping_add(b);
+    }
+    sum
+}
+
+fn write_fat32_entry(sec: &mut [u8; 512], slot: usize, entry: [u8; 32]) {
+    let off = slot * 32;
+    sec[off..off + 32].copy_from_slice(&entry);
+}
+
+fn make_fat32_lfn_entry(ord: u8, chars_u16: &[u16; 13], csum: u8) -> [u8; 32] {
+    let mut e = [0u8; 32];
+    e[0] = ord;
+    e[11] = 0x0F;
+    e[12] = 0;
+    e[13] = csum;
+    for i in 0..5 {
+        let b = chars_u16[i].to_le_bytes();
+        e[1 + i * 2] = b[0];
+        e[2 + i * 2] = b[1];
+    }
+    for i in 0..6 {
+        let b = chars_u16[5 + i].to_le_bytes();
+        e[14 + i * 2] = b[0];
+        e[15 + i * 2] = b[1];
+    }
+    for i in 0..2 {
+        let b = chars_u16[11 + i].to_le_bytes();
+        e[28 + i * 2] = b[0];
+        e[29 + i * 2] = b[1];
+    }
+    e
+}
+
+fn make_fat32_short_entry(short: [u8; 11], attr: u8, cluster: u32, size: u32) -> [u8; 32] {
+    let mut e = [0u8; 32];
+    e[0..11].copy_from_slice(&short);
+    e[11] = attr;
+    let hi = ((cluster >> 16) as u16).to_le_bytes();
+    let lo = (cluster as u16).to_le_bytes();
+    e[20..22].copy_from_slice(&hi);
+    e[26..28].copy_from_slice(&lo);
+    e[28..32].copy_from_slice(&size.to_le_bytes());
+    e
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    let start = out.len();
+    out.extend_from_slice(tag);
+    out.extend_from_slice(body);
+    let crc = CoreMediaCodec::crc32_ieee(&out[start..]);
+    out.extend_from_slice(&crc.to_be_bytes());
+}
+
+fn paeth_ref(a: u8, b: u8, c: u8) -> u8 {
+    let ai = a as i32;
+    let bi = b as i32;
+    let ci = c as i32;
+    let p = ai + bi - ci;
+    let pa = (p - ai).abs();
+    let pb = (p - bi).abs();
+    let pc = (p - ci).abs();
+    if pa <= pb && pa <= pc {
+        a
+    } else if pb <= pc {
+        b
+    } else {
+        c
+    }
+}
+
+/// Verifies `wmos_core::shared_stack` integration on ARM64:
+/// 1. Synthetic FAT32 volume (BPB, multi-cluster FAT chain, loop guard, UTF-16LE LFN + 8.3 lookup) via `vfs::mount_and_read_fat32`.
+/// 2. `CoreHttpCodec` GET/POST + RFC 6265 `Cookie:` formatting + case-insensitive headers + bounded chunked decode.
+/// 3. `CoreMediaCodec` PNG `IHDR` + stored-zlib `IDAT` decode exercising all 5 filters (`None`/`Sub`/`Up`/`Average`/`Paeth`).
+/// 4. `CoreMediaCodec` 16-bit PCM `RIFF`/`WAVE` header parse & sample extraction round-trip.
+pub fn arm64_core_stack_v86_selftest() -> bool {
+    // 1. Synthetic FAT32 image: 1 sector/cluster, 1 reserved sector, 1 FAT (1 sector), 10 total sectors.
+    // Layout: LBA 0=BPB, LBA 1=FAT, LBA 2=cluster 2 (root dir), LBA 3..4=cluster 3..4 (chained LFN file),
+    // LBA 5=cluster 5 (subdir), LBA 6=cluster 6 (file in subdir), LBA 7=cluster 7 (cycle loop test).
+    let mut dev = MemBlockDevice {
+        sectors: vec![[0u8; 512]; 10],
+    };
+    {
+        let bpb = &mut dev.sectors[0];
+        bpb[11..13].copy_from_slice(&512u16.to_le_bytes()); // bytes_per_sector
+        bpb[13] = 1; // sectors_per_cluster
+        bpb[14..16].copy_from_slice(&1u16.to_le_bytes()); // reserved_sectors
+        bpb[16] = 1; // num_fats
+        bpb[17..19].copy_from_slice(&0u16.to_le_bytes()); // root_entry_count (0 for FAT32)
+        bpb[19..21].copy_from_slice(&0u16.to_le_bytes()); // total_sectors_16 (0 for FAT32)
+        bpb[22..24].copy_from_slice(&0u16.to_le_bytes()); // fat_size_16 (0 for FAT32)
+        bpb[32..36].copy_from_slice(&10u32.to_le_bytes()); // total_sectors_32
+        bpb[36..40].copy_from_slice(&1u32.to_le_bytes()); // fat_size_32
+        bpb[44..48].copy_from_slice(&2u32.to_le_bytes()); // root_cluster
+        bpb[510] = 0x55;
+        bpb[511] = 0xAA;
+    }
+    {
+        let fat = &mut dev.sectors[1];
+        let set_fat = |buf: &mut [u8; 512], cl: usize, val: u32| {
+            let off = cl * 4;
+            buf[off..off + 4].copy_from_slice(&val.to_le_bytes());
+        };
+        set_fat(fat, 0, 0x0FFF_FFF8);
+        set_fat(fat, 1, 0x0FFF_FFFF);
+        set_fat(fat, 2, 0x0FFF_FFFF); // root dir EOC
+        set_fat(fat, 3, 4); // LFN file continues at cluster 4
+        set_fat(fat, 4, 0x0FFF_FFFF); // LFN file EOC
+        set_fat(fat, 5, 0x0FFF_FFFF); // subdir EOC
+        set_fat(fat, 6, 0x0FFF_FFFF); // subdir file EOC
+        set_fat(fat, 7, 8); // intentional cycle 7 -> 8 -> 7
+        set_fat(fat, 8, 7);
+    }
+
+    // Long file name across 2 LFN entries: "wmos_shared_stack_v86.txt" (25 chars)
+    let long_name = "wmos_shared_stack_v86.txt";
+    let mut name_units: Vec<u16> = long_name.encode_utf16().collect();
+    name_units.push(0x0000);
+    while name_units.len() < 26 {
+        name_units.push(0xFFFF);
+    }
+    let mut lfn1 = [0xFFFFu16; 13];
+    let mut lfn2 = [0xFFFFu16; 13];
+    lfn1.copy_from_slice(&name_units[0..13]);
+    lfn2.copy_from_slice(&name_units[13..26]);
+
+    let short_lfn = *b"WMOSSH~1TXT";
+    let csum = fat32_lfn_csum(&short_lfn);
+    let mut file_payload = vec![b'A'; 512];
+    file_payload.extend_from_slice(b"WMOS-V86-FAT32-CHAIN-OK!");
+    let file_len = file_payload.len() as u32;
+
+    write_fat32_entry(&mut dev.sectors[2], 0, make_fat32_lfn_entry(0x42, &lfn2, csum));
+    write_fat32_entry(&mut dev.sectors[2], 1, make_fat32_lfn_entry(0x01, &lfn1, csum));
+    write_fat32_entry(
+        &mut dev.sectors[2],
+        2,
+        make_fat32_short_entry(short_lfn, 0x20, 3, file_len),
+    );
+    write_fat32_entry(
+        &mut dev.sectors[2],
+        3,
+        make_fat32_short_entry(*b"DOCS       ", 0x10, 5, 0),
+    );
+    dev.sectors[3].copy_from_slice(&file_payload[..512]);
+    let tail = &file_payload[512..];
+    dev.sectors[4][..tail.len()].copy_from_slice(tail);
+
+    let note_bytes = b"ARM64-CORE-FAT32";
+    write_fat32_entry(
+        &mut dev.sectors[5],
+        0,
+        make_fat32_short_entry(*b"NOTE    TXT", 0x20, 6, note_bytes.len() as u32),
+    );
+    dev.sectors[6][..note_bytes.len()].copy_from_slice(note_bytes);
+
+    let vol = match CoreFat32Volume::mount(&dev, 0) {
+        Some(v) => v,
+        None => return false,
+    };
+    if vol.follow_chain(7, 16).is_some() {
+        return false; // cycle must be rejected
+    }
+    if vfs::mount_and_read_fat32(&dev, 0, "/wmos_shared_stack_v86.txt", 4096).as_deref()
+        != Some(file_payload.as_slice())
+    {
+        return false;
+    }
+    if vfs::mount_and_read_fat32(&dev, 0, "/docs/note.txt", 128).as_deref()
+        != Some(note_bytes.as_slice())
+    {
+        return false;
+    }
+    if vfs::mount_and_read_fat32(&dev, 0, "/wmos_shared_stack_v86.txt/sub", 4096).is_some() {
+        return false; // cannot traverse past regular file
+    }
+    // Reject bad BPB signature
+    let mut bad_dev = MemBlockDevice {
+        sectors: vec![[0u8; 512]; 4],
+    };
+    bad_dev.sectors[0][510] = 0x00;
+    if CoreFat32Volume::mount(&bad_dev, 0).is_some() {
+        return false;
+    }
+
+    // 2. HTTP/1.1 GET/POST + RFC 6265 Cookie + case-insensitive headers + chunked decode
+    let get_req = build_http_get_with_cookies(
+        "wmos.local",
+        "/api/v86",
+        &[("sid", "abc123"), ("theme", "glass")],
+    );
+    let get_str = match core::str::from_utf8(&get_req) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    if !get_str.starts_with("GET /api/v86 HTTP/1.1\r\n")
+        || !get_str.contains("Cookie: sid=abc123; theme=glass\r\n")
+    {
+        return false;
+    }
+    let post_req = build_http_post_with_cookies(
+        "wmos.local",
+        "/submit",
+        "application/json",
+        b"{\"ok\":true}",
+        &[("csrf", "xyz")],
+    );
+    let post_str = match core::str::from_utf8(&post_req) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    if !post_str.starts_with("POST /submit HTTP/1.1\r\n")
+        || !post_str.contains("Content-Type: application/json\r\n")
+        || !post_str.contains("Content-Length: 11\r\n")
+        || !post_str.contains("Cookie: csrf=xyz\r\n")
+        || !post_str.ends_with("{\"ok\":true}")
+    {
+        return false;
+    }
+    let chunked_wire = b"HTTP/1.1 200 OK\r\ntRaNsFeR-eNcOdInG: Chunked\r\ncOnTeNt-TyPe: text/plain\r\nSet-Cookie: sid=next; Path=/\r\n\r\n5;ext=1\r\nWMOS-\r\n3\r\nv86\r\n0\r\n\r\n";
+    let (head, body) = match CoreHttpCodec::parse_response(chunked_wire, 64) {
+        Some(pair) => pair,
+        None => return false,
+    };
+    if head.status_code != 200
+        || !head.chunked
+        || head.header("content-type") != Some("text/plain")
+        || head.set_cookies.len() != 1
+        || body != b"WMOS-v86"
+    {
+        return false;
+    }
+    if CoreHttpCodec::decode_chunked_body(b"5\r\nWMOS-\r\n0\r\n\r\n", 4).is_some() {
+        return false; // max_bytes cap must reject
+    }
+
+    // 3. PNG IHDR + stored zlib IDAT decode covering all 5 filters (None, Sub, Up, Average, Paeth)
+    let w = 4usize;
+    let h = 5usize;
+    let bpp = 3usize;
+    let row_bytes = w * bpp;
+    let expected_rgb: Vec<u8> = (0..(h * row_bytes))
+        .map(|i| ((i * 37 + 13) & 0xFF) as u8)
+        .collect();
+    let mut raw_scanlines = Vec::with_capacity(h * (1 + row_bytes));
+    for y in 0..h {
+        let filter = y as u8; // 0=None, 1=Sub, 2=Up, 3=Average, 4=Paeth
+        raw_scanlines.push(filter);
+        let cur = &expected_rgb[y * row_bytes..(y + 1) * row_bytes];
+        for x in 0..row_bytes {
+            let left = if x >= bpp { cur[x - bpp] } else { 0 };
+            let up = if y > 0 {
+                expected_rgb[(y - 1) * row_bytes + x]
+            } else {
+                0
+            };
+            let up_left = if y > 0 && x >= bpp {
+                expected_rgb[(y - 1) * row_bytes + x - bpp]
+            } else {
+                0
+            };
+            let pred = match filter {
+                0 => 0,
+                1 => left,
+                2 => up,
+                3 => (((left as u16) + (up as u16)) / 2) as u8,
+                _ => paeth_ref(left, up, up_left),
+            };
+            raw_scanlines.push(cur[x].wrapping_sub(pred));
+        }
+    }
+    let mut zlib_stream = Vec::with_capacity(2 + 5 + raw_scanlines.len() + 4);
+    zlib_stream.push(0x78); // CMF: CM=8, CINFO=7
+    zlib_stream.push(0x01); // FLG: (0x7801 % 31 == 0)
+    let raw_len = raw_scanlines.len() as u16;
+    zlib_stream.push(0x01); // BFINAL=1, BTYPE=00 (stored)
+    zlib_stream.extend_from_slice(&raw_len.to_le_bytes());
+    zlib_stream.extend_from_slice(&(!raw_len).to_le_bytes());
+    zlib_stream.extend_from_slice(&raw_scanlines);
+    zlib_stream.extend_from_slice(&CoreMediaCodec::adler32(&raw_scanlines).to_be_bytes());
+
+    let mut png = Vec::new();
+    png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&(w as u32).to_be_bytes());
+    ihdr[4..8].copy_from_slice(&(h as u32).to_be_bytes());
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // RGB
+    push_png_chunk(&mut png, b"IHDR", &ihdr);
+    push_png_chunk(&mut png, b"IDAT", &zlib_stream);
+    push_png_chunk(&mut png, b"IEND", &[]);
+
+    let (png_hdr, decoded_rgb) = match decode_png_rgb_stored(&png, 64) {
+        Some(pair) => pair,
+        None => return false,
+    };
+    if png_hdr.width != 4 || png_hdr.height != 5 || decoded_rgb != expected_rgb {
+        return false;
+    }
+    let mut bad_png = png;
+    bad_png[0] = 0x00;
+    if parse_png_header(&bad_png).is_some() {
+        return false;
+    }
+
+    // 4. WAV 16-bit PCM parse & sample extraction round-trip
+    let pcm_in: [i16; 6] = [0, 1234, -5678, 16_384, -32_767, 32_767];
+    let wav = encode_wav_pcm16_mono(&pcm_in, PCM_SAMPLE_RATE);
+    let (wav_hdr, pcm_out) = match parse_wav_pcm16_samples(&wav, 16) {
+        Some(pair) => pair,
+        None => return false,
+    };
+    if wav_hdr.channels != 1
+        || wav_hdr.sample_rate != PCM_SAMPLE_RATE
+        || wav_hdr.bits_per_sample != 16
+        || pcm_out.as_slice() != pcm_in.as_slice()
+    {
+        return false;
+    }
+    if parse_wav_pcm16_samples(&wav[..20], 16).is_some() {
+        return false; // truncated WAV must fail
     }
 
     true

@@ -1082,7 +1082,7 @@ fn draw_hide_kbd_glyph(fb: &mut Framebuffer, x: usize, y: usize, w: usize, h: us
     fb.draw_line_aa(cx, cy + 7, cx + 4, cy + 4, st, col, 244);
 }
 
-/// Self-test for WMOS v85.0.0 Input & OOBE polish: verifies `VirtualKeyboard::update_hover` /
+/// Self-test for WMOS v86.0.0 Input & OOBE polish: verifies `VirtualKeyboard::update_hover` /
 /// `clear_hover` state transitions and `oobe::OobeState` bilingual `zh-CN`/`en-US` step titles.
 #[allow(dead_code)]
 pub fn input_oobe_v68_selftest() -> bool {

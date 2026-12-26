@@ -18,7 +18,7 @@ use crate::gfx::color::Color;
 use crate::gfx::fb::Framebuffer;
 use crate::serial_println;
 
-const MAX_CACHE_ENTRIES: usize = 512;
+pub const GLYPH_LRU_CAPACITY: usize = 512;
 const MAX_GLYPH_DIM: usize = 80;
 const SUB_STEPS: i64 = 6; // Quadratic Bezier integer subdivision segments
 const F2DOT14_ONE: i32 = 16384; // 1.0 in TrueType F2Dot14 fixed-point
@@ -144,15 +144,146 @@ struct FontTables {
     hmtx_len: usize,
 }
 
-struct CachedGlyph {
-    glyph: RasterGlyph,
-    from_cjk: bool,
+/// Cache key for the 512-slot `GlyphLruCache`: `(codepoint, px_size, weight)`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct GlyphCacheKey {
+    pub codepoint: u32,
+    pub px_size: u8,
+    pub weight: u8,
+}
+
+/// Cached rasterized alpha tile stored in `GlyphLruCache` along with LRU age telemetry.
+#[derive(Clone)]
+pub struct CachedGlyphTile {
+    pub glyph: RasterGlyph,
+    pub from_cjk: bool,
+    pub last_used: u64,
+}
+
+/// Telemetry counters reported by `GlyphLruCache`.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct GlyphCacheStats {
+    pub len: usize,
+    pub capacity: usize,
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+}
+
+/// Fixed-capacity 512-slot LRU glyph tile cache keyed by `(codepoint, px_size, weight)`.
+pub struct GlyphLruCache {
+    capacity: usize,
+    clock: u64,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+    slots: Vec<(GlyphCacheKey, CachedGlyphTile)>,
+}
+
+impl GlyphLruCache {
+    /// Creates a new `GlyphLruCache` with capacity `capacity` (clamped to at least 1).
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            capacity: cap,
+            clock: 0,
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+            slots: Vec::with_capacity(cap.min(GLYPH_LRU_CAPACITY)),
+        }
+    }
+
+    #[inline]
+    fn tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    /// Looks up `key`, promoting it to MRU and incrementing `hits` (or `misses` on miss).
+    pub fn get(&mut self, key: GlyphCacheKey) -> Option<&CachedGlyphTile> {
+        let pos = self.slots.iter().position(|(k, _)| *k == key);
+        if let Some(idx) = pos {
+            let stamp = self.tick();
+            self.hits = self.hits.saturating_add(1);
+            let entry = &mut self.slots[idx].1;
+            entry.last_used = stamp;
+            return Some(entry);
+        }
+        self.misses = self.misses.saturating_add(1);
+        None
+    }
+
+    /// Inserts or updates `key`, evicting the least-recently-used slot when full.
+    pub fn insert(&mut self, key: GlyphCacheKey, glyph: RasterGlyph, from_cjk: bool) {
+        let stamp = self.tick();
+        if let Some((_, existing)) = self.slots.iter_mut().find(|(k, _)| *k == key) {
+            existing.glyph = glyph;
+            existing.from_cjk = from_cjk;
+            existing.last_used = stamp;
+            return;
+        }
+        let tile = CachedGlyphTile {
+            glyph,
+            from_cjk,
+            last_used: stamp,
+        };
+        if self.slots.len() >= self.capacity {
+            let mut victim = 0usize;
+            let mut oldest = self.slots[0].1.last_used;
+            for i in 1..self.slots.len() {
+                if self.slots[i].1.last_used < oldest {
+                    oldest = self.slots[i].1.last_used;
+                    victim = i;
+                }
+            }
+            self.slots[victim] = (key, tile);
+            self.evictions = self.evictions.saturating_add(1);
+        } else {
+            self.slots.push((key, tile));
+        }
+    }
+
+    /// Retains only slots matching `pred`.
+    pub fn retain<F>(&mut self, mut pred: F)
+    where
+        F: FnMut(&GlyphCacheKey, &CachedGlyphTile) -> bool,
+    {
+        self.slots.retain(|(k, v)| pred(k, v));
+    }
+
+    #[allow(dead_code)]
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    #[allow(dead_code)]
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    pub fn count_where<F>(&self, mut pred: F) -> usize
+    where
+        F: FnMut(&CachedGlyphTile) -> bool,
+    {
+        self.slots.iter().filter(|(_, v)| pred(v)).count()
+    }
+
+    pub fn stats(&self) -> GlyphCacheStats {
+        GlyphCacheStats {
+            len: self.slots.len(),
+            capacity: self.capacity,
+            hits: self.hits,
+            misses: self.misses,
+            evictions: self.evictions,
+        }
+    }
 }
 
 struct TtfEngine {
     font: Option<FontTables>,
     cjk: Option<FontTables>,
-    cache: Vec<((char, u16), CachedGlyph)>,
+    cache: GlyphLruCache,
 }
 
 impl TtfEngine {
@@ -160,16 +291,17 @@ impl TtfEngine {
         Self {
             font,
             cjk,
-            cache: Vec::new(),
+            cache: GlyphLruCache::new(GLYPH_LRU_CAPACITY),
         }
     }
 
     fn get_glyph_with_source(&mut self, ch: char, px_size: u16) -> Option<(RasterGlyph, bool)> {
-        if let Some((_, cached)) = self
-            .cache
-            .iter()
-            .find(|((c, sz), _)| *c == ch && *sz == px_size)
-        {
+        let key = GlyphCacheKey {
+            codepoint: ch as u32,
+            px_size: px_size.clamp(1, 255) as u8,
+            weight: 0,
+        };
+        if let Some(cached) = self.cache.get(key) {
             return Some((cached.glyph.clone(), cached.from_cjk));
         }
 
@@ -181,6 +313,7 @@ impl TtfEngine {
                     .as_ref()
                     .and_then(|cjk_font| cjk_font.rasterize_char(ch, px_size))
                     .map(|g| (g, true))
+                    .or_else(|| rasterize_gb2312_pack_glyph(ch, px_size))
             } else {
                 None
             }
@@ -189,20 +322,12 @@ impl TtfEngine {
                 .as_ref()
                 .and_then(|cjk_font| cjk_font.rasterize_char(ch, px_size))
                 .map(|g| (g, true))
+                .or_else(|| rasterize_gb2312_pack_glyph(ch, px_size))
         } else {
             None
         }?;
 
-        if self.cache.len() >= MAX_CACHE_ENTRIES {
-            self.cache.remove(0);
-        }
-        self.cache.push((
-            (ch, px_size),
-            CachedGlyph {
-                glyph: resolved.0.clone(),
-                from_cjk: resolved.1,
-            },
-        ));
+        self.cache.insert(key, resolved.0.clone(), resolved.1);
         Some(resolved)
     }
 
@@ -998,7 +1123,7 @@ pub fn init_from_disk() -> Option<TtfInfo> {
         eng.cjk = Some(cjk_tables);
         HAS_CJK_TTF.store(true, Ordering::Release);
         eng.cache
-            .retain(|((c, _), cg)| !is_cjk_codepoint(*c) && !cg.from_cjk);
+            .retain(|k, cg| k.codepoint < 0x2E80 && !cg.from_cjk);
         if let Some(ci) = cjk_meta {
             log_cjk_loaded(&ci);
         }
@@ -1019,7 +1144,7 @@ pub fn load_cjk_from_bytes(path: &str, data: Vec<u8>) -> Result<TtfInfo, &'stati
         eng.cjk = Some(tables);
         HAS_CJK_TTF.store(true, Ordering::Release);
         eng.cache
-            .retain(|((c, _), cg)| !is_cjk_codepoint(*c) && !cg.from_cjk);
+            .retain(|k, cg| k.codepoint < 0x2E80 && !cg.from_cjk);
     }
     Ok(info)
 }
@@ -1028,7 +1153,7 @@ pub fn info() -> Option<TtfInfo> {
     let mut g = Guard::acquire(&TTF);
     let eng = g.inner_mut().as_ref()?;
     let primary = eng.font.as_ref()?;
-    let primary_cached = eng.cache.iter().filter(|(_, cg)| !cg.from_cjk).count();
+    let primary_cached = eng.cache.count_where(|cg| !cg.from_cjk);
     Some(primary.info(primary_cached))
 }
 
@@ -1037,8 +1162,43 @@ pub fn cjk_info() -> Option<TtfInfo> {
     let mut g = Guard::acquire(&TTF);
     let eng = g.inner_mut().as_ref()?;
     let cjk = eng.cjk.as_ref()?;
-    let cjk_cached = eng.cache.iter().filter(|(_, cg)| cg.from_cjk).count();
+    let cjk_cached = eng.cache.count_where(|cg| cg.from_cjk);
     Some(cjk.info(cjk_cached))
+}
+
+/// Returns telemetry stats `(len, capacity, hits, misses, evictions)` for the global `GlyphLruCache`.
+#[allow(dead_code)]
+pub fn glyph_cache_stats() -> GlyphCacheStats {
+    let mut g = Guard::acquire(&TTF);
+    if let Some(eng) = g.inner_mut().as_ref() {
+        eng.cache.stats()
+    } else {
+        GlyphCacheStats {
+            len: 0,
+            capacity: GLYPH_LRU_CAPACITY,
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+        }
+    }
+}
+
+fn rasterize_gb2312_pack_glyph(ch: char, px_size: u16) -> Option<(RasterGlyph, bool)> {
+    let target = cjk_scaled_size(px_size);
+    let alpha = crate::gfx::font_cjk::gb2312_lookup_scaled(ch, target)?;
+    let adv = cjk_scaled_advance(px_size);
+    let offset_y = ((px_size as i32) - (target as i32)) / 2;
+    Some((
+        RasterGlyph {
+            width: target,
+            height: target,
+            offset_x: 0,
+            offset_y,
+            advance: adv,
+            alpha,
+        },
+        true,
+    ))
 }
 
 #[allow(dead_code)]
@@ -1218,8 +1378,8 @@ pub fn draw_str(
         if pen_x >= limit_x {
             break;
         }
-        // Lock-free CJK fast path when no CJK TrueType font is installed (avoids spinlock + cmap miss per char)
-        if !cjk_ttf && (ch as u32) >= 0x2E80 {
+        // Lock-free CJK fast path when no CJK TrueType font or GB2312 pack is installed
+        if !cjk_ttf && !crate::gfx::font_cjk::has_gb2312_pack() && (ch as u32) >= 0x2E80 {
             if let Some(cjk_bits) = crate::gfx::font_cjk::glyph_12x12(ch) {
                 let adv = draw_cjk_12x12_aa(fb, pen_x, y, cjk_bits, px_size, color, None, limit_x);
                 if adv == 0 {
@@ -1329,7 +1489,7 @@ pub fn draw_str_shadowed(
         if pen_x >= limit_x {
             break;
         }
-        if !cjk_ttf && (ch as u32) >= 0x2E80 {
+        if !cjk_ttf && !crate::gfx::font_cjk::has_gb2312_pack() && (ch as u32) >= 0x2E80 {
             if let Some(cjk_bits) = crate::gfx::font_cjk::glyph_12x12(ch) {
                 let adv = draw_cjk_12x12_aa(fb, pen_x, y, cjk_bits, px_size, color, Some(sa), limit_x);
                 if adv == 0 {
@@ -1774,4 +1934,175 @@ pub fn ttf_v62_selftest() -> bool {
     }
     let _ = draw_str_shadowed(&mut fb, 62, 22, "EDGE", 16, Color::rgb(255, 255, 255), 140, 8);
     true
+}
+
+/// Self-test for WMOS v86.0.0: `WMFNT2` GB2312-80 compact font pack parsing, O(log n) binary search,
+/// 2-bpp alpha unpacking & integer scaling, optional VFS pack verification, and 512-slot `GlyphLruCache`
+/// hit/miss counters, LRU promotion, and eviction.
+#[allow(dead_code)]
+pub fn gb2312_lru_font_v86_selftest() -> bool {
+    use crate::gfx::font_cjk::{
+        build_synthetic_wmfnt2, scale_alpha_16x16, unpack_alpha_16x16, Gb2312FontPack,
+        GB2312_FONT_PATHS, GB2312_FULL_COUNT, WMFNT2_GLYPH_BYTES,
+    };
+
+    // 1. Build & parse synthetic WMFNT2 buffer covering L1 + L2 Hanzi with all 4 2-bpp levels
+    let mut tile_a = [0u8; WMFNT2_GLYPH_BYTES];
+    tile_a[0] = 0b11_10_01_00; // pixels 0..4 => levels 0,1,2,3 => alpha 0,85,170,255
+    tile_a[1] = 0xFF;
+    let mut tile_b = [0x55u8; WMFNT2_GLYPH_BYTES];
+    tile_b[0] = 0xAA;
+    let entries: [(u32, [u8; WMFNT2_GLYPH_BYTES]); 8] = [
+        ('一' as u32, tile_a),
+        ('中' as u32, tile_b),
+        ('国' as u32, tile_a),
+        ('爨' as u32, tile_b),
+        ('的' as u32, tile_a),
+        ('饕' as u32, tile_b),
+        ('齄' as u32, tile_a),
+        ('龌' as u32, tile_b),
+    ];
+    let raw = build_synthetic_wmfnt2(&entries);
+    let Some(pack) = Gb2312FontPack::parse(raw.clone()) else {
+        return false;
+    };
+    if pack.glyph_count() != 8 || pack.glyph_w() != 16 || pack.glyph_h() != 16 || pack.bpp() != 2 {
+        return false;
+    }
+
+    // O(log n) lookup hits & misses
+    for &(cp, _) in &entries {
+        let Some(ch) = char::from_u32(cp) else {
+            return false;
+        };
+        if pack.lookup_index(ch).is_none() || pack.glyph_alpha_16x16(ch).is_none() {
+            return false;
+        }
+    }
+    if pack.lookup_index('A').is_some()
+        || pack.lookup_index('\u{4E01}').is_some()
+        || pack.lookup_index('\u{9F98}').is_some()
+    {
+        return false;
+    }
+
+    // Exact 2-bpp unpack and integer scaling checks
+    let alpha_a = unpack_alpha_16x16(&tile_a);
+    if alpha_a[0] != 0 || alpha_a[1] != 85 || alpha_a[2] != 170 || alpha_a[3] != 255 {
+        return false;
+    }
+    if scale_alpha_16x16(&alpha_a, 12).len() != 144
+        || scale_alpha_16x16(&alpha_a, 16).len() != 256
+        || scale_alpha_16x16(&alpha_a, 24).len() != 576
+    {
+        return false;
+    }
+
+    // Malformed buffers must be rejected (bad magic, bad CRC32, unsorted index)
+    let mut bad_magic = raw.clone();
+    bad_magic[0] = b'X';
+    if Gb2312FontPack::parse(bad_magic).is_some() {
+        return false;
+    }
+    let mut bad_crc = raw.clone();
+    let last = bad_crc.len() - 1;
+    bad_crc[last] ^= 0x5A;
+    if Gb2312FontPack::parse(bad_crc).is_some() {
+        return false;
+    }
+    let mut bad_order = raw;
+    // Swap index[0] and index[1] and recompute CRC32 so order validation specifically triggers
+    let i0 = 24usize;
+    let i1 = 28usize;
+    for b in 0..4 {
+        bad_order.swap(i0 + b, i1 + b);
+    }
+    let body_len = bad_order.len() - 4;
+    let new_crc = crate::gfx::font_cjk::wmfnt2_crc32(&bad_order[..body_len]);
+    bad_order[body_len..].copy_from_slice(&new_crc.to_le_bytes());
+    if Gb2312FontPack::parse(bad_order).is_some() {
+        return false;
+    }
+
+    // 2. Verify `/fonts/gb2312_6763.wmfnt` if present on VFS (fail if malformed, gracefully skip if absent)
+    for &vfs_path in &GB2312_FONT_PATHS {
+        match Gb2312FontPack::try_load_path(vfs_path) {
+            Err(_) => return false,
+            Ok(Some(vfs_pack)) => {
+                if vfs_pack.glyph_count() != GB2312_FULL_COUNT {
+                    return false;
+                }
+                for ch in ['一', '中', '国', '的', '齄', '龌', '爨', '饕'] {
+                    let Some(tile) = vfs_pack.lookup_packed(ch) else {
+                        return false;
+                    };
+                    if !tile.iter().any(|&b| b != 0) {
+                        return false;
+                    }
+                }
+            }
+            Ok(None) => {}
+        }
+    }
+
+    // 3. Test 512-slot GlyphLruCache: hit/miss counters, 3-tuple key, LRU promotion & eviction
+    let mut lru = GlyphLruCache::new(GLYPH_LRU_CAPACITY);
+    let mk_glyph = |tag: u8| RasterGlyph {
+        width: 1,
+        height: 1,
+        offset_x: 0,
+        offset_y: 0,
+        advance: 16,
+        alpha: vec![tag],
+    };
+
+    let k0 = GlyphCacheKey { codepoint: 0x4E00, px_size: 16, weight: 0 };
+    if lru.get(k0).is_some() {
+        return false;
+    }
+    if lru.stats().misses != 1 || lru.stats().hits != 0 {
+        return false;
+    }
+
+    // Fill all 512 slots with distinct codepoints
+    for i in 0..GLYPH_LRU_CAPACITY {
+        let k = GlyphCacheKey {
+            codepoint: 0x4E00 + i as u32,
+            px_size: 16,
+            weight: 0,
+        };
+        lru.insert(k, mk_glyph((i & 0xFF) as u8), true);
+    }
+    if lru.len() != GLYPH_LRU_CAPACITY || lru.stats().evictions != 0 {
+        return false;
+    }
+
+    // Promote entry 0 to MRU so entry 1 becomes LRU victim
+    if lru.get(k0).is_none() || lru.stats().hits != 1 {
+        return false;
+    }
+
+    // Distinct px_size and weight must miss even for same codepoint
+    let k0_bold = GlyphCacheKey { codepoint: 0x4E00, px_size: 16, weight: 1 };
+    let k0_24 = GlyphCacheKey { codepoint: 0x4E00, px_size: 24, weight: 0 };
+    if lru.get(k0_bold).is_some() || lru.get(k0_24).is_some() {
+        return false;
+    }
+
+    // Insert 2 new entries -> evicts entry 1 and entry 2, retains promoted entry 0
+    let k_new1 = GlyphCacheKey { codepoint: 0x4E00 + 512, px_size: 16, weight: 0 };
+    let k_new2 = GlyphCacheKey { codepoint: 0x4E00 + 513, px_size: 16, weight: 0 };
+    lru.insert(k_new1, mk_glyph(0xEE), true);
+    lru.insert(k_new2, mk_glyph(0xEF), true);
+    let st = lru.stats();
+    if st.len != GLYPH_LRU_CAPACITY || st.evictions != 2 {
+        return false;
+    }
+
+    let k1 = GlyphCacheKey { codepoint: 0x4E01, px_size: 16, weight: 0 };
+    if lru.get(k1).is_some() || lru.get(k0).is_none() {
+        return false;
+    }
+    let final_stats = lru.stats();
+    final_stats.hits == 2 && final_stats.misses == 4 && final_stats.evictions == 2
 }

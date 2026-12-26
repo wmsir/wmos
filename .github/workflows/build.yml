@@ -20,7 +20,7 @@ jobs:
       - name: Install build and virtualization tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y xorriso mtools gdisk e2fsprogs cpio zstd xz-utils squashfs-tools qemu-utils qemu-system-x86 qemu-system-arm binutils-aarch64-linux-gnu ovmf build-essential openssl unzip python3 ffmpeg libjpeg-turbo-progs fonts-dejavu-core
+          sudo apt-get install -y xorriso mtools gdisk e2fsprogs cpio zstd xz-utils squashfs-tools qemu-utils qemu-system-x86 qemu-system-arm qemu-efi-aarch64 binutils-aarch64-linux-gnu ovmf build-essential openssl unzip python3 ffmpeg libjpeg-turbo-progs fonts-dejavu-core fonts-wqy-microhei
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -83,7 +83,9 @@ jobs:
       - name: Verify Python tooling and SDK syntax
         run: |
           python3 --version
-          python3 -m py_compile tools/wmos_agent_sdk.py tools/wmos_chat_relay.py tools/wmos_superdevice.py tools/wmos_cloud_sync.py tools/wmos_secureboot_sign.py tools/wmos_sdk.py tools/wmos_appstore.py tools/wmos_mdm_server.py tools/wmos_fuzz_suite.py tools/wmos_fw_pack.py tools/wmos_agent_appliance.py tools/wmos_signage_fleet.py tools/wmos_devkit_sim.py tools/wmos_cloud_ops.py tools/wmos_uefi_submission.py tools/wmos_dap_bridge.py tools/wmos_ui_designer.py tools/wmos_pdu_burnin.py tools/wmos_oss_certify.py tools/wmos_redteam_audit.py tools/wmos_installer_gui.py tools/wmos_factory_provision.py tools/wmos_pkg_repo.py tools/wmos_dualboot_assistant.py tools/wmos_bench_suite.py tools/wmos_enterprise_ops.py tools/wmos_build_chromium_vm.py tools/wmos_pack_linux_fw.py tools/wmos_uefi_authenticode.py tools/wmos_prod_cloud_ha.py tools/wmos_ntfs_powerloss_burnin.py tools/wmos_msft_uefi_ca_kit.py tools/wmos_chromium_bundle_mgr.py
+          python3 -m py_compile tools/wmos_agent_sdk.py tools/wmos_chat_relay.py tools/wmos_superdevice.py tools/wmos_cloud_sync.py tools/wmos_secureboot_sign.py tools/wmos_sdk.py tools/wmos_appstore.py tools/wmos_mdm_server.py tools/wmos_fuzz_suite.py tools/wmos_fw_pack.py tools/wmos_agent_appliance.py tools/wmos_signage_fleet.py tools/wmos_devkit_sim.py tools/wmos_cloud_ops.py tools/wmos_uefi_submission.py tools/wmos_dap_bridge.py tools/wmos_ui_designer.py tools/wmos_pdu_burnin.py tools/wmos_oss_certify.py tools/wmos_redteam_audit.py tools/wmos_installer_gui.py tools/wmos_factory_provision.py tools/wmos_pkg_repo.py tools/wmos_dualboot_assistant.py tools/wmos_bench_suite.py tools/wmos_enterprise_ops.py tools/wmos_build_chromium_vm.py tools/wmos_pack_linux_fw.py tools/wmos_uefi_authenticode.py tools/wmos_prod_cloud_ha.py tools/wmos_ntfs_powerloss_burnin.py tools/wmos_msft_uefi_ca_kit.py tools/wmos_chromium_bundle_mgr.py tools/wmos_arm64_uefi_builder.py tools/wmos_pack_gb2312_font.py
+          python3 tools/wmos_arm64_uefi_builder.py --self-test | tee /tmp/arm64_uefi_selftest.log && grep -qF "WMOS_ARM64_UEFI_BUILDER_SELFTEST_PASS" /tmp/arm64_uefi_selftest.log
+          python3 tools/wmos_pack_gb2312_font.py --self-test | tee /tmp/gb2312_font_selftest.log && grep -qF "WMOS_GB2312_FONT_PACK_SELFTEST_PASS" /tmp/gb2312_font_selftest.log
           python3 tools/wmos_build_chromium_vm.py --self-test | tee /tmp/chromium_vm_selftest.log && grep -qF "WMOS_CHROMIUM_VM_BUILDER_SELFTEST_PASS" /tmp/chromium_vm_selftest.log
           python3 tools/wmos_chromium_bundle_mgr.py --self-test | tee /tmp/chromium_bundle_selftest.log && grep -qF "WMOS_CHROMIUM_BUNDLE_MGR_SELFTEST_PASS" /tmp/chromium_bundle_selftest.log
           python3 tools/wmos_pack_linux_fw.py --self-test | tee /tmp/linux_fw_pack_selftest.log && grep -qF "WMOS_LINUX_FW_PACK_SELFTEST_PASS" /tmp/linux_fw_pack_selftest.log
@@ -113,6 +115,8 @@ jobs:
             dist/WMOS-Launcher.apk
             dist/wmos-aarch64.bin
             dist/wmos-aarch64-avf.tar.gz
+            dist/wmos-arm64.img
+            dist/wmos-arm64.iso
             dist/wmos-android-kit.tar.gz
             dist/wmos-pc-installer-kit.tar.gz
             dist/wmos_flash_usb.ps1
@@ -134,6 +138,7 @@ jobs:
             dist/qemu-microvm.log
             dist/qemu-microvm-rootfs.log
             dist/qemu-aarch64.log
+            dist/qemu-arm64-uefi.log
             dist/oss-cert-report.json
             dist/oss-cert-report.md
             dist/bench-report.json
@@ -163,6 +168,8 @@ jobs:
             dist/WMOS-Launcher.apk
             dist/wmos-aarch64.bin
             dist/wmos-aarch64-avf.tar.gz
+            dist/wmos-arm64.img
+            dist/wmos-arm64.iso
             dist/wmos-android-kit.tar.gz
             dist/wmos-pc-installer-kit.tar.gz
             dist/wmos_flash_usb.ps1

@@ -13,6 +13,7 @@ pub mod hal;
 pub mod net_proto;
 pub mod pinyin_ime;
 pub mod ringbuf;
+pub mod shared_stack;
 pub mod tar_vfs;
 pub mod unified_suite;
 

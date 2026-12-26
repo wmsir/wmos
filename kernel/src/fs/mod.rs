@@ -3,6 +3,7 @@ pub mod exfat;
 pub mod ext4;
 pub mod fat32;
 pub mod fsck;
+pub mod home_sync;
 pub mod hotpath;
 pub mod procfs;
 pub mod snapshot;

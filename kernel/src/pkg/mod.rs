@@ -202,7 +202,7 @@ pub const CATALOG: [PkgSpec; 13] = [
         bundle_name: "Calendar.app",
         display_name: "Calendar & Reminders",
         display_name_zh: "日历与提醒 Calendar",
-        version: "85.0.0",
+        version: "86.0.0",
         category: "Productivity",
         size_kb: 24,
         description: "Apple-style calendar, persistent reminders & Dynamic Island focus timer",

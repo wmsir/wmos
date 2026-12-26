@@ -1235,7 +1235,7 @@ pub fn pagecache_selftest() -> bool {
 }
 
 // ============================================================================
-// v85.0.0 Pillar 1b: 2 GiB RAM-Proportional 16-Stripe Sharded Unified Page Cache
+// v86.0.0 Pillar 1b: 2 GiB RAM-Proportional 16-Stripe Sharded Unified Page Cache
 // ============================================================================
 
 /// Computes the RAM-proportional unified page-cache capacity in 4 KiB pages.
@@ -2425,7 +2425,7 @@ fn selftest_v81_sharded_readahead_watermark_and_crc32() -> bool {
     true
 }
 
-/// Runs the v85.0.0 Pillar 1b self-test suite validating:
+/// Runs the v86.0.0 Pillar 1b self-test suite validating:
 /// (a) 2 GiB RAM-proportional page-cache scaling (`256 MiB -> 16 GiB -> 64 GiB = 524,288 pages`),
 /// (b) 16-stripe sharded `ShardedUnifiedPageCache` adaptive read-ahead (`4 -> 64` pages),
 ///     dirty high/low watermark block-elevator writeback, and CRC-32 bit-rot detection, and

@@ -323,7 +323,7 @@ pub fn editor_v70_selftest_status() -> (bool, bool) {
 }
 
 // ============================================================================
-// Wave 2 (`v85.0.0`) Stateful App Engines (Pure-Integer, Zero-Float, `#![no_std]`)
+// Wave 2 (`v86.0.0`) Stateful App Engines (Pure-Integer, Zero-Float, `#![no_std]`)
 // ============================================================================
 
 #[inline]
@@ -3144,7 +3144,7 @@ fn draw_editor_pane(
 }
 
 // ============================================================================
-// Wave 2 (`v85.0.0`) 6 New Apple Liquid Glass App Renderers
+// Wave 2 (`v86.0.0`) 6 New Apple Liquid Glass App Renderers
 // ============================================================================
 
 fn draw_calculator_pane(
@@ -6073,13 +6073,13 @@ pub fn apps_ui_selftest() -> bool {
     EDITOR_SELFTEST_RENDER_OK.store(false, Ordering::Relaxed);
 
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v85.0.0)",
+        "[wmos-arm64] boot ok (v86.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v85.0.0",
+        version: "v86.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -6270,7 +6270,7 @@ pub fn verify_rounded_corner_clip_selftest() -> bool {
 
     let lines: [&str; 2] = ["[wmos-arm64] clip check", "ready"];
     let view = ArmShellView {
-        version: "v85.0.0",
+        version: "v86.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::TextEditor,
         el: 1,
@@ -6337,7 +6337,7 @@ pub fn verify_rounded_corner_clip_selftest() -> bool {
 pub fn verify_glass_themes_selftest() -> bool {
     let lines: [&str; 2] = ["[wmos-arm64] theme check", "Liquid Glass v73"];
     let view = ArmShellView {
-        version: "v85.0.0",
+        version: "v86.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -6383,7 +6383,7 @@ pub fn verify_glass_themes_selftest() -> bool {
     restored && hashes[0] != hashes[1] && hashes[1] != hashes[2] && hashes[0] != hashes[2]
 }
 
-/// Wave 2 (`v85.0.0`) Self-Test: verifies all 6 new interactive Apple Liquid Glass apps
+/// Wave 2 (`v86.0.0`) Self-Test: verifies all 6 new interactive Apple Liquid Glass apps
 /// (`Calculator`, `Calendar`, `Notes`, `Settings`, `Browser`, `MediaPlayer`) across logic APIs
 /// and multi-form-factor rendering on static `.bss` `SELFTEST_FB` (`320x240`), asserting non-zero
 /// luminance variance, distinct rendered frames, rounded-corner clipping, and zero panics.
@@ -6444,12 +6444,12 @@ pub fn apps_v75_selftest() -> bool {
 
     // 6. Render ALL 6 new apps onto static `SELFTEST_FB` (`320x240`) & check pixel stats + uniqueness
     let lines: [&str; 3] = [
-        "[wmos-arm64] boot ok (v85.0.0)",
+        "[wmos-arm64] boot ok (v86.0.0)",
         "[wmos-arm64] 10-app Liquid Glass suite ready",
         "wmos-arm64> apps_v75_selftest",
     ];
     let mut view = ArmShellView {
-        version: "v85.0.0",
+        version: "v86.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Calculator,
         el: 1,
@@ -6554,7 +6554,7 @@ pub fn apps_v75_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 3 (`v85.0.0`) Dual-Arch 24-App Commercial Suite Integration (`wmos-core`)
+// Wave 3 (`v86.0.0`) Dual-Arch 24-App Commercial Suite Integration (`wmos-core`)
 // ============================================================================
 
 static UNIFIED_SUITE_LOCK: AtomicBool = AtomicBool::new(false);
@@ -6852,7 +6852,7 @@ pub fn render_unified_app_scene(
     render_unified_app_scene_canvas(&mut canvas, rect, app, form);
 }
 
-/// Wave 3 (`v85.0.0`) Self-Test: verifies `wmos_core::unified_suite::unified_suite_core_selftest()`,
+/// Wave 3 (`v86.0.0`) Self-Test: verifies `wmos_core::unified_suite::unified_suite_core_selftest()`,
 /// dispatches live interactive commands across Mail, HomeIoT, Chat, and AppStore, and rasterizes
 /// all 24 `UnifiedAppId::ALL` apps across Desktop, Tablet, and Phone into `SELFTEST_FB` (`320x240`),
 /// verifying non-zero distinct rendered pixel checksums for every app and form factor.
@@ -6937,7 +6937,7 @@ pub fn unified_24apps_v83_selftest() -> bool {
     // then restore `None` so default Overview / legacy `ArmActiveApp` rendering is untouched.
     let lines: [&str; 2] = ["[wmos-arm64] unified 24-app suite ok", "ready"];
     let view = ArmShellView {
-        version: "v85.0.0",
+        version: "v86.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,

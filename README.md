@@ -1,6 +1,6 @@
-# WMOS (`v85.0.0` — Ring-3 `FXSAVE64` SIMD Isolation + Shared `musl 1.2.5` + Win64 ABI/UNWIND & Android AXML/Dalvik Exceptions + `IA32_PAT` WC Framebuffer & xHCI `USBLEGSUP` 3-Tier Hub Enumeration) — Dual-Arch Universal Commercial OS
+# WMOS (`v86.0.0` — ARM64 UEFI `BOOTAA64.EFI` Dual Images + `wmos-core` Shared FAT32/HTTP/Media Stack + Full GB2312 6,763-Hanzi Font Pack & 512-Slot Glyph LRU + `/Users/wmos` Persistent Home Sync) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v85.0.0` 落地用户态 SIMD 隔离、动态 `musl`、跨生态二进制 ABI 与裸金属显示/USB 硬件升级**：新增 16 字节对齐 `Ring3FxSaveArea`（`FXSAVE64`/`FXRSTOR64`）用户态 SSE/x87 上下文隔离与随盘共享 `musl 1.2.5` 运行时（`/lib/ld-musl-x86_64.so.1`）；Win64 Wine 补齐 `GS_BASE` TEB 守卫、MS-x64↔SysV 跳板与 PE32+ `.pdata`/`.xdata` `UNWIND_INFO` 解析，Android 容器新增二进制 `AXML`/`resources.arsc` 解析与 Dalvik 数组/异常展开；裸金属显示新增 `IA32_PAT` `PA4=WC` 页表重映射与 64 字节展开 `sfence` 扫描线刷新；xHCI 新增 `CapID=1` `USBLEGSUP` BIOS→OS 交接与三级 USB 2.0/3.0 Hub 20-bit `Route String` 级联枚举；`wmos_pack_linux_fw.py` 支持 `--harvest-upstream` 上游微码收割与覆盖率报告；完整继承 `v84.0.0` 异步非阻塞浏览器、跨生态桌面活窗口、Photo Booth 与 TCP `:631` IPP/2.0 打印及 `WMOS-Launcher.apk v85.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v86.0.0` 落地标准 ARM64 UEFI 可启动双镜像、跨架构协议下沉、全量 6,763 汉字字库与个人目录自动持久化**：新增 `tools/wmos_arm64_uefi_builder.py` 与 `kernel-aarch64/src/uefi_boot.rs` 产出通过 UEFI CA 2023 10/10 审计的 `PE32+` `BOOTAA64.EFI`、GPT+FAT32 `dist/wmos-arm64.img` 与 El Torito `0xEF` `dist/wmos-arm64.iso`（CI 升级为 **9 阶段 QEMU 校验**含 `AAVMF` 实机启动，发布 **`20` 项 GitHub Release 资产**）；`wmos-core::shared_stack` 下沉 `#![forbid(unsafe_code)]` 的 `CoreFat32Volume`、`CoreHttpCodec` 与 `CoreMediaCodec`（PNG/WAV）接入 `kernel-aarch64`；新增 `tools/wmos_pack_gb2312_font.py` 全量 GB2312 6,763 汉字 `WMFNT2` 字库包与 512 槽 `GlyphLruCache`；新增 `kernel/src/fs/home_sync.rs` 实现 `/Users/wmos`（兼容 `/home/wmos` 别名）自动持久化同步与 Live ISO 只读横幅检测；完整继承 `v84`–`v85` 并包含 `WMOS-Launcher.apk v86.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v85.0.0`：Ring-3 `FXSAVE64` / 动态 `musl`、Win64 ABI/Android AXML 异常展开、`IA32_PAT` WC 帧缓冲与 xHCI USB 集线器级联）
+## 核心特性（`v86.0.0`：ARM64 UEFI `BOOTAA64.EFI` 双镜像、`wmos-core` 协议下沉、GB2312 6,763 字库与 `/Users/wmos` 自动持久化）
 
-- **Ring-3 `FXSAVE64`/`FXRSTOR64` 隔离、共享 `musl 1.2.5` 与跨生态二进制 ABI 升级（`v85.0.0` 新增，`kernel/src/arch/cpu.rs`、`kernel/src/user/{proc,r3sched,compat_win,pe_apk}.rs`、`scripts/build-images.sh`）**：
+- **ARM64 UEFI `BOOTAA64.EFI` 双镜像与 `wmos-core::shared_stack` 跨架构下沉（`v86.0.0` 新增，`tools/wmos_arm64_uefi_builder.py`、`kernel-aarch64/src/{uefi_boot,vfs,net_audio}.rs`、`wmos-core/src/shared_stack.rs`）**：
+  - 产出 `PE32+` `0xAA64` `.sbat` `BOOTAA64.EFI`、GPT+FAT32 `dist/wmos-arm64.img` 与 El Torito `0xEF` `dist/wmos-arm64.iso`，CI 第 9 阶段通过 `qemu-system-aarch64 -M virt` `AAVMF` 实机启动并发布 **20 项 Release 资产**；在 `#![forbid(unsafe_code)]` 下实现共享 `CoreFat32Volume`、`CoreHttpCodec` 与 `CoreMediaCodec`（PNG/WAV）接入 ARM64（新增 `[wmos-arm64] uefi_core_v86` 聚合自检）。
+- **全量 GB2312 6,763 汉字 `WMFNT2` 字库、512 槽 LRU 缓存与 `/Users/wmos` 自动持久化（`v86.0.0` 新增，`tools/wmos_pack_gb2312_font.py`、`kernel/src/gfx/{font_cjk,ttf}.rs`、`kernel/src/fs/home_sync.rs`、`docs/DESIGN.md`）**：
+  - 随盘内置 `/fonts/gb2312_6763.wmfnt`（459,912 字节，`16×16` 2-bit AA，O(log n) 二分检索）与 512 槽 `GlyphLruCache`；新增 `WMHOME86` 持久化清单支持 `/Users/wmos`（兼容 `/home/wmos`）跨重启同步与 Live ISO 只读横幅检测（新增 `h35_v86` 聚合自检），并全面刷新 `DESIGN.md` 第 6/7 节至 `v86.0.0`。
+
+- **Ring-3 `FXSAVE64`/`FXRSTOR64` 隔离、共享 `musl 1.2.5` 与跨生态二进制 ABI 升级（`v85.0.0`，`kernel/src/arch/cpu.rs`、`kernel/src/user/{proc,r3sched,compat_win,pe_apk}.rs`、`scripts/build-images.sh`）**：
   - 16 字节对齐 `Ring3FxSaveArea([u8; 512])` 零内核浮点保存/恢复每进程用户态 SSE/x87 上下文；随盘内置基线 `x86-64-v1` 共享 `musl 1.2.5`（`/lib/ld-musl-x86_64.so.1` 与 `/bin/musl_dyn_app.elf`）；Win64 Wine 新增 `GS_BASE` TEB 守卫、MS-x64↔SysV 跳板与 `.pdata`/`.xdata` `UNWIND_INFO`；Android 新增二进制 `AXML`/`resources.arsc` 与 Dalvik 数组/`try_item` 异常展开。
 - **裸金属 `IA32_PAT` WC 帧缓冲加速、xHCI `USBLEGSUP` 交接与三级 Hub 枚举（`v85.0.0` 新增，`kernel/src/mem/vmm.rs`、`kernel/src/gfx/fb.rs`、`kernel/src/drivers/xhci.rs`、`tools/wmos_pack_linux_fw.py`）**：
   - `IA32_PAT` (`0x277`) 将 `PA4` 编程为 `WC (0x01)` 并提供 64 字节展开 `sfence` 扫描线刷新；xHCI 在 `HCRST` 前执行 `CapID=1` `USBLEGSUP` BIOS→OS 信号量交接并支持 20-bit `Route String` 三级 USB 2.0/3.0 Hub Class (`0x09`) 级联枚举（新增 `h34_v85` 聚合自检）；`wmos_pack_linux_fw.py` 支持 `--harvest-upstream` 与 `--coverage-report`。

@@ -422,7 +422,7 @@ fn verify_musl_pt_interp_resolution() -> bool {
     )
 }
 
-/// Boot self-test (`v85.0.0` H1) verifying 16-byte-aligned Ring-3 `FXSAVE64`/`FXRSTOR64`
+/// Boot self-test (`v86.0.0` H1) verifying 16-byte-aligned Ring-3 `FXSAVE64`/`FXRSTOR64`
 /// default state, live hardware `XMM0`/`XMM1` isolation between two simulated thread contexts,
 /// and `musl 1.2.5` `PT_INTERP` sysroot resolution (`ld-musl-x86_64.so.1`).
 #[allow(dead_code)]

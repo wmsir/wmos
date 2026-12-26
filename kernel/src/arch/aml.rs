@@ -3978,7 +3978,7 @@ fn emit_string_literal(out: &mut Vec<u8>, s: &str) {
     out.push(0);
 }
 
-/// Self-test for WMOS v85.0.0 retail brand laptop DSDT dialect, `_OSI` OS-identification spoofing,
+/// Self-test for WMOS v86.0.0 retail brand laptop DSDT dialect, `_OSI` OS-identification spoofing,
 /// `_REG(SpaceId, 1)` automatic attachment execution, `Mutex`/`Acquire`/`Release`,
 /// `ToInteger`/`ToHexString`/`ToBuffer`/`Concatenate`/`SizeOf`/`Mid`, and Intel/AMD `LPS0` `_DSM`
 /// (`c4eb40a0-6cd2-11e2-bcfd-0800200c9a66` Functions `0/3/5/6/4`) Modern Standby PEP sequence.

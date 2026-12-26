@@ -1613,34 +1613,58 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **裸金属 `IA32_PAT` Write-Combining 帧缓冲加速、xHCI `USBLEGSUP` 交接与三级 USB Hub 级联枚举（[kernel/src/mem/vmm.rs](../kernel/src/mem/vmm.rs)、[kernel/src/gfx/fb.rs](../kernel/src/gfx/fb.rs)、[kernel/src/drivers/xhci.rs](../kernel/src/drivers/xhci.rs)、[tools/wmos_pack_linux_fw.py](../tools/wmos_pack_linux_fw.py)）**：
   - `vmm.rs` 编程 `IA32_PAT` MSR (`0x277`) 将 `PA4` 设为 `WC (0x01)` 并提供 `remap_range_write_combining`，`fb.rs` 实现 `enable_framebuffer_wc` 与 64 字节展开 `copy_scanline_wc_64b` + `sfence`（新增 `pat_wc_fb_v85_selftest()`）；`xhci.rs` 在 `HCRST` 前执行 `CapID=1` `USBLEGSUP` BIOS→OS 信号量交接与 `USBLEGCTLSTS` SMI 清除，并实现 20-bit `Route String` 三级 USB 2.0/3.0 Hub Class (`0x09`) 级联枚举（新增 `xhci_handoff_hub_v85_selftest()` 与 `h34_v85` 聚合自检）；`wmos_pack_linux_fw.py` 新增 `--harvest-upstream` 与 `--coverage-report`。
 
+### 5.88 ARM64 UEFI `BOOTAA64.EFI` 双镜像启动、`wmos-core` 跨架构协议下沉、GB2312 6,763 字库与 `/Users/wmos` 自动持久化（`v86.0.0`）
+
+- **`/Users/wmos` 自动持久化配置引擎（`v86.0.0`，[kernel/src/fs/home_sync.rs](../kernel/src/fs/home_sync.rs)、[kernel/src/fs/mod.rs](../kernel/src/fs/mod.rs)）**：
+  - 新增纯 Rust `#![no_std]` 模块 `home_sync.rs`，实现 `WMHOME86` 二进制清单格式（8 字节魔数 `b"WMHOME86"`、`version: u16`、`flags: u16`、`sequence: u64`、`entry_count: u32`、条目列表与尾部 IEEE 802.3 CRC-32 校验和）。
+  - `ProfileCategory` 覆盖 6 类用户数据：`Bookmarks`、`Cookies`、`Settings`、`Notes`、`Documents`、`WifiProfiles`；`normalize_home_path()` 与 `to_legacy_home_alias()` 双向归一化 `/home/wmos/...` ↔ `/Users/wmos/...` 并拒绝 `..` 路径穿越与越界前缀。
+  - `HomeSyncEngine` 支持 `BackingMode`（`WritableDisk` / `LiveIsoReadOnly` / `MemoryOnly`）、`detect_backing_mode()`、`hydrate_from_bytes()`、`serialize_manifest()`、`mark_dirty()` 与 `checkpoint_if_writable()`（仅在脏标记且挂有可写 FAT32/ext4 卷时递增序号并刷出清单，损坏 CRC-32 或异常魔数原子拒绝）；`is_live_iso_readonly()` 与 `persistence_banner()` 在只读 Live ISO 启动时返回 `"Live ISO Mode — Launch Installer to Persist Data"`，可写磁盘模式返回 `"Persistent Home Active (/Users/wmos)"`；内置 `home_profile_sync_v86_selftest()` 覆盖全部契约。
+- **ARM64 UEFI `BOOTAA64.EFI` 双镜像启动（`v86.0.0`）**：
+  - 引入标准 ARM64 UEFI 引导入口 `BOOTAA64.EFI` 及对应镜像产物 `dist/wmos-arm64.img` 与 `dist/wmos-arm64.iso`，支持在 `qemu-system-aarch64 -M virt -bios AAVMF`（及标准 ARM64 UEFI 固件）下冷启动原生 `aarch64-unknown-none` 内核，与既有的裸机扁平镜像 `dist/wmos-aarch64.bin` / `dist/wmos-aarch64-avf.tar.gz` 形成互补。
+- **`wmos-core::shared_stack` 跨架构协议下沉（`v86.0.0`）**：
+  - 在 `#![forbid(unsafe_code)]` 的架构无关共享核心 crate `wmos-core`（既有模块：`elf_header`、`hal`、`net_proto`、`pinyin_ime`、`ringbuf`、`tar_vfs`、`unified_suite`）内规划并引入 `wmos-core::shared_stack`，统一 `x86_64` 与 `aarch64` 双架构的共享底层协议栈，减少双端代码分叉。
+- **GB2312 6,763 全字库 `gb2312_6763.wmfnt` 与 512 槽 `GlyphLruCache`（`v86.0.0`）**：
+  - 新增 `gb2312_6763.wmfnt` 字形资源覆盖全部 6,763 个 GB2312 一二级汉字（与 [kernel/src/gfx/webp_gbk.rs](../kernel/src/gfx/webp_gbk.rs) 中既有的 `GB2312_TO_UCS2` 解码表互补），并配合 512 槽 `GlyphLruCache` 缓存热点中文字符光栅化结果，提升多窗口与浏览器中文渲染吞吐。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
-- **CI 与自动发布工作流（[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 同时编译 `x86_64-unknown-none` 与 `aarch64-unknown-none` 双架构内核（产出 `dist/wmos-aarch64.bin` + `dist/wmos-aarch64-avf.tar.gz`）、签名版 `dist/WMOS-Launcher.apk`（`v36.0.0`）及全部 Ring-3 ELF 与多格式镜像（伴侣套件同时打包 `tools/wmos_cloud_sync.py`），执行 **7 阶段** `./scripts/verify-qemu.sh`，在 `v*` 标签自动发布 `16` 项 Release 资产。
-- **QEMU 7 阶段硬件与双架构全链路校验（[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/7]` Legacy BIOS**：校验全部启动标记（含 `[wmos] boot ok (v36.0.0)`、`[wmos] wifi wpa2 selftest ok`、`[wmos] bt hci ok`、`[wmos] wasm selftest ok`）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/7]` UEFI (OVMF) Boot #1**：新增 8 MiB 真 Linux `mkfs.ext4` 读写 + `debugfs` 回读，实测 `wifi connect`、`keychain set/get`（校验 `::/keychain.enc` 仅存 `WMOS-KC1:` 密文零明文）、`privacy revoke/check/grant`（校验 `::/tcc.cfg`）、`wasm run /home/wmos/Code/fib.wasm fib 12`（`res=144`）、Chrome `/canvas.html` `<canvas>` 2D 渲染（`ops=2`），以及零知识云同步全链路（`cloud login` → `cloud push` → 本地删除 `cloud_secret.txt` → `cloud pull` 恢复完整明文，且断言服务端 `dist/cloud-vault.log` 仅含 `WMOS-CLOUD1:` 且绝对不含明文）。
-  - **`[4/7]` Cloud/KVM VirtIO-Only Boot**：挂载 `-device virtio-gpu-pci`，实测 `[wmos] virtio-gpu ok scanout=... res_id=1 flush=ok` 与 `gpu flush`（`[wmos] virtio-gpu flush ok=true`）。
-  - **`[7/7]` Native ARM64 Kernel Boot（`qemu-system-aarch64 -M virt -cpu cortex-a72`）**：真机引导 `dist/wmos-aarch64.elf`，交互执行 `uname`/`cpuinfo`/`timer`/`virtio`/`sha256 wmos`/`poweroff`，断言 `[wmos-arm64] boot ok (v36.0.0)`、`el=1`、`timer freq=`、`virtio-mmio ok`、`sha256 self-test ok`、`ready`、`WMOS aarch64 v36.0.0` 与 `[wmos-arm64] psci system_off ok`。
-  - **`[3/6]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：验证 `/disk/bin/myhello.elf`、`/disk/codecs.cfg`、`/disk/ca_roots.cfg` 与 FAT32 LFN 跨冷重启恢复及 HMAC-SHA256 `:8080` Agent SDK。
-  - **`[4/6]` Cloud/KVM VirtIO-Only Boot（`-smp 2`，零 AHCI / 零 e1000）**：验证 `virtio-blk` FAT32 + `virtio-net` DHCP/ICMP 与 2 核 SMP 跑分。
-  - **`[5/6]` Native Portrait Mobile Boot（`-vga none -device bochs-display,edid=on,xres=640,yres=960`）**：真实以 `640×960` 竖屏线性 BAR0 UEFI GOP 引导 WMOS，断言 `[wmos] device form_factor=phone display=640x960 auto_ui=ios`、`[wmos] ui plugin=ios` 与 `[wmos] fb double-buffer ok (640x960`，抓取原生竖屏 iOS 18 灵动岛与 SpringBoard 实机截图 **`ios-preview.png`**。
-  - **`[6/6]` Bare-Metal PC Hardware & Detached NVMe UEFI Self-Install Verification**：挂载 `-device qemu-xhci -device usb-kbd -device usb-mouse`、`-device rtl8139`（零 e1000）、源盘 AHCI 与全新空白 64 MiB NVMe SSD，实测 `mouse_move` 与 `sendkey` 经真实 xHCI USB HID 中断环驱动 WMOS（断言 `[wmos] usb hid active kind=mouse`、`[wmos] usb hid active kind=keyboard`）、实测 `hwcheck`（`score=6/6 usb_hid=2 nic=rtl8139 disks=2`）、实测 Realtek RTL8139 `dhcp` + `ping`、执行 `install nvme --yes` 写入真 GPT+FAT32+OS 后，**彻底拔除源盘与 ISO 仅挂该 NVMe SSD 启动 OVMF UEFI**，端到端断言 `[wmos] ahci ok disks=0`、`[wmos] disk fat32 ok ... bus=nvme` 与 `cat /disk/wmos-installed.txt` 成功！
+- **CI 与自动发布工作流（`v86.0.0`，[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
+  - 在 `ubuntu-latest` 同时编译 `x86_64-unknown-none` 与 `aarch64-unknown-none` 双架构内核、签名版 `dist/WMOS-Launcher.apk`、全部 Ring-3 ELF 与多格式镜像（含 `v86.0.0` 新增 `dist/wmos-arm64.img` 与 `dist/wmos-arm64.iso`），运行 **9 阶段** `./scripts/verify-qemu.sh`（`[1/9]`–`[9/9]`），并在 `v*` 标签自动发布 **`20` 项** GitHub Release 资产：
+    - 磁盘与引导镜像（7 项）：`dist/wmos.iso`、`dist/wmos.img`、`dist/wmos.qcow2`、`dist/wmos.vmdk`、`dist/wmos.vhd`、`dist/wmos-arm64.img`（`v86.0.0`）、`dist/wmos-arm64.iso`（`v86.0.0`）。
+    - 原生 ARM64 与移动端/装机套件（6 项）：`dist/WMOS-Launcher.apk`、`dist/wmos-aarch64.bin`、`dist/wmos-aarch64-avf.tar.gz`、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz`、`dist/wmos_flash_usb.ps1`。
+    - 校验清单与实机渲染截图（7 项）：`dist/SHA256SUMS.txt`、`dist/boot-preview.png`、`dist/chrome-preview.png`、`dist/ipados-preview.png`、`dist/ios-preview.png`、`dist/kiosk-preview.png`、`dist/arm64-preview.png`。
+- **QEMU 9 阶段硬件与双架构全链路校验（`v86.0.0`，[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
+  - **`[1/9]` Legacy BIOS（`dist/wmos.iso`）**：校验全部内核启动自检标记（含 Wi-Fi/BT、Wasm 等）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/9]` UEFI (OVMF) Boot #1（SMP 4-Core + NVMe + VirtIO-Blk + FAT32 + ext4 + e1000 + TLS 1.3 + IoT Hub）**：实测 `wifi connect`、`keychain`（密文零明文）、`privacy`（`tcc.cfg`）、`wasm run`、Chrome `<canvas>`、零知识云同步、`mkfs.ext4`/`debugfs` 回读、媒体解码与 C 工具链编译运行。
+  - **`[3/9]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：校验 `/disk/bin/myhello.elf`、`/disk/codecs.cfg`、`/disk/ca_roots.cfg`、FAT32 LFN 跨冷重启恢复及 HMAC-SHA256 `:8080` Agent SDK。
+  - **`[4/9]` Cloud/KVM VirtIO-Only Boot（SMP 2-Core，零 AHCI / 零 e1000）**：挂载 `virtio-blk`、`virtio-net` 与 `virtio-gpu-pci`，校验 DHCP/ICMP、`virtio-gpu` 扫描输出刷帧与 2 核 SMP 性能基准。
+  - **`[5/9]` Native Portrait Mobile Boot（`640×960` `bochs-display` UEFI GOP）**：验证竖屏自动切换 iOS 18 灵动岛与 SpringBoard 并抓取 `dist/ios-preview.png`。
+  - **`[6/9]` Bare-Metal PC Hardware 与拔盘 NVMe UEFI 冷启动（含 PCnet32 / VT-x & AMD-V MicroVM）**：挂载 `qemu-xhci` USB 键鼠、`rtl8139` 网卡、源盘 AHCI 与空白 NVMe，完成 `hwcheck` 与 `install nvme --yes` 后彻底拔除源盘仅挂 NVMe 启动 OVMF；并串联 VMware PCnet32 自动 DHCP、硬件 VT-x/AMD-V MicroVM Linux `bzImage` 启动及持久化 `ext4` Rootfs 探测。
+  - **`[7/9]` Native ARM64 Kernel + VirtIO-GPU Desktop（`qemu-system-aarch64 -M virt -cpu cortex-a72`）**：引导 `dist/wmos-aarch64.elf`，交互执行 `uname`/`cpuinfo`/`timer`/`virtio`/`sha256`/`poweroff` 并抓取 `dist/arm64-preview.png`。
+  - **`[8/9]` Real-Log 10-Workload OSS Certification Suite**：运行 `tools/wmos_oss_certify.py` 产出 `dist/oss-cert-report.json` 与 `dist/oss-cert-report.md`。
+  - **`[9/9]` ARM64 UEFI `BOOTAA64.EFI` 镜像冷启动校验（`v86.0.0`）**：使用 `qemu-system-aarch64 -M virt -bios AAVMF` 引导 `dist/wmos-arm64.img`，端到端验证标准 ARM64 UEFI 固件链与 `BOOTAA64.EFI` 引导流程。
 
 ---
 
 ## 7. 已知边界与后续演进路线
 
-### 当前已知边界（`v36.0.0`）
+### 当前工程状态与剩余物理世界边界（`v86.0.0`）
 
-- **无线 Wi-Fi/蓝牙射频固件边界**：`drivers/wifi.rs` 与 `drivers/bt.rs` 已实现完整的 PCI/USB 控制器识别、IEEE 802.11i WPA2-PSK 4 次握手加密栈与蓝牙 Core Spec v5.x HCI/BLE 广播封包框架；消费级无线网卡（Intel AX200/Realtek 8821CE 等）需加载数 MB 厂商专有二进制闭源微码（`iwlwifi-*.ucode`）才能开启物理射频收发，裸机物理 PC 联网仍优先推荐 RJ45 有线网线。
-- **原生 ARM64 内核与桌面演进**：`kernel-aarch64/` 已实现可在 QEMU `virt` 与 Android 13–15 AVF/pKVM 引导的真实裸机 ARM64 微内核，且已接入 `WMOS-Launcher.apk v36.0.0` 一键双架构切换；完整图形桌面当前随 `x86_64` 主内核交付。
+经过 `v36.0.0` 至 `v86.0.0` 的持续迭代，WMOS 已在 `#![no_std]` 双架构微内核上落地了 24 款 `wmos-core::unified_suite` 统一应用、256 GiB/32 GiB 物理内存扩展、Ring-3 `FXSAVE64` 与动态 `musl 1.2.5`、Linux/Win64/Android 兼容层、原生 Web/媒体/GPU 命令环框架、`WMHOME86` `/Users/wmos` 自动持久化、ARM64 UEFI `BOOTAA64.EFI` 双镜像启动及 9 阶段 QEMU CI。剩余边界主要集中在需要真实物理硬件、外部商业授权或长期线下运维投入的领域：
 
-### 后续演进路线
+1. **跨零售 PC / SoC 的裸金属真机硅片联调实验室**：虽已实现 Intel Xe / AMD RDNA 命令环、NVMe/AHCI/xHCI/USB Hub、ACPI AML/EC、Wi-Fi 固件包（`tools/wmos_pack_linux_fw.py`）与 ARM64 移动 SoC DTB/MIPI-DSI/SDHCI/UFS 驱动栈，但覆盖不同代际零售笔记本、台式机主板、无线射频模块与 ARM64 实机开发板/手机的物理 Bring-up、热设计功耗与长期掉电烤机仍需真机硬件实验室闭环验证。
+2. **商业 EV Authenticode 与 Microsoft 第三方 UEFI CA 正式签发**：仓库已提供 [tools/wmos_uefi_authenticode.py](../tools/wmos_uefi_authenticode.py) 与 [tools/wmos_msft_uefi_ca_kit.py](../tools/wmos_msft_uefi_ca_kit.py)（支持 `.sbat` 注入、MSCF `.cab` 打包与外部签名拼接），但默认在未配置商业证书的零售电脑上通过 Secure Boot 仍需购买 EV 证书并通过 Microsoft Hardware Dev Center 审核签发。
+3. **云端高可用生产运维、CDN 与 HSM**：[tools/wmos_prod_cloud_ha.py](../tools/wmos_prod_cloud_ha.py) 与 [deploy/docker-compose.prod.yml](../deploy/docker-compose.prod.yml) 已交付 SQLite-WAL 商店、灰度 OTA 与零知识同步服务端实现，但真实多可用区高可用部署、全球对象存储 CDN、HSM 密钥托管、DDoS 防护与 7×24 监控告警属于外部生产运维基础设施范畴。
+4. **完整 Blink/Chromium MicroVM 镜像分发**：受 GitHub Release 单文件体积限制，完整 Linux + Blink/Chromium MicroVM 根文件系统与扩展包不直接随仓库核心镜像打包，需通过 [tools/wmos_build_chromium_vm.py](../tools/wmos_build_chromium_vm.py) 与 [tools/wmos_chromium_bundle_mgr.py](../tools/wmos_chromium_bundle_mgr.py) 生成 `.wmvm` 扩展包并在外部 CDN 按需分发。
+5. **第三方红队渗透测试与 CVE SLA**：仓库内置自检与 [tools/wmos_redteam_audit.py](../tools/wmos_redteam_audit.py) / [tools/wmos_fuzz_suite.py](../tools/wmos_fuzz_suite.py) 自动化审计，但面向商业发布的独立第三方红队渗透测试、形式化安全评估、长期漏洞赏金与 CVE 响应 SLA 仍需外部安全团队介入。
 
-- **中长期演进**：抽象 `arch/` HAL 以支持原生 `aarch64-unknown-none`（面向 Apple Silicon / Android AVF / ARM64 UEFI）、VirtIO-GPU 3D 硬件加速合成与 USB Audio/Camera 类驱动。
+### 后续演进方向
+
+- 持续推进真机硬件兼容清单（HCL）扩充、上游无线/GPU 固件合规分发流程以及 Microsoft UEFI 第三方 CA 审核提交；
+- 将更多 `x86_64` 与 `aarch64` 公共协议下沉至 `wmos-core::shared_stack`，提升双架构一致性与可维护性；
+- 完善 `.wmvm` 外部扩展包 CDN 分发与 `/Users/wmos` 跨版本增量迁移校验。
 
 ---
 

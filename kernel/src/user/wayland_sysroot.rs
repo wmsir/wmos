@@ -2964,7 +2964,7 @@ fn verify_wayland_wire_session() -> bool {
     true
 }
 
-/// Runs the `v85.0.0` Pillar 5A boot self-test verifying `PT_INTERP` sysroot dynamic linking,
+/// Runs the `v86.0.0` Pillar 5A boot self-test verifying `PT_INTERP` sysroot dynamic linking,
 /// strict W^X Ring-3 `vDSO` ELF64 mapping at `AT_SYSINFO_EHDR`, and binary Wayland `wl_shm` +
 /// `xdg_wm_base` wire-protocol compositing.
 pub fn glibc_vdso_wayland_v83_selftest() -> bool {

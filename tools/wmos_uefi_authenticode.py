@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-WMOS v85.0.0 Pure-Python PE32+ UEFI Secure Boot Authenticode WIN_CERTIFICATE (PKCS#7)
+WMOS v86.0.0 Pure-Python PE32+ UEFI Secure Boot Authenticode WIN_CERTIFICATE (PKCS#7)
 Signer, Verifier & UEFI PK/KEK/db/MOK Enrollment Kit Generator.
 
 Zero external pip dependencies (Python 3 stdlib only):
@@ -1454,7 +1454,7 @@ def synthesize_pe32_plus_bootx64_stub() -> bytes:
 
     # x86_64 EFI_SUCCESS stub: xor eax, eax; ret
     img[text_raw_off : text_raw_off + 3] = b"\x31\xc0\xc3"
-    banner = b"WMOS v85.0.0 UEFI Secure Boot PE32+ BOOTX64.EFI Self-Test Stub\x00"
+    banner = b"WMOS v86.0.0 UEFI Secure Boot PE32+ BOOTX64.EFI Self-Test Stub\x00"
     img[rdata_raw_off : rdata_raw_off + len(banner)] = banner
 
     return bytes(img)

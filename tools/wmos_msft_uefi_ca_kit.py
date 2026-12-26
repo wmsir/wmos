@@ -52,7 +52,7 @@ import tempfile
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
-TOOL_VERSION = "85.0.0"
+TOOL_VERSION = "86.0.0"
 
 # PE32+ / COFF constants
 MZ_MAGIC = b"MZ"
@@ -1301,7 +1301,7 @@ def build_synthetic_efi_pe32_plus(
     text_section = (
         b"\x48\x31\xc0\xc3" if machine == IMAGE_FILE_MACHINE_AMD64 else b"\x00\x00\x80\xd2\xc0\x03\x5f\xd6"
     ).ljust(0x200, b"\x00")
-    rdata_section = b"WMOS UEFI Bootloader v85.0.0\x00".ljust(0x200, b"\x00")
+    rdata_section = b"WMOS UEFI Bootloader v86.0.0\x00".ljust(0x200, b"\x00")
     buf.extend(text_section)
     buf.extend(rdata_section)
 
@@ -1382,7 +1382,7 @@ def run_selftest() -> int:
             raise AssertionError("extracted WIN_CERTIFICATE DER mismatch")
 
         # 5. verify-tpm-pcrs -> positive baseline + dbx revocation + stripped .sbat tamper checks
-        kernel_elf = b"\x7fELF\x02\x01\x01\x00wmos-v85.0.0-dual-arch-kernel"
+        kernel_elf = b"\x7fELF\x02\x01\x01\x00wmos-v86.0.0-dual-arch-kernel"
         tpm_ok = verify_tpm2_secure_boot_pcrs(
             signed_efi,
             kernel_bytes=kernel_elf,
