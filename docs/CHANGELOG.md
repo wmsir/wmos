@@ -31,7 +31,9 @@
   - **突破 4 GB 物理内存墙与 GB 级大内存子系统（`pmm.rs`、`vmm.rs`、`heap.rs`、`pagecache.rs`、`swap.rs`、`kernel-aarch64`）**：`x86_64` 升级为 64 区段 `256 GiB` HHDM 自举高位物理内存 + Order 0..=9 `2 MiB` 连续伙伴分配器（保留 `<4 GiB` DMA32 池）、VMM `2 MiB` 大页映射与 `4 GiB` 按需自动扩容内核堆；16 分片统一页缓存按 RAM 比例自适应扩展至 `2 GiB`（64 页自适应预读），两级稀疏目录 + `WZR1` `ZswapPool` 提供 `4 GiB` 内存压缩交换；原生 `ARM64` 自动解析 DTB `/memory` 动态映射最高 `32 GiB` 物理 RAM 与 8-Arena 多区段堆。
   - **免 VT-x 原生现代 Web 引擎与开箱内置运行包（`web_engine.rs`、`browser.rs`、`build-images.sh`）**：原生实现 Q16.16 嵌套 Flexbox/Grid/`calc()` 盒布局求解器、实时 `<script>` DOM + 内联 `WebAssembly.instantiate` 运行时、`<canvas>` WebGL-Q16 3D 深度缓冲可编程着色器及 WebRTC（SDP + STUN + SRTP + SCTP DataChannel），并在 ISO/IMG 内开箱预置 `/system/browser/` 运行资产；新增 `h30_v81` 与 `[wmos-arm64] mem_scale_v81` 聚合自检。
 - **验证结果**：
-  - 本地门禁、8 阶段双架构 CI 与 6 屏视觉终审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+  - 本地门禁：`V81_X64_RC=0 V81_X64_WARN=0`、`V81_ARM64_CORE_RC=0 V81_ARM64_ALL_RC=0`、`SH_CR_TOTAL=0`、`wmos_redteam_audit.py` **OVERALL VERDICT: PASS**（236 Rust 文件 / 405,903 行、`f32/f64=0`、`15/15 PASS`）。
+  - 8 阶段双架构 CI：[Run #51879964134](https://github.com/wmsir/wmos/actions/runs/51879964134)（`a01e340`，耗时 `27m05s`，**`success`**，零回归）：`[wmos] h30_v81 selftest ok mem_256g=ok cache_zswap=ok native_web=ok`、`lockstats acq=23725 cont=0 viol=0`、`[wmos-arm64] boot ok (v81.0.0)` + `[wmos-arm64] mem_scale_v81 selftest ok dtb_32g_mmu=ok block_2m_wx=ok multi_arena_heap=ok`。
+  - 六屏 Chrome + Apple 视觉终审：Chrome `9.5/10` / macOS `10/10` / iPadOS `10/10` / iOS `10/10` / Kiosk `10/10` / ARM64 `10/10`（**6/6 PASS，`VERDICT: SHIP`**）。
 
 ---
 
