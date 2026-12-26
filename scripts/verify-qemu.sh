@@ -4560,7 +4560,7 @@ qemu-system-x86_64 \
     -drive "id=rootdisk,file=/tmp/wmos-gcc-root.img,if=none,format=raw" \
     -device "ahci,id=ahci0" \
     -device "ide-hd,drive=rootdisk,bus=ahci0.0" \
-    -drive "id=gccdisk,file=dist/wmos-gnu-gcc.img,if=none,format=raw,readonly=on" \
+    -drive "id=gccdisk,file=dist/wmos-gnu-gcc.img,if=none,format=raw,snapshot=on" \
     -device "ide-hd,drive=gccdisk,bus=ahci0.1" \
     -serial "file:dist/qemu-gnu-gcc.log" \
     -monitor "unix:/tmp/wmos-gcc-mon.sock,server,nowait" \
