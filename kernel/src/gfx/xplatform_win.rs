@@ -1756,7 +1756,7 @@ pub fn xplatform_gui_windows_v84_selftest() -> bool {
         return false;
     };
     let (wcx, wcy, _, _) = wine_before.client_rect();
-    if !mgr.handle_mouse_down(wcx + 80, wcy + 90, fw, fh) {
+    if !mgr.handle_mouse_down(wcx + 12, wcy + 12, fw, fh) {
         return false;
     }
     if mgr.focused_window_id() != Some(wine_id) {
