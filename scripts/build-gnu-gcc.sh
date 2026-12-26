@@ -162,6 +162,26 @@ else
        && -f "${CROSS_DIR}/${TARGET}/lib/libc.a" ]]; then
         echo "[wmos-gcc] Stage 1 cross-compiler cache hit -> ${CROSS_DIR}"
     else
+        # Pre-fetch official musl-1.2.5.tar.gz over IPv4 with mirror fallbacks (verifying MCM SHA1)
+        mkdir -p "${MCM_DIR}/sources"
+        if [[ ! -f "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz" ]]; then
+            for musl_url in \
+                "https://musl.libc.org/releases/musl-${MUSL_VER}.tar.gz" \
+                "https://sources.buildroot.net/musl/musl-${MUSL_VER}.tar.gz" \
+                "https://distfiles.alpinelinux.org/distfiles/v3.20/musl-${MUSL_VER}.tar.gz" \
+                "https://distfiles.gentoo.org/distfiles/e5/musl-${MUSL_VER}.tar.gz"; do
+                echo "[wmos-gcc] Fetching musl-${MUSL_VER}.tar.gz from ${musl_url}"
+                if wget -4 -c --tries=3 --timeout=25 -O "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz.tmp" "${musl_url}"; then
+                    mv "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz.tmp" "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz"
+                    if (cd "${MCM_DIR}/sources" && sha1sum -c "../hashes/musl-${MUSL_VER}.tar.gz.sha1"); then
+                        break
+                    fi
+                    rm -f "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz"
+                else
+                    rm -f "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz.tmp"
+                fi
+            done
+        fi
         echo "[wmos-gcc] Building Stage 1 cross-compiler (GCC ${GCC_VER} + Binutils ${BINUTILS_VER} + musl ${MUSL_VER}) -> ${CROSS_DIR}"
         rm -rf "${CROSS_DIR}" "${MCM_DIR}/build"
         cat > "${MCM_DIR}/config.mak" <<EOF
@@ -171,7 +191,7 @@ BINUTILS_VER = ${BINUTILS_VER}
 GCC_VER = ${GCC_VER}
 MUSL_VER = ${MUSL_VER}
 LINUX_VER = ${LINUX_VER}
-DL_CMD = wget -c --tries=5 --timeout=30 -O
+DL_CMD = wget -4 -c --tries=5 --timeout=30 -O
 BINUTILS_CONFIG += --disable-gprofng --disable-nls --disable-shared --disable-plugins --disable-gold --disable-gdb --disable-gdbserver --disable-sim --without-zstd --without-debuginfod
 GCC_CONFIG += --enable-languages=c,c++ --disable-multilib --disable-nls --disable-libsanitizer --disable-libgomp --disable-libquadmath --disable-libvtv --disable-libitm --disable-libatomic --disable-decimal-float --disable-fixed-point --disable-plugin --disable-lto --disable-shared --with-arch=x86-64 --with-tune=generic
 COMMON_CONFIG += CFLAGS="-g0 -O2" CXXFLAGS="-g0 -O2" CFLAGS_FOR_TARGET="-g0 -O2 ${BASELINE_X64_V1}" CXXFLAGS_FOR_TARGET="-g0 -O2 ${BASELINE_X64_V1}"
@@ -203,7 +223,7 @@ BINUTILS_VER = ${BINUTILS_VER}
 GCC_VER = ${GCC_VER}
 MUSL_VER = ${MUSL_VER}
 LINUX_VER = ${LINUX_VER}
-DL_CMD = wget -c --tries=5 --timeout=30 -O
+DL_CMD = wget -4 -c --tries=5 --timeout=30 -O
 BINUTILS_CONFIG += --disable-gprofng --disable-nls --disable-shared --disable-plugins --disable-gold --disable-gdb --disable-gdbserver --disable-sim --without-zstd --without-debuginfod
 GCC_CONFIG += --enable-languages=c --disable-multilib --disable-nls --disable-libsanitizer --disable-libgomp --disable-libquadmath --disable-libvtv --disable-libitm --disable-libatomic --disable-decimal-float --disable-fixed-point --disable-plugin --disable-lto --disable-shared --with-arch=x86-64 --with-tune=generic --with-native-system-header-dir=/include --with-build-sysroot=${CROSS_DIR}/${TARGET}
 COMMON_CONFIG += CC="${TARGET}-gcc -static --static" CXX="${TARGET}-g++ -static --static" CFLAGS="-g0 -Os ${BASELINE_X64_V1}" CXXFLAGS="-g0 -Os ${BASELINE_X64_V1}" CFLAGS_FOR_TARGET="-g0 -Os ${BASELINE_X64_V1}" CXXFLAGS_FOR_TARGET="-g0 -Os ${BASELINE_X64_V1}" LDFLAGS="-s -static"
