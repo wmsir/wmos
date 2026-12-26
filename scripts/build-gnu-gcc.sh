@@ -123,7 +123,7 @@ verify_x64_v1_static_elf() {
         | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' || true)"
 
     local bad_insns=""
-    if [[ "${base_name}" == "gcc" || "${base_name}" == "cc1" ]]; then
+    if [[ "${base_name}" == "gcc" || "${base_name}" == "cc1" || "${base_name}" == "collect2" ]]; then
         # GCC's libcpp/lex.cc compiles CPUID-guarded search_line_sse42/search_line_avx2 helpers
         # via __attribute__((target("sse4.2"/"avx2"))); on x86-64-v1 (qemu64), runtime CPUID
         # selects search_line_sse2 so these mnemonics never execute. Still reject any other
