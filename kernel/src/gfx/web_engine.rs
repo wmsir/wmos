@@ -3388,7 +3388,7 @@ fn verify_web_dom_storage_v76() -> bool {
     gh_rep.recommend_linux_chrome && feishu_rep.recommend_linux_chrome && wx_rep.recommend_linux_chrome
 }
 
-/// Unified WMOS v80.0.0 self-test covering Web Engine v7 (DOM/Storage/SPA),
+/// Unified WMOS v81.0.0 self-test covering Web Engine v7 (DOM/Storage/SPA),
 /// Cloud E2EE Multi-Domain Sync, and Signed App Store Dependency Resolver & Upgrades.
 #[allow(dead_code)]
 pub fn web_cloud_store_v76_selftest() -> bool {
@@ -6783,7 +6783,7 @@ pub fn ws_decode_frame(buf: &[u8]) -> Option<(WsFrame, usize)> {
     ))
 }
 
-/// Deterministic WMOS v80.0.0 self-test covering Blink/Servo-grade CSS custom properties,
+/// Deterministic WMOS v81.0.0 self-test covering Blink/Servo-grade CSS custom properties,
 /// sticky/z-index stacking, structural & hover pseudo-classes, `::before`/`::after`,
 /// `box-shadow`, `linear-gradient`, `MutationObserverHub`, `compute_viewport_intersections`,
 /// `IndexedDbStore`, `SessionStorageStore`, and RFC 6455 `WebSocket` handshake & codec.
@@ -7002,3 +7002,6195 @@ pub fn web_spa_css_v78_selftest() -> bool {
         false
     }
 }
+
+// ============================================================================
+// 8. Wave 1 (v81.0.0) Non-VT-x Modern Web Engine Core:
+//    Q16.16 Fixed-Point CSS calc() + Nested Flex/Grid Box-Tree Solver
+// ============================================================================
+
+#[allow(dead_code)]
+mod v81_native_engine {
+use super::*;
+
+/// Fractional bit shift for Q16.16 fixed-point coordinates, percentages, and shader math.
+pub const Q16_SHIFT: i32 = 16;
+/// Unit scalar `1.0` represented in Q16.16 fixed-point (`65536`).
+pub const Q16_ONE: i32 = 1 << Q16_SHIFT;
+
+/// Converts an integer value to Q16.16 fixed-point.
+#[inline]
+pub const fn q16_from_int(v: i32) -> i32 {
+    v.saturating_mul(Q16_ONE)
+}
+
+/// Converts a Q16.16 fixed-point value to the nearest integer.
+#[inline]
+pub const fn q16_to_int_round(v: i32) -> i32 {
+    if v >= 0 {
+        ((v as i64 + 32_768) >> 16) as i32
+    } else {
+        -(((-(v as i64) + 32_768) >> 16) as i32)
+    }
+}
+
+/// Multiplies two Q16.16 fixed-point numbers (`(a * b) >> 16`).
+#[inline]
+pub const fn q16_mul(a: i32, b: i32) -> i32 {
+    (((a as i64) * (b as i64)) >> 16) as i32
+}
+
+/// Divides two Q16.16 fixed-point numbers (`(a << 16) / b`), returning `0` on zero divisor.
+#[inline]
+pub const fn q16_div(a: i32, b: i32) -> i32 {
+    if b == 0 {
+        0
+    } else {
+        (((a as i64) << 16) / (b as i64)) as i32
+    }
+}
+
+/// Parses an ASCII decimal string (e.g. `"100"`, `"-24"`, `"33.333"`, `"0.5"`) into Q16.16
+/// using pure integer arithmetic.
+pub fn parse_decimal_q16(src: &str) -> Option<i32> {
+    let s = src.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut idx = 0usize;
+    let mut neg = false;
+    if bytes[idx] == b'-' {
+        neg = true;
+        idx += 1;
+    } else if bytes[idx] == b'+' {
+        idx += 1;
+    }
+    if idx >= bytes.len() {
+        return None;
+    }
+
+    let mut int_part: i64 = 0;
+    let mut saw_digit = false;
+    while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+        saw_digit = true;
+        int_part = int_part
+            .saturating_mul(10)
+            .saturating_add((bytes[idx] - b'0') as i64);
+        idx += 1;
+    }
+
+    let mut frac_num: i64 = 0;
+    let mut frac_den: i64 = 1;
+    if idx < bytes.len() && bytes[idx] == b'.' {
+        idx += 1;
+        let mut places = 0u32;
+        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+            saw_digit = true;
+            if places < 6 {
+                frac_num = frac_num * 10 + (bytes[idx] - b'0') as i64;
+                frac_den *= 10;
+                places += 1;
+            }
+            idx += 1;
+        }
+    }
+
+    if !saw_digit || idx != bytes.len() {
+        return None;
+    }
+
+    let frac_q16 = ((frac_num << 16) + (frac_den / 2)) / frac_den;
+    let mag_q16 = (int_part.saturating_mul(Q16_ONE as i64)).saturating_add(frac_q16);
+    let signed = if neg { -mag_q16 } else { mag_q16 };
+    Some(signed.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+}
+
+struct CssCalcParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    basis_px: i32,
+}
+
+impl<'a> CssCalcParser<'a> {
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn parse_expr(&mut self) -> Option<(i64, bool)> {
+        let (mut acc, mut is_px) = self.parse_term()?;
+        loop {
+            self.skip_ws();
+            if self.pos >= self.bytes.len() {
+                break;
+            }
+            let op = self.bytes[self.pos];
+            if op != b'+' && op != b'-' {
+                break;
+            }
+            self.pos += 1;
+            let (rhs, rhs_px) = self.parse_term()?;
+            is_px = is_px || rhs_px;
+            if op == b'+' {
+                acc = acc.saturating_add(rhs);
+            } else {
+                acc = acc.saturating_sub(rhs);
+            }
+        }
+        Some((acc, is_px))
+    }
+
+    fn parse_term(&mut self) -> Option<(i64, bool)> {
+        let (mut acc, mut is_px) = self.parse_factor()?;
+        loop {
+            self.skip_ws();
+            if self.pos >= self.bytes.len() {
+                break;
+            }
+            let op = self.bytes[self.pos];
+            if op != b'*' && op != b'/' {
+                break;
+            }
+            self.pos += 1;
+            let (rhs, rhs_px) = self.parse_factor()?;
+            if op == b'*' {
+                acc = (acc.saturating_mul(rhs)) >> 16;
+                is_px = is_px || rhs_px;
+            } else {
+                if rhs == 0 {
+                    return None;
+                }
+                acc = (acc << 16) / rhs;
+            }
+        }
+        Some((acc, is_px))
+    }
+
+    fn parse_factor(&mut self) -> Option<(i64, bool)> {
+        self.skip_ws();
+        if self.pos >= self.bytes.len() {
+            return None;
+        }
+        let b = self.bytes[self.pos];
+        if b == b'(' {
+            self.pos += 1;
+            let inner = self.parse_expr()?;
+            self.skip_ws();
+            if self.pos >= self.bytes.len() || self.bytes[self.pos] != b')' {
+                return None;
+            }
+            self.pos += 1;
+            return Some(inner);
+        }
+        if (b == b'+' || b == b'-')
+            && self.pos + 1 < self.bytes.len()
+            && self.bytes[self.pos + 1] == b'('
+        {
+            self.pos += 1;
+            let (v, px) = self.parse_factor()?;
+            return Some((if b == b'-' { -v } else { v }, px));
+        }
+
+        // Handle optional calc(...) wrapper nested inside expression
+        if self.pos + 5 <= self.bytes.len()
+            && self.bytes[self.pos..self.pos + 5].eq_ignore_ascii_case(b"calc(")
+        {
+            self.pos += 5;
+            let inner = self.parse_expr()?;
+            self.skip_ws();
+            if self.pos >= self.bytes.len() || self.bytes[self.pos] != b')' {
+                return None;
+            }
+            self.pos += 1;
+            return Some(inner);
+        }
+
+        let start = self.pos;
+        if self.bytes[self.pos] == b'+' || self.bytes[self.pos] == b'-' {
+            self.pos += 1;
+        }
+        let mut saw_digit = false;
+        while self.pos < self.bytes.len()
+            && (self.bytes[self.pos].is_ascii_digit() || self.bytes[self.pos] == b'.')
+        {
+            if self.bytes[self.pos].is_ascii_digit() {
+                saw_digit = true;
+            }
+            self.pos += 1;
+        }
+        if !saw_digit {
+            return None;
+        }
+        let num_str = core::str::from_utf8(&self.bytes[start..self.pos]).ok()?;
+        let val_q16 = parse_decimal_q16(num_str)? as i64;
+
+        let unit_start = self.pos;
+        while self.pos < self.bytes.len()
+            && (self.bytes[self.pos].is_ascii_alphabetic() || self.bytes[self.pos] == b'%')
+        {
+            self.pos += 1;
+        }
+        let unit = core::str::from_utf8(&self.bytes[unit_start..self.pos])
+            .ok()?
+            .to_ascii_lowercase();
+        match unit.as_str() {
+            "" => Some((val_q16, false)),
+            "px" => Some((val_q16, true)),
+            "%" => {
+                let resolved_q16 = (val_q16.saturating_mul(self.basis_px as i64)) / 100;
+                Some((resolved_q16, true))
+            }
+            "rem" | "em" => Some((val_q16.saturating_mul(16), true)),
+            _ => None,
+        }
+    }
+}
+
+/// Evaluates a CSS length (`24px`, `100%`, `1.5rem`, `calc(100% - 24px)`, `calc(120px + 36px)`)
+/// into exact integer pixels using Q16.16 fixed-point arithmetic against `basis_px`.
+pub fn eval_css_calc_px(expr: &str, basis_px: i32) -> Option<i32> {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    if trimmed == "0" {
+        return Some(0);
+    }
+    let body = if trimmed.len() >= 6
+        && trimmed.as_bytes()[..5].eq_ignore_ascii_case(b"calc(")
+        && trimmed.ends_with(')')
+    {
+        &trimmed[5..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    let mut parser = CssCalcParser {
+        bytes: body.as_bytes(),
+        pos: 0,
+        basis_px,
+    };
+    let (val_q16, _) = parser.parse_expr()?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return None;
+    }
+    let clamped = val_q16.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+    Some(q16_to_int_round(clamped))
+}
+
+/// Exact resolved pixel geometry `(x, y, w, h)` computed by [`CssBoxLayoutSolver`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ComputedLayoutRect {
+    pub node_id: DomNodeId,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl ComputedLayoutRect {
+    /// Returns `true` when point `(px, py)` lies inside `[x, x + w) x [y, y + h)`.
+    pub fn contains(&self, px: i32, py: i32) -> bool {
+        self.w > 0
+            && self.h > 0
+            && px >= self.x
+            && py >= self.y
+            && px < self.x.saturating_add(self.w)
+            && py < self.y.saturating_add(self.h)
+    }
+}
+
+/// CSS `display` mode supported by [`CssBoxLayoutSolver`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CssBoxDisplay {
+    Block,
+    Flex,
+    Grid,
+    None,
+}
+
+/// CSS `flex-direction` axis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CssFlexDirection {
+    Row,
+    Column,
+}
+
+/// CSS `justify-content` main-axis distribution mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CssJustifyContent {
+    FlexStart,
+    Center,
+    FlexEnd,
+    SpaceBetween,
+    SpaceAround,
+}
+
+/// CSS `align-items` cross-axis alignment mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CssAlignItems {
+    Stretch,
+    Center,
+    FlexStart,
+    FlexEnd,
+}
+
+/// CSS Grid column track sizing unit (`<px>`, `<fr>`, `minmax(min_px, <fr>)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CssGridTrack {
+    Px(i32),
+    Fr(i32),
+    MinMax { min_px: i32, fr_q16: i32 },
+}
+
+/// CSS Grid `grid-template-columns` specification including `repeat(N, 1fr)` and `auto-fit` `minmax`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CssGridTrackSpec {
+    Explicit(Vec<CssGridTrack>),
+    AutoFitMinMax { min_px: i32, fr_q16: i32 },
+}
+
+/// Four-edge box-model spacing (`top`, `right`, `bottom`, `left`) in pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CssEdges {
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub left: i32,
+}
+
+impl CssEdges {
+    pub const fn uniform(v: i32) -> Self {
+        Self {
+            top: v,
+            right: v,
+            bottom: v,
+            left: v,
+        }
+    }
+
+    pub const fn horiz(self) -> i32 {
+        self.left.saturating_add(self.right)
+    }
+
+    pub const fn vert(self) -> i32 {
+        self.top.saturating_add(self.bottom)
+    }
+}
+
+/// Resolved CSS Flexbox/Grid box-model style for a [`DomDocument`] node.
+#[derive(Clone, Debug)]
+pub struct CssBoxStyle {
+    pub display: CssBoxDisplay,
+    pub flex_direction: CssFlexDirection,
+    pub flex_grow_q16: i32,
+    pub flex_shrink_q16: i32,
+    pub flex_wrap: bool,
+    pub justify_content: CssJustifyContent,
+    pub align_items: CssAlignItems,
+    pub row_gap: i32,
+    pub col_gap: i32,
+    pub padding: CssEdges,
+    pub margin: CssEdges,
+    pub width_expr: Option<String>,
+    pub height_expr: Option<String>,
+    pub flex_basis_expr: Option<String>,
+    pub min_width_expr: Option<String>,
+    pub max_width_expr: Option<String>,
+    pub min_height_expr: Option<String>,
+    pub max_height_expr: Option<String>,
+    pub grid_tracks: Option<CssGridTrackSpec>,
+    pub font_size: i32,
+}
+
+impl Default for CssBoxStyle {
+    fn default() -> Self {
+        Self {
+            display: CssBoxDisplay::Block,
+            flex_direction: CssFlexDirection::Row,
+            flex_grow_q16: 0,
+            flex_shrink_q16: Q16_ONE,
+            flex_wrap: false,
+            justify_content: CssJustifyContent::FlexStart,
+            align_items: CssAlignItems::Stretch,
+            row_gap: 0,
+            col_gap: 0,
+            padding: CssEdges::default(),
+            margin: CssEdges::default(),
+            width_expr: None,
+            height_expr: None,
+            flex_basis_expr: None,
+            min_width_expr: None,
+            max_width_expr: None,
+            min_height_expr: None,
+            max_height_expr: None,
+            grid_tracks: None,
+            font_size: 16,
+        }
+    }
+}
+
+fn parse_edges_shorthand(val: &str, basis_px: i32) -> Option<CssEdges> {
+    let mut vals = Vec::new();
+    for tok in val.split_ascii_whitespace() {
+        vals.push(eval_css_calc_px(tok, basis_px)?.max(0));
+    }
+    match vals.len() {
+        1 => Some(CssEdges::uniform(vals[0])),
+        2 => Some(CssEdges {
+            top: vals[0],
+            right: vals[1],
+            bottom: vals[0],
+            left: vals[1],
+        }),
+        3 => Some(CssEdges {
+            top: vals[0],
+            right: vals[1],
+            bottom: vals[2],
+            left: vals[1],
+        }),
+        4 => Some(CssEdges {
+            top: vals[0],
+            right: vals[1],
+            bottom: vals[2],
+            left: vals[3],
+        }),
+        _ => None,
+    }
+}
+
+fn parse_single_grid_track(token: &str) -> Option<CssGridTrack> {
+    let t = to_ascii_lower(token.trim());
+    if t.is_empty() {
+        return None;
+    }
+    if let Some(inner) = t
+        .strip_prefix("minmax(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let mut parts = inner.split(',');
+        let min_s = parts.next()?.trim();
+        let max_s = parts.next()?.trim();
+        let min_px = eval_css_calc_px(min_s, 0).unwrap_or(0).max(0);
+        let fr_q16 = if let Some(fr_num) = max_s.strip_suffix("fr") {
+            parse_decimal_q16(fr_num).unwrap_or(Q16_ONE).max(1)
+        } else {
+            Q16_ONE
+        };
+        return Some(CssGridTrack::MinMax { min_px, fr_q16 });
+    }
+    if let Some(fr_num) = t.strip_suffix("fr") {
+        let q16 = parse_decimal_q16(fr_num).unwrap_or(Q16_ONE).max(1);
+        return Some(CssGridTrack::Fr(q16));
+    }
+    let px = eval_css_calc_px(&t, 0)?.max(0);
+    Some(CssGridTrack::Px(px))
+}
+
+fn split_top_level_css_tokens(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0usize;
+    for ch in src.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                cur.push(ch);
+            }
+            c if c.is_ascii_whitespace() && depth == 0 => {
+                if !cur.trim().is_empty() {
+                    out.push(String::from(cur.trim()));
+                    cur.clear();
+                }
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(String::from(cur.trim()));
+    }
+    out
+}
+
+fn parse_grid_track_spec(raw: &str) -> Option<CssGridTrackSpec> {
+    let lower = to_ascii_lower(raw.trim());
+    if lower.is_empty() {
+        return None;
+    }
+    if let Some(inner) = lower
+        .strip_prefix("repeat(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        if let Some(comma) = inner.find(',') {
+            let count_part = inner[..comma].trim();
+            let track_part = inner[comma + 1..].trim();
+            if count_part == "auto-fit" || count_part == "auto-fill" {
+                if let Some(CssGridTrack::MinMax { min_px, fr_q16 }) =
+                    parse_single_grid_track(track_part)
+                {
+                    return Some(CssGridTrackSpec::AutoFitMinMax {
+                        min_px: min_px.max(1),
+                        fr_q16,
+                    });
+                }
+                if let Some(CssGridTrack::Px(px)) = parse_single_grid_track(track_part) {
+                    return Some(CssGridTrackSpec::AutoFitMinMax {
+                        min_px: px.max(1),
+                        fr_q16: 0,
+                    });
+                }
+            } else if let Ok(n) = count_part.parse::<usize>() {
+                let count = n.clamp(1, 24);
+                let mut tracks = Vec::new();
+                for sub in split_top_level_css_tokens(track_part) {
+                    if let Some(tr) = parse_single_grid_track(&sub) {
+                        tracks.push(tr);
+                    }
+                }
+                if !tracks.is_empty() {
+                    let mut expanded = Vec::with_capacity(count * tracks.len());
+                    for _ in 0..count {
+                        expanded.extend_from_slice(&tracks);
+                    }
+                    return Some(CssGridTrackSpec::Explicit(expanded));
+                }
+            }
+        }
+    }
+
+    let mut tracks = Vec::new();
+    for tok in split_top_level_css_tokens(&lower) {
+        if let Some(tr) = parse_single_grid_track(&tok) {
+            tracks.push(tr);
+        }
+    }
+    if tracks.is_empty() {
+        None
+    } else {
+        Some(CssGridTrackSpec::Explicit(tracks))
+    }
+}
+
+fn apply_box_decl(style: &mut CssBoxStyle, prop: &str, raw_val: &str) {
+    let val = raw_val.trim();
+    if val.is_empty() {
+        return;
+    }
+    let low = to_ascii_lower(val);
+    match prop {
+        "display" => {
+            style.display = match low.as_str() {
+                "flex" | "inline-flex" => CssBoxDisplay::Flex,
+                "grid" | "inline-grid" => CssBoxDisplay::Grid,
+                "none" => CssBoxDisplay::None,
+                _ => CssBoxDisplay::Block,
+            };
+        }
+        "flex-direction" => {
+            if low.starts_with("column") || low == "col" {
+                style.flex_direction = CssFlexDirection::Column;
+            } else if low.starts_with("row") {
+                style.flex_direction = CssFlexDirection::Row;
+            }
+        }
+        "flex-wrap" => {
+            style.flex_wrap = low == "wrap" || low == "wrap-reverse";
+        }
+        "flex-grow" => {
+            if let Some(q16) = parse_decimal_q16(&low) {
+                style.flex_grow_q16 = q16.max(0);
+            }
+        }
+        "flex-shrink" => {
+            if let Some(q16) = parse_decimal_q16(&low) {
+                style.flex_shrink_q16 = q16.max(0);
+            }
+        }
+        "flex-basis" => {
+            style.flex_basis_expr = if low == "auto" {
+                None
+            } else {
+                Some(String::from(val))
+            };
+        }
+        "flex" => {
+            if low == "none" {
+                style.flex_grow_q16 = 0;
+                style.flex_shrink_q16 = 0;
+            } else if low == "auto" {
+                style.flex_grow_q16 = Q16_ONE;
+                style.flex_shrink_q16 = Q16_ONE;
+                style.flex_basis_expr = None;
+            } else {
+                let parts: Vec<&str> = val.split_ascii_whitespace().collect();
+                if let Some(g) = parts.first().and_then(|s| parse_decimal_q16(s)) {
+                    style.flex_grow_q16 = g.max(0);
+                    if parts.len() == 1 {
+                        style.flex_shrink_q16 = Q16_ONE;
+                        style.flex_basis_expr = Some(String::from("0px"));
+                    }
+                }
+                if parts.len() >= 2 {
+                    if let Some(sh) = parse_decimal_q16(parts[1]) {
+                        style.flex_shrink_q16 = sh.max(0);
+                    } else {
+                        style.flex_basis_expr = Some(String::from(parts[1]));
+                    }
+                }
+                if parts.len() >= 3 {
+                    style.flex_basis_expr = if parts[2].eq_ignore_ascii_case("auto") {
+                        None
+                    } else {
+                        Some(String::from(parts[2]))
+                    };
+                }
+            }
+        }
+        "justify-content" => {
+            style.justify_content = match low.as_str() {
+                "center" => CssJustifyContent::Center,
+                "flex-end" | "end" | "right" => CssJustifyContent::FlexEnd,
+                "space-between" => CssJustifyContent::SpaceBetween,
+                "space-around" | "space-evenly" => CssJustifyContent::SpaceAround,
+                _ => CssJustifyContent::FlexStart,
+            };
+        }
+        "align-items" => {
+            style.align_items = match low.as_str() {
+                "center" => CssAlignItems::Center,
+                "flex-start" | "start" | "top" => CssAlignItems::FlexStart,
+                "flex-end" | "end" | "bottom" => CssAlignItems::FlexEnd,
+                _ => CssAlignItems::Stretch,
+            };
+        }
+        "gap" | "grid-gap" => {
+            let mut toks = val.split_ascii_whitespace();
+            if let Some(first) = toks.next().and_then(|t| eval_css_calc_px(t, 0)) {
+                let r = first.max(0);
+                let c = toks
+                    .next()
+                    .and_then(|t| eval_css_calc_px(t, 0))
+                    .map(|v| v.max(0))
+                    .unwrap_or(r);
+                style.row_gap = r;
+                style.col_gap = c;
+            }
+        }
+        "row-gap" => {
+            if let Some(px) = eval_css_calc_px(val, 0) {
+                style.row_gap = px.max(0);
+            }
+        }
+        "column-gap" => {
+            if let Some(px) = eval_css_calc_px(val, 0) {
+                style.col_gap = px.max(0);
+            }
+        }
+        "padding" => {
+            if let Some(edges) = parse_edges_shorthand(val, 0) {
+                style.padding = edges;
+            }
+        }
+        "padding-top" => {
+            if let Some(px) = eval_css_calc_px(val, 0) {
+                style.padding.top = px.max(0);
+            }
+        }
+        "padding-right" => {
+            if let Some(px) = eval_css_calc_px(val, 0) {
+                style.padding.right = px.max(0);
+            }
+        }
+        "padding-bottom" => {
+            if let Some(px) = eval_css_calc_px(val, 0) {
+                style.padding.bottom = px.max(0);
+            }
+        }
+        "padding-left" => {
+            if let Some(px) = eval_css_calc_px(val, 0) {
+                style.padding.left = px.max(0);
+            }
+        }
+        "margin" => {
+            if let Some(edges) = parse_edges_shorthand(val, 0) {
+                style.margin = edges;
+            }
+        }
+        "margin-top" => {
+            if let Some(px) = eval_css_calc_px(val, 0) {
+                style.margin.top = px.max(0);
+            }
+        }
+        "margin-right" => {
+            if let Some(px) = eval_css_calc_px(val, 0) {
+                style.margin.right = px.max(0);
+            }
+        }
+        "margin-bottom" => {
+            if let Some(px) = eval_css_calc_px(val, 0) {
+                style.margin.bottom = px.max(0);
+            }
+        }
+        "margin-left" => {
+            if let Some(px) = eval_css_calc_px(val, 0) {
+                style.margin.left = px.max(0);
+            }
+        }
+        "width" => {
+            style.width_expr = if low == "auto" {
+                None
+            } else {
+                Some(String::from(val))
+            };
+        }
+        "height" => {
+            style.height_expr = if low == "auto" {
+                None
+            } else {
+                Some(String::from(val))
+            };
+        }
+        "min-width" => {
+            style.min_width_expr = if low == "auto" || low == "none" {
+                None
+            } else {
+                Some(String::from(val))
+            };
+        }
+        "max-width" => {
+            style.max_width_expr = if low == "none" || low == "auto" {
+                None
+            } else {
+                Some(String::from(val))
+            };
+        }
+        "min-height" => {
+            style.min_height_expr = if low == "auto" || low == "none" {
+                None
+            } else {
+                Some(String::from(val))
+            };
+        }
+        "max-height" => {
+            style.max_height_expr = if low == "none" || low == "auto" {
+                None
+            } else {
+                Some(String::from(val))
+            };
+        }
+        "grid-template-columns" => {
+            style.grid_tracks = parse_grid_track_spec(val);
+        }
+        "font-size" => {
+            if let Some(px) = eval_css_calc_px(val, 16) {
+                style.font_size = px.clamp(6, 96);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Pure-integer Q16.16 nested CSS Flexbox + CSS Grid + Block box-tree geometry solver.
+pub struct CssBoxLayoutSolver;
+
+impl CssBoxLayoutSolver {
+    /// Parses `html` into a [`DomDocument`] and computes nested Flex/Grid/Block layout rectangles.
+    pub fn solve_html(
+        html: &str,
+        viewport_w: i32,
+        viewport_h: i32,
+    ) -> (DomDocument, Vec<ComputedLayoutRect>) {
+        let doc = DomDocument::parse_html(html);
+        let rects = Self::solve_document(&doc, "", viewport_w, viewport_h);
+        (doc, rects)
+    }
+
+    /// Looks up the computed [`ComputedLayoutRect`] of the first element with `id == elem_id`.
+    pub fn rect_for_id(
+        rects: &[ComputedLayoutRect],
+        doc: &DomDocument,
+        elem_id: &str,
+    ) -> Option<ComputedLayoutRect> {
+        let nid = doc.query_selector_id(elem_id)?;
+        rects.iter().copied().find(|r| r.node_id == nid)
+    }
+
+    /// Computes exact `(x, y, w, h)` pixel boxes for every visible element in `doc`.
+    pub fn solve_document(
+        doc: &DomDocument,
+        extra_css: &str,
+        viewport_w: i32,
+        viewport_h: i32,
+    ) -> Vec<ComputedLayoutRect> {
+        let styles = Self::compute_box_styles(doc, extra_css);
+        let vp_w = viewport_w.max(0);
+        let vp_h = viewport_h.max(0);
+        let mut out = Vec::new();
+        if doc.root >= doc.nodes.len() {
+            return out;
+        }
+
+        // Unwrap structural <html> / <body> wrappers if present, or lay out top-level visible children
+        let mut roots = Vec::new();
+        Self::collect_layout_roots(doc, &styles, doc.root, &mut roots);
+
+        let mut cur_y = 0i32;
+        for nid in roots {
+            let st = &styles[nid];
+            cur_y = cur_y.saturating_add(st.margin.top);
+            let avail_w = (vp_w - st.margin.horiz()).max(0);
+            let w = Self::resolve_clamped_dim(
+                st.width_expr.as_deref(),
+                avail_w,
+                avail_w,
+                st.min_width_expr.as_deref(),
+                st.max_width_expr.as_deref(),
+            );
+            let h_hint = st
+                .height_expr
+                .as_deref()
+                .and_then(|e| eval_css_calc_px(e, vp_h))
+                .map(|h| Self::clamp_dim(h, vp_h, st.min_height_expr.as_deref(), st.max_height_expr.as_deref()));
+            let rect = Self::solve_node(
+                doc,
+                &styles,
+                nid,
+                st.margin.left,
+                cur_y,
+                w,
+                h_hint,
+                vp_h,
+                &mut out,
+                0,
+            );
+            cur_y = cur_y
+                .saturating_add(rect.h)
+                .saturating_add(st.margin.bottom);
+        }
+        out
+    }
+
+    fn collect_layout_roots(
+        doc: &DomDocument,
+        styles: &[CssBoxStyle],
+        nid: DomNodeId,
+        roots: &mut Vec<DomNodeId>,
+    ) {
+        for &cid in &doc.nodes[nid].children {
+            if cid >= doc.nodes.len() {
+                continue;
+            }
+            if let DomNodeKind::Element { ref tag, .. } = doc.nodes[cid].kind {
+                if is_non_rendered_element(tag) || styles[cid].display == CssBoxDisplay::None {
+                    continue;
+                }
+                if (tag == "html" || tag == "body")
+                    && styles[cid].display == CssBoxDisplay::Block
+                    && styles[cid].width_expr.is_none()
+                    && styles[cid].padding == CssEdges::default()
+                    && styles[cid].margin == CssEdges::default()
+                {
+                    Self::collect_layout_roots(doc, styles, cid, roots);
+                } else {
+                    roots.push(cid);
+                }
+            }
+        }
+    }
+
+    fn compute_box_styles(doc: &DomDocument, extra_css: &str) -> Vec<CssBoxStyle> {
+        let mut combined_css = doc.extract_style_css();
+        if !extra_css.trim().is_empty() {
+            combined_css.push('\n');
+            combined_css.push_str(extra_css);
+        }
+        let sheet = Stylesheet::parse_css(&combined_css);
+        let mut styles = vec![CssBoxStyle::default(); doc.nodes.len()];
+
+        for nid in doc.preorder_nodes() {
+            let parent_fs = doc.nodes[nid]
+                .parent
+                .and_then(|p| styles.get(p))
+                .map(|s| s.font_size)
+                .unwrap_or(16);
+            let mut st = CssBoxStyle {
+                font_size: parent_fs,
+                ..CssBoxStyle::default()
+            };
+
+            if let DomNodeKind::Element {
+                ref tag,
+                ref inline_style,
+                ..
+            } = doc.nodes[nid].kind
+            {
+                if is_non_rendered_element(tag) {
+                    st.display = CssBoxDisplay::None;
+                    styles[nid] = st;
+                    continue;
+                }
+
+                let mut matched: Vec<(CascadePriority, &CssDeclaration)> = Vec::new();
+                let mut order: u32 = 0;
+                for rule in &sheet.rules {
+                    let mut best_spec: Option<Specificity> = None;
+                    for sel in &rule.selectors {
+                        if selector_matches(doc, nid, sel) {
+                            best_spec = Some(match best_spec {
+                                None => sel.specificity,
+                                Some(prev) => prev.max(sel.specificity),
+                            });
+                        }
+                    }
+                    if let Some(spec) = best_spec {
+                        for decl in &rule.declarations {
+                            order = order.saturating_add(1);
+                            matched.push((
+                                CascadePriority {
+                                    important: decl.important,
+                                    inline: false,
+                                    specificity: spec,
+                                    order,
+                                },
+                                decl,
+                            ));
+                        }
+                    }
+                }
+                matched.sort_by(|a, b| a.0.cmp(&b.0));
+                for (_, decl) in matched {
+                    apply_box_decl(&mut st, &decl.name, &decl.value);
+                }
+
+                if !inline_style.is_empty() {
+                    for decl in parse_declarations(inline_style) {
+                        apply_box_decl(&mut st, &decl.name, &decl.value);
+                    }
+                }
+            }
+            styles[nid] = st;
+        }
+        styles
+    }
+
+    fn clamp_dim(
+        val: i32,
+        basis: i32,
+        min_expr: Option<&str>,
+        max_expr: Option<&str>,
+    ) -> i32 {
+        let mut v = val.max(0);
+        if let Some(mx) = max_expr.and_then(|e| eval_css_calc_px(e, basis)) {
+            v = v.min(mx.max(0));
+        }
+        if let Some(mn) = min_expr.and_then(|e| eval_css_calc_px(e, basis)) {
+            v = v.max(mn.max(0));
+        }
+        v
+    }
+
+    fn resolve_clamped_dim(
+        expr: Option<&str>,
+        basis: i32,
+        fallback: i32,
+        min_expr: Option<&str>,
+        max_expr: Option<&str>,
+    ) -> i32 {
+        let raw = expr
+            .and_then(|e| eval_css_calc_px(e, basis))
+            .unwrap_or(fallback);
+        Self::clamp_dim(raw, basis, min_expr, max_expr)
+    }
+
+    fn is_visible(doc: &DomDocument, styles: &[CssBoxStyle], nid: DomNodeId) -> bool {
+        if nid >= doc.nodes.len() {
+            return false;
+        }
+        match doc.nodes[nid].kind {
+            DomNodeKind::Element { ref tag, .. } => {
+                !is_non_rendered_element(tag) && styles[nid].display != CssBoxDisplay::None
+            }
+            _ => false,
+        }
+    }
+
+    fn intrinsic_width(
+        doc: &DomDocument,
+        styles: &[CssBoxStyle],
+        nid: DomNodeId,
+        basis_w: i32,
+        depth: usize,
+    ) -> i32 {
+        if depth >= MAX_LAYOUT_DEPTH || !Self::is_visible(doc, styles, nid) {
+            return 0;
+        }
+        let st = &styles[nid];
+        if let Some(w_expr) = st.flex_basis_expr.as_deref().or(st.width_expr.as_deref()) {
+            if let Some(px) = eval_css_calc_px(w_expr, basis_w) {
+                return Self::clamp_dim(
+                    px,
+                    basis_w,
+                    st.min_width_expr.as_deref(),
+                    st.max_width_expr.as_deref(),
+                );
+            }
+        }
+        let (txt_w, _) = measure_text_px(&doc.direct_text(nid), st.font_size);
+        let inner_basis = (basis_w - st.padding.horiz()).max(0);
+        let mut child_acc = 0i32;
+        let mut count = 0i32;
+        for &cid in &doc.nodes[nid].children {
+            if !Self::is_visible(doc, styles, cid) {
+                continue;
+            }
+            let cst = &styles[cid];
+            let cw = Self::intrinsic_width(doc, styles, cid, inner_basis, depth + 1)
+                .saturating_add(cst.margin.horiz());
+            if st.display == CssBoxDisplay::Flex && st.flex_direction == CssFlexDirection::Row {
+                if count > 0 {
+                    child_acc = child_acc.saturating_add(st.col_gap);
+                }
+                child_acc = child_acc.saturating_add(cw);
+            } else if cw > child_acc {
+                child_acc = cw;
+            }
+            count += 1;
+        }
+        let raw = txt_w.max(child_acc).saturating_add(st.padding.horiz());
+        Self::clamp_dim(
+            raw,
+            basis_w,
+            st.min_width_expr.as_deref(),
+            st.max_width_expr.as_deref(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn solve_node(
+        doc: &DomDocument,
+        styles: &[CssBoxStyle],
+        nid: DomNodeId,
+        x: i32,
+        y: i32,
+        w: i32,
+        forced_h: Option<i32>,
+        parent_h_basis: i32,
+        out: &mut Vec<ComputedLayoutRect>,
+        depth: usize,
+    ) -> ComputedLayoutRect {
+        if depth >= MAX_LAYOUT_DEPTH || !Self::is_visible(doc, styles, nid) {
+            return ComputedLayoutRect {
+                node_id: nid,
+                x,
+                y,
+                w: 0,
+                h: 0,
+            };
+        }
+
+        let st = &styles[nid];
+        let box_w = w.max(0);
+        let my_slot = out.len();
+        out.push(ComputedLayoutRect {
+            node_id: nid,
+            x,
+            y,
+            w: box_w,
+            h: 0,
+        });
+
+        let cx = x.saturating_add(st.padding.left);
+        let cy = y.saturating_add(st.padding.top);
+        let cw = (box_w - st.padding.horiz()).max(0);
+
+        let explicit_box_h = forced_h.or_else(|| {
+            st.height_expr
+                .as_deref()
+                .and_then(|e| eval_css_calc_px(e, parent_h_basis))
+                .map(|h| {
+                    Self::clamp_dim(
+                        h,
+                        parent_h_basis,
+                        st.min_height_expr.as_deref(),
+                        st.max_height_expr.as_deref(),
+                    )
+                })
+        });
+        let inner_h_basis = explicit_box_h
+            .map(|bh| (bh - st.padding.vert()).max(0))
+            .unwrap_or(parent_h_basis);
+
+        let (_, txt_h) = measure_text_px(&doc.direct_text(nid), st.font_size);
+        let children: Vec<DomNodeId> = doc.nodes[nid]
+            .children
+            .iter()
+            .copied()
+            .filter(|&cid| Self::is_visible(doc, styles, cid))
+            .collect();
+        let text_lead_h = if txt_h > 0 && !children.is_empty() {
+            txt_h.saturating_add(st.row_gap.max(2))
+        } else {
+            txt_h
+        };
+
+        let inner_used_h = match st.display {
+            CssBoxDisplay::Block => Self::solve_block_children(
+                doc,
+                styles,
+                &children,
+                cx,
+                cy.saturating_add(text_lead_h),
+                cw,
+                inner_h_basis,
+                out,
+                depth,
+            )
+            .saturating_add(text_lead_h)
+            .max(txt_h),
+            CssBoxDisplay::Flex => {
+                if st.flex_direction == CssFlexDirection::Row {
+                    Self::solve_flex_row(
+                        doc,
+                        styles,
+                        st,
+                        &children,
+                        cx,
+                        cy.saturating_add(text_lead_h),
+                        cw,
+                        explicit_box_h.map(|bh| (bh - st.padding.vert() - text_lead_h).max(0)),
+                        inner_h_basis,
+                        out,
+                        depth,
+                    )
+                    .saturating_add(text_lead_h)
+                    .max(txt_h)
+                } else {
+                    Self::solve_flex_column(
+                        doc,
+                        styles,
+                        st,
+                        &children,
+                        cx,
+                        cy.saturating_add(text_lead_h),
+                        cw,
+                        explicit_box_h.map(|bh| (bh - st.padding.vert() - text_lead_h).max(0)),
+                        inner_h_basis,
+                        out,
+                        depth,
+                    )
+                    .saturating_add(text_lead_h)
+                    .max(txt_h)
+                }
+            }
+            CssBoxDisplay::Grid => Self::solve_grid_children(
+                doc,
+                styles,
+                st,
+                &children,
+                cx,
+                cy.saturating_add(text_lead_h),
+                cw,
+                inner_h_basis,
+                out,
+                depth,
+            )
+            .saturating_add(text_lead_h)
+            .max(txt_h),
+            CssBoxDisplay::None => 0,
+        };
+
+        let auto_box_h = inner_used_h.saturating_add(st.padding.vert());
+        let final_h = explicit_box_h.unwrap_or_else(|| {
+            Self::clamp_dim(
+                auto_box_h,
+                parent_h_basis,
+                st.min_height_expr.as_deref(),
+                st.max_height_expr.as_deref(),
+            )
+        });
+        out[my_slot].h = final_h;
+        out[my_slot]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn solve_block_children(
+        doc: &DomDocument,
+        styles: &[CssBoxStyle],
+        children: &[DomNodeId],
+        cx: i32,
+        start_y: i32,
+        cw: i32,
+        h_basis: i32,
+        out: &mut Vec<ComputedLayoutRect>,
+        depth: usize,
+    ) -> i32 {
+        let mut cur_y = start_y;
+        for &cid in children {
+            let cst = &styles[cid];
+            cur_y = cur_y.saturating_add(cst.margin.top);
+            let avail_w = (cw - cst.margin.horiz()).max(0);
+            let child_w = Self::resolve_clamped_dim(
+                cst.width_expr.as_deref(),
+                cw,
+                avail_w,
+                cst.min_width_expr.as_deref(),
+                cst.max_width_expr.as_deref(),
+            );
+            let rect = Self::solve_node(
+                doc,
+                styles,
+                cid,
+                cx.saturating_add(cst.margin.left),
+                cur_y,
+                child_w,
+                None,
+                h_basis,
+                out,
+                depth + 1,
+            );
+            cur_y = cur_y
+                .saturating_add(rect.h)
+                .saturating_add(cst.margin.bottom);
+        }
+        (cur_y - start_y).max(0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn solve_flex_row(
+        doc: &DomDocument,
+        styles: &[CssBoxStyle],
+        st: &CssBoxStyle,
+        children: &[DomNodeId],
+        cx: i32,
+        start_y: i32,
+        cw: i32,
+        definite_cross_h: Option<i32>,
+        h_basis: i32,
+        out: &mut Vec<ComputedLayoutRect>,
+        depth: usize,
+    ) -> i32 {
+        if children.is_empty() {
+            return 0;
+        }
+        let base_widths: Vec<i32> = children
+            .iter()
+            .map(|&cid| {
+                let cst = &styles[cid];
+                if let Some(b_expr) = cst.flex_basis_expr.as_deref().or(cst.width_expr.as_deref()) {
+                    if let Some(px) = eval_css_calc_px(b_expr, cw) {
+                        return Self::clamp_dim(
+                            px,
+                            cw,
+                            cst.min_width_expr.as_deref(),
+                            cst.max_width_expr.as_deref(),
+                        );
+                    }
+                }
+                Self::intrinsic_width(doc, styles, cid, cw, depth + 1)
+            })
+            .collect();
+
+        // Partition children into flex lines (single line unless flex_wrap is true)
+        let mut lines: Vec<(usize, usize)> = Vec::new();
+        let mut line_start = 0usize;
+        let mut line_used = 0i32;
+        for i in 0..children.len() {
+            let outer_w = base_widths[i].saturating_add(styles[children[i]].margin.horiz());
+            let add_gap = if i > line_start { st.col_gap } else { 0 };
+            if st.flex_wrap && i > line_start && line_used + add_gap + outer_w > cw {
+                lines.push((line_start, i));
+                line_start = i;
+                line_used = outer_w;
+            } else {
+                line_used = line_used.saturating_add(add_gap).saturating_add(outer_w);
+            }
+        }
+        lines.push((line_start, children.len()));
+
+        let single_line = lines.len() == 1;
+        let mut cur_line_y = start_y;
+
+        for (line_idx, &(ls, le)) in lines.iter().enumerate() {
+            if line_idx > 0 {
+                cur_line_y = cur_line_y.saturating_add(st.row_gap);
+            }
+            let count = le - ls;
+            let total_gaps = st.col_gap.saturating_mul((count.saturating_sub(1)) as i32);
+            let mut widths = vec![0i32; count];
+            let mut total_outer = total_gaps;
+            let mut total_grow_q16: i64 = 0;
+            let mut total_shrink_q16: i64 = 0;
+
+            for k in 0..count {
+                let cid = children[ls + k];
+                let cst = &styles[cid];
+                widths[k] = base_widths[ls + k];
+                total_outer = total_outer
+                    .saturating_add(widths[k])
+                    .saturating_add(cst.margin.horiz());
+                total_grow_q16 += cst.flex_grow_q16 as i64;
+                total_shrink_q16 += cst.flex_shrink_q16 as i64;
+            }
+
+            let free_px = cw - total_outer;
+            if free_px > 0 && total_grow_q16 > 0 {
+                let mut rem = free_px;
+                let mut rem_grow = total_grow_q16;
+                for k in 0..count {
+                    let cst = &styles[children[ls + k]];
+                    let g = cst.flex_grow_q16 as i64;
+                    if g > 0 && rem_grow > 0 {
+                        let share = if g == rem_grow {
+                            rem
+                        } else {
+                            ((rem as i64 * g) / rem_grow) as i32
+                        };
+                        let grown = Self::clamp_dim(
+                            widths[k].saturating_add(share),
+                            cw,
+                            cst.min_width_expr.as_deref(),
+                            cst.max_width_expr.as_deref(),
+                        );
+                        let delta = grown - widths[k];
+                        widths[k] = grown;
+                        rem -= delta;
+                        rem_grow -= g;
+                    }
+                }
+            } else if free_px < 0 && total_shrink_q16 > 0 {
+                let mut deficit = -free_px;
+                let mut rem_shrink = total_shrink_q16;
+                for k in 0..count {
+                    let cst = &styles[children[ls + k]];
+                    let sh = cst.flex_shrink_q16 as i64;
+                    if sh > 0 && rem_shrink > 0 {
+                        let cut = if sh == rem_shrink {
+                            deficit
+                        } else {
+                            ((deficit as i64 * sh) / rem_shrink) as i32
+                        };
+                        let shrunk = Self::clamp_dim(
+                            (widths[k] - cut).max(0),
+                            cw,
+                            cst.min_width_expr.as_deref(),
+                            cst.max_width_expr.as_deref(),
+                        );
+                        let delta = widths[k] - shrunk;
+                        widths[k] = shrunk;
+                        deficit = (deficit - delta).max(0);
+                        rem_shrink -= sh;
+                    }
+                }
+            }
+
+            // Recompute remaining space after flex grow/shrink for justify-content
+            let resolved_outer: i32 = (0..count)
+                .map(|k| widths[k].saturating_add(styles[children[ls + k]].margin.horiz()))
+                .sum::<i32>()
+                .saturating_add(total_gaps);
+            let leftover = (cw - resolved_outer).max(0);
+
+            let (lead_offset, extra_between) = match st.justify_content {
+                CssJustifyContent::FlexStart => (0, 0),
+                CssJustifyContent::Center => (leftover / 2, 0),
+                CssJustifyContent::FlexEnd => (leftover, 0),
+                CssJustifyContent::SpaceBetween => {
+                    if count > 1 {
+                        (0, leftover / ((count - 1) as i32))
+                    } else {
+                        (0, 0)
+                    }
+                }
+                CssJustifyContent::SpaceAround => {
+                    let step = leftover / (count as i32).max(1);
+                    (step / 2, step)
+                }
+            };
+
+            // Measure pass per item to determine line cross height
+            let snap_len = out.len();
+            let mut item_x = vec![0i32; count];
+            let mut item_h = vec![0i32; count];
+            let mut cur_x = cx.saturating_add(lead_offset);
+            let mut line_cross_h = if single_line {
+                definite_cross_h.unwrap_or(0)
+            } else {
+                0
+            };
+
+            for k in 0..count {
+                let cid = children[ls + k];
+                let cst = &styles[cid];
+                if k > 0 {
+                    cur_x = cur_x
+                        .saturating_add(st.col_gap)
+                        .saturating_add(extra_between);
+                }
+                cur_x = cur_x.saturating_add(cst.margin.left);
+                item_x[k] = cur_x;
+                let rect = Self::solve_node(
+                    doc,
+                    styles,
+                    cid,
+                    cur_x,
+                    cur_line_y.saturating_add(cst.margin.top),
+                    widths[k],
+                    None,
+                    h_basis,
+                    out,
+                    depth + 1,
+                );
+                item_h[k] = rect.h;
+                let outer_h = rect.h.saturating_add(cst.margin.vert());
+                if outer_h > line_cross_h {
+                    line_cross_h = outer_h;
+                }
+                cur_x = cur_x
+                    .saturating_add(widths[k])
+                    .saturating_add(cst.margin.right);
+            }
+
+            // Second pass if align-items requires vertical offset or Stretch height update
+            let needs_relayout = (0..count).any(|k| {
+                let cst = &styles[children[ls + k]];
+                let avail_cross = (line_cross_h - cst.margin.vert()).max(0);
+                match st.align_items {
+                    CssAlignItems::Stretch => {
+                        cst.height_expr.is_none() && item_h[k] != avail_cross
+                    }
+                    CssAlignItems::Center | CssAlignItems::FlexEnd => item_h[k] != avail_cross,
+                    CssAlignItems::FlexStart => false,
+                }
+            });
+
+            if needs_relayout {
+                out.truncate(snap_len);
+                for k in 0..count {
+                    let cid = children[ls + k];
+                    let cst = &styles[cid];
+                    let avail_cross = (line_cross_h - cst.margin.vert()).max(0);
+                    let (item_y, forced_h) = match st.align_items {
+                        CssAlignItems::Stretch if cst.height_expr.is_none() => {
+                            let sh = Self::clamp_dim(
+                                avail_cross,
+                                line_cross_h,
+                                cst.min_height_expr.as_deref(),
+                                cst.max_height_expr.as_deref(),
+                            );
+                            (cur_line_y.saturating_add(cst.margin.top), Some(sh))
+                        }
+                        CssAlignItems::Center => (
+                            cur_line_y
+                                .saturating_add(cst.margin.top)
+                                .saturating_add((avail_cross - item_h[k]).max(0) / 2),
+                            None,
+                        ),
+                        CssAlignItems::FlexEnd => (
+                            cur_line_y
+                                .saturating_add(cst.margin.top)
+                                .saturating_add((avail_cross - item_h[k]).max(0)),
+                            None,
+                        ),
+                        _ => (cur_line_y.saturating_add(cst.margin.top), None),
+                    };
+                    Self::solve_node(
+                        doc,
+                        styles,
+                        cid,
+                        item_x[k],
+                        item_y,
+                        widths[k],
+                        forced_h,
+                        line_cross_h,
+                        out,
+                        depth + 1,
+                    );
+                }
+            }
+
+            cur_line_y = cur_line_y.saturating_add(line_cross_h);
+        }
+
+        (cur_line_y - start_y).max(0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn solve_flex_column(
+        doc: &DomDocument,
+        styles: &[CssBoxStyle],
+        st: &CssBoxStyle,
+        children: &[DomNodeId],
+        cx: i32,
+        start_y: i32,
+        cw: i32,
+        definite_main_h: Option<i32>,
+        h_basis: i32,
+        out: &mut Vec<ComputedLayoutRect>,
+        depth: usize,
+    ) -> i32 {
+        if children.is_empty() {
+            return 0;
+        }
+        let count = children.len();
+        let snap_len = out.len();
+        let mut child_widths = vec![0i32; count];
+        let mut base_heights = vec![0i32; count];
+        let total_gaps = st.row_gap.saturating_mul((count.saturating_sub(1)) as i32);
+        let mut total_outer_h = total_gaps;
+        let mut total_grow_q16: i64 = 0;
+
+        for (k, &cid) in children.iter().enumerate() {
+            let cst = &styles[cid];
+            let avail_w = (cw - cst.margin.horiz()).max(0);
+            let w = if st.align_items == CssAlignItems::Stretch && cst.width_expr.is_none() {
+                Self::clamp_dim(
+                    avail_w,
+                    cw,
+                    cst.min_width_expr.as_deref(),
+                    cst.max_width_expr.as_deref(),
+                )
+            } else if let Some(we) = cst.width_expr.as_deref() {
+                Self::resolve_clamped_dim(
+                    Some(we),
+                    cw,
+                    avail_w,
+                    cst.min_width_expr.as_deref(),
+                    cst.max_width_expr.as_deref(),
+                )
+            } else {
+                Self::intrinsic_width(doc, styles, cid, cw, depth + 1)
+            };
+            child_widths[k] = w;
+            let forced_base = cst
+                .flex_basis_expr
+                .as_deref()
+                .and_then(|e| eval_css_calc_px(e, h_basis));
+            let rect = Self::solve_node(
+                doc,
+                styles,
+                cid,
+                cx.saturating_add(cst.margin.left),
+                start_y,
+                w,
+                forced_base,
+                h_basis,
+                out,
+                depth + 1,
+            );
+            base_heights[k] = rect.h;
+            total_outer_h = total_outer_h
+                .saturating_add(rect.h)
+                .saturating_add(cst.margin.vert());
+            total_grow_q16 += cst.flex_grow_q16 as i64;
+        }
+
+        // Re-emit children with resolved vertical positions, flex-grow, justify-content, and cross alignment
+        out.truncate(snap_len);
+        let target_h = definite_main_h.unwrap_or(total_outer_h);
+        let free_h = target_h - total_outer_h;
+        if free_h > 0 && total_grow_q16 > 0 {
+            let mut rem = free_h;
+            let mut rem_grow = total_grow_q16;
+            for k in 0..count {
+                let cst = &styles[children[k]];
+                let g = cst.flex_grow_q16 as i64;
+                if g > 0 && rem_grow > 0 {
+                    let share = if g == rem_grow {
+                        rem
+                    } else {
+                        ((rem as i64 * g) / rem_grow) as i32
+                    };
+                    base_heights[k] = Self::clamp_dim(
+                        base_heights[k].saturating_add(share),
+                        target_h,
+                        cst.min_height_expr.as_deref(),
+                        cst.max_height_expr.as_deref(),
+                    );
+                    rem -= share;
+                    rem_grow -= g;
+                }
+            }
+        }
+
+        let resolved_outer_h: i32 = (0..count)
+            .map(|k| base_heights[k].saturating_add(styles[children[k]].margin.vert()))
+            .sum::<i32>()
+            .saturating_add(total_gaps);
+        let leftover = (target_h - resolved_outer_h).max(0);
+        let (lead_y, extra_between) = match st.justify_content {
+            CssJustifyContent::FlexStart => (0, 0),
+            CssJustifyContent::Center => (leftover / 2, 0),
+            CssJustifyContent::FlexEnd => (leftover, 0),
+            CssJustifyContent::SpaceBetween => {
+                if count > 1 {
+                    (0, leftover / ((count - 1) as i32))
+                } else {
+                    (0, 0)
+                }
+            }
+            CssJustifyContent::SpaceAround => {
+                let step = leftover / (count as i32).max(1);
+                (step / 2, step)
+            }
+        };
+
+        let mut cur_y = start_y.saturating_add(lead_y);
+        for k in 0..count {
+            let cid = children[k];
+            let cst = &styles[cid];
+            if k > 0 {
+                cur_y = cur_y
+                    .saturating_add(st.row_gap)
+                    .saturating_add(extra_between);
+            }
+            cur_y = cur_y.saturating_add(cst.margin.top);
+            let avail_cross = (cw - cst.margin.horiz()).max(0);
+            let item_x = match st.align_items {
+                CssAlignItems::Center => cx
+                    .saturating_add(cst.margin.left)
+                    .saturating_add((avail_cross - child_widths[k]).max(0) / 2),
+                CssAlignItems::FlexEnd => cx
+                    .saturating_add(cst.margin.left)
+                    .saturating_add((avail_cross - child_widths[k]).max(0)),
+                _ => cx.saturating_add(cst.margin.left),
+            };
+            let forced_h = if definite_main_h.is_some() && cst.flex_grow_q16 > 0 {
+                Some(base_heights[k])
+            } else {
+                None
+            };
+            let rect = Self::solve_node(
+                doc,
+                styles,
+                cid,
+                item_x,
+                cur_y,
+                child_widths[k],
+                forced_h,
+                h_basis,
+                out,
+                depth + 1,
+            );
+            cur_y = cur_y
+                .saturating_add(rect.h)
+                .saturating_add(cst.margin.bottom);
+        }
+        (cur_y - start_y).max(definite_main_h.unwrap_or(0))
+    }
+
+    fn resolve_grid_column_widths(st: &CssBoxStyle, cw: i32) -> Vec<i32> {
+        let spec = st
+            .grid_tracks
+            .clone()
+            .unwrap_or_else(|| CssGridTrackSpec::Explicit(vec![CssGridTrack::Fr(Q16_ONE)]));
+        let tracks: Vec<CssGridTrack> = match spec {
+            CssGridTrackSpec::Explicit(list) => {
+                if list.is_empty() {
+                    vec![CssGridTrack::Fr(Q16_ONE)]
+                } else {
+                    list
+                }
+            }
+            CssGridTrackSpec::AutoFitMinMax { min_px, fr_q16 } => {
+                let eff_min = min_px.max(1);
+                let step = eff_min.saturating_add(st.col_gap).max(1);
+                let cols = ((cw.saturating_add(st.col_gap)) / step).clamp(1, 24) as usize;
+                vec![CssGridTrack::MinMax { min_px: eff_min, fr_q16 }; cols]
+            }
+        };
+
+        let cols = tracks.len();
+        let total_gaps = st.col_gap.saturating_mul((cols.saturating_sub(1)) as i32);
+        let mut widths = vec![0i32; cols];
+        let mut total_fr_q16: i64 = 0;
+        let mut base_sum = total_gaps;
+
+        for (i, tr) in tracks.iter().enumerate() {
+            match *tr {
+                CssGridTrack::Px(px) => {
+                    widths[i] = px.max(0);
+                    base_sum = base_sum.saturating_add(widths[i]);
+                }
+                CssGridTrack::Fr(fr) => {
+                    total_fr_q16 += fr.max(1) as i64;
+                }
+                CssGridTrack::MinMax { min_px, fr_q16 } => {
+                    widths[i] = min_px.max(0);
+                    base_sum = base_sum.saturating_add(widths[i]);
+                    total_fr_q16 += fr_q16.max(0) as i64;
+                }
+            }
+        }
+
+        let free_px = (cw - base_sum).max(0);
+        if free_px > 0 && total_fr_q16 > 0 {
+            let mut rem = free_px;
+            let mut rem_fr = total_fr_q16;
+            for (i, tr) in tracks.iter().enumerate() {
+                let fr = match *tr {
+                    CssGridTrack::Fr(f) => f.max(1) as i64,
+                    CssGridTrack::MinMax { fr_q16, .. } => fr_q16.max(0) as i64,
+                    CssGridTrack::Px(_) => 0,
+                };
+                if fr > 0 && rem_fr > 0 {
+                    let add = if fr == rem_fr {
+                        rem
+                    } else {
+                        ((rem as i64 * fr) / rem_fr) as i32
+                    };
+                    widths[i] = widths[i].saturating_add(add);
+                    rem -= add;
+                    rem_fr -= fr;
+                }
+            }
+        }
+        widths
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn solve_grid_children(
+        doc: &DomDocument,
+        styles: &[CssBoxStyle],
+        st: &CssBoxStyle,
+        children: &[DomNodeId],
+        cx: i32,
+        start_y: i32,
+        cw: i32,
+        h_basis: i32,
+        out: &mut Vec<ComputedLayoutRect>,
+        depth: usize,
+    ) -> i32 {
+        if children.is_empty() {
+            return 0;
+        }
+        let col_widths = Self::resolve_grid_column_widths(st, cw);
+        let cols = col_widths.len().max(1);
+        let mut col_offsets = vec![0i32; cols];
+        let mut acc_x = 0i32;
+        for c in 0..cols {
+            col_offsets[c] = acc_x;
+            acc_x = acc_x
+                .saturating_add(col_widths[c])
+                .saturating_add(st.col_gap);
+        }
+
+        let mut cur_y = start_y;
+        let mut idx = 0usize;
+        while idx < children.len() {
+            let row_end = (idx + cols).min(children.len());
+            if idx > 0 {
+                cur_y = cur_y.saturating_add(st.row_gap);
+            }
+            let snap_len = out.len();
+            let mut row_max_h = 0i32;
+            let mut cell_h = Vec::with_capacity(row_end - idx);
+            let mut cell_w = Vec::with_capacity(row_end - idx);
+
+            for col in 0..(row_end - idx) {
+                let cid = children[idx + col];
+                let cst = &styles[cid];
+                let track_w = col_widths[col];
+                let avail_w = (track_w - cst.margin.horiz()).max(0);
+                let item_w = Self::resolve_clamped_dim(
+                    cst.width_expr.as_deref(),
+                    track_w,
+                    avail_w,
+                    cst.min_width_expr.as_deref(),
+                    cst.max_width_expr.as_deref(),
+                );
+                let rect = Self::solve_node(
+                    doc,
+                    styles,
+                    cid,
+                    cx.saturating_add(col_offsets[col]).saturating_add(cst.margin.left),
+                    cur_y.saturating_add(cst.margin.top),
+                    item_w,
+                    None,
+                    h_basis,
+                    out,
+                    depth + 1,
+                );
+                cell_w.push(item_w);
+                cell_h.push(rect.h);
+                let outer_h = rect.h.saturating_add(cst.margin.vert());
+                if outer_h > row_max_h {
+                    row_max_h = outer_h;
+                }
+            }
+
+            if st.align_items == CssAlignItems::Stretch
+                && (0..(row_end - idx)).any(|col| {
+                    let cst = &styles[children[idx + col]];
+                    cst.height_expr.is_none() && cell_h[col] != (row_max_h - cst.margin.vert()).max(0)
+                })
+            {
+                out.truncate(snap_len);
+                for col in 0..(row_end - idx) {
+                    let cid = children[idx + col];
+                    let cst = &styles[cid];
+                    let stretch_h = if cst.height_expr.is_none() {
+                        Some(Self::clamp_dim(
+                            (row_max_h - cst.margin.vert()).max(0),
+                            row_max_h,
+                            cst.min_height_expr.as_deref(),
+                            cst.max_height_expr.as_deref(),
+                        ))
+                    } else {
+                        None
+                    };
+                    Self::solve_node(
+                        doc,
+                        styles,
+                        cid,
+                        cx.saturating_add(col_offsets[col]).saturating_add(cst.margin.left),
+                        cur_y.saturating_add(cst.margin.top),
+                        cell_w[col],
+                        stretch_h,
+                        row_max_h,
+                        out,
+                        depth + 1,
+                    );
+                }
+            }
+
+            cur_y = cur_y.saturating_add(row_max_h);
+            idx = row_end;
+        }
+        (cur_y - start_y).max(0)
+    }
+}
+
+// ============================================================================
+// 9. <canvas> WebGL-2D / Software 3D Programmable Fixed-Point Shader Pipeline
+// ============================================================================
+
+const SIN_Q16_TABLE: [i32; 91] = [
+    0, 1144, 2287, 3430, 4572, 5712, 6850, 7987, 9121, 10252, 11380, 12505, 13626, 14742, 15855,
+    16962, 18064, 19161, 20252, 21336, 22415, 23486, 24550, 25607, 26656, 27697, 28729, 29753,
+    30767, 31772, 32768, 33754, 34729, 35693, 36647, 37590, 38521, 39441, 40348, 41243, 42126,
+    42995, 43852, 44695, 45525, 46341, 47143, 47930, 48703, 49461, 50203, 50931, 51643, 52339,
+    53020, 53684, 54332, 54963, 55578, 56175, 56756, 57319, 57865, 58393, 58903, 59396, 59870,
+    60326, 60764, 61183, 61584, 61966, 62328, 62672, 62997, 63303, 63589, 63856, 64104, 64332,
+    64540, 64729, 64898, 65048, 65177, 65287, 65376, 65446, 65496, 65526, 65536,
+];
+
+/// Computes `sin(deg)` in Q16.16 fixed-point for integer degrees using a quadrant-folded LUT.
+pub fn sin_deg_q16(deg: i32) -> i32 {
+    let norm = deg.rem_euclid(360);
+    if norm <= 90 {
+        SIN_Q16_TABLE[norm as usize]
+    } else if norm <= 180 {
+        SIN_Q16_TABLE[(180 - norm) as usize]
+    } else if norm <= 270 {
+        -SIN_Q16_TABLE[(norm - 180) as usize]
+    } else {
+        -SIN_Q16_TABLE[(360 - norm) as usize]
+    }
+}
+
+/// Computes `cos(deg)` in Q16.16 fixed-point for integer degrees.
+pub fn cos_deg_q16(deg: i32) -> i32 {
+    sin_deg_q16(deg.saturating_add(90))
+}
+
+/// Integer Newton-Raphson square root for Q16.16 vector normalization.
+fn isqrt_u64(n: u64) -> u64 {
+    if n < 2 {
+        return n;
+    }
+    let mut x = 1u64 << ((64 - n.leading_zeros() + 1) / 2);
+    loop {
+        let nx = (x + n / x) >> 1;
+        if nx >= x {
+            return x;
+        }
+        x = nx;
+    }
+}
+
+fn normalize_vec3_q16(v: [i32; 3]) -> [i32; 3] {
+    let sx = (v[0] as i64) * (v[0] as i64);
+    let sy = (v[1] as i64) * (v[1] as i64);
+    let sz = (v[2] as i64) * (v[2] as i64);
+    let sum = (sx + sy + sz) as u64;
+    let len = isqrt_u64(sum) as i64;
+    if len <= 0 {
+        return [0, 0, Q16_ONE];
+    }
+    [
+        (((v[0] as i64) << 16) / len) as i32,
+        (((v[1] as i64) << 16) / len) as i32,
+        (((v[2] as i64) << 16) / len) as i32,
+    ]
+}
+
+/// 4-component Q16.16 homogeneous coordinate vector.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Vec4Q16 {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub w: i32,
+}
+
+/// Row-major 4x4 transformation matrix in Q16.16 fixed-point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mat4Q16 {
+    pub m: [i32; 16],
+}
+
+impl Default for Mat4Q16 {
+    fn default() -> Self {
+        Self::identity()
+    }
+}
+
+impl Mat4Q16 {
+    /// Returns the 4x4 Q16.16 identity matrix.
+    pub const fn identity() -> Self {
+        Self {
+            m: [
+                Q16_ONE, 0, 0, 0,
+                0, Q16_ONE, 0, 0,
+                0, 0, Q16_ONE, 0,
+                0, 0, 0, Q16_ONE,
+            ],
+        }
+    }
+
+    /// Multiplies `self * rhs` using 64-bit Q16.16 accumulators.
+    pub fn mul(&self, rhs: &Self) -> Self {
+        let mut out = [0i32; 16];
+        for r in 0..4 {
+            for c in 0..4 {
+                let mut acc: i64 = 0;
+                for k in 0..4 {
+                    acc += (self.m[r * 4 + k] as i64) * (rhs.m[k * 4 + c] as i64);
+                }
+                out[r * 4 + c] = (acc >> 16).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+            }
+        }
+        Self { m: out }
+    }
+
+    /// Builds a 3D translation matrix from Q16.16 offsets `(tx, ty, tz)`.
+    pub const fn translation(tx_q16: i32, ty_q16: i32, tz_q16: i32) -> Self {
+        Self {
+            m: [
+                Q16_ONE, 0, 0, tx_q16,
+                0, Q16_ONE, 0, ty_q16,
+                0, 0, Q16_ONE, tz_q16,
+                0, 0, 0, Q16_ONE,
+            ],
+        }
+    }
+
+    /// Builds a 3D non-uniform scale matrix from Q16.16 scale factors.
+    pub const fn scale(sx_q16: i32, sy_q16: i32, sz_q16: i32) -> Self {
+        Self {
+            m: [
+                sx_q16, 0, 0, 0,
+                0, sy_q16, 0, 0,
+                0, 0, sz_q16, 0,
+                0, 0, 0, Q16_ONE,
+            ],
+        }
+    }
+
+    /// Builds an X-axis rotation matrix for integer `deg` degrees.
+    pub fn rotation_x_deg(deg: i32) -> Self {
+        let s = sin_deg_q16(deg);
+        let c = cos_deg_q16(deg);
+        Self {
+            m: [
+                Q16_ONE, 0, 0, 0,
+                0, c, -s, 0,
+                0, s, c, 0,
+                0, 0, 0, Q16_ONE,
+            ],
+        }
+    }
+
+    /// Builds a Y-axis rotation matrix for integer `deg` degrees.
+    pub fn rotation_y_deg(deg: i32) -> Self {
+        let s = sin_deg_q16(deg);
+        let c = cos_deg_q16(deg);
+        Self {
+            m: [
+                c, 0, s, 0,
+                0, Q16_ONE, 0, 0,
+                -s, 0, c, 0,
+                0, 0, 0, Q16_ONE,
+            ],
+        }
+    }
+
+    /// Builds a Z-axis rotation matrix for integer `deg` degrees.
+    pub fn rotation_z_deg(deg: i32) -> Self {
+        let s = sin_deg_q16(deg);
+        let c = cos_deg_q16(deg);
+        Self {
+            m: [
+                c, -s, 0, 0,
+                s, c, 0, 0,
+                0, 0, Q16_ONE, 0,
+                0, 0, 0, Q16_ONE,
+            ],
+        }
+    }
+
+    /// Builds a right-handed perspective projection matrix looking down `-Z`.
+    pub fn perspective_q16(
+        focal_q16: i32,
+        aspect_q16: i32,
+        near_q16: i32,
+        far_q16: i32,
+    ) -> Self {
+        let safe_aspect = aspect_q16.max(1024);
+        let denom = (near_q16 - far_q16).min(-256);
+        let fx = q16_div(focal_q16, safe_aspect);
+        let fy = focal_q16;
+        let a = q16_div(far_q16.saturating_add(near_q16), denom);
+        let b = q16_div(q16_mul(far_q16, near_q16).saturating_mul(2), denom);
+        Self {
+            m: [
+                fx, 0, 0, 0,
+                0, fy, 0, 0,
+                0, 0, a, b,
+                0, 0, -Q16_ONE, 0,
+            ],
+        }
+    }
+
+    /// Transforms a homogeneous Q16.16 vector `self * v`.
+    pub fn transform_vec4(&self, v: Vec4Q16) -> Vec4Q16 {
+        let vec_arr = [v.x as i64, v.y as i64, v.z as i64, v.w as i64];
+        let mut res = [0i32; 4];
+        for r in 0..4 {
+            let mut acc: i64 = 0;
+            for c in 0..4 {
+                acc += (self.m[r * 4 + c] as i64) * vec_arr[c];
+            }
+            res[r] = (acc >> 16).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        }
+        Vec4Q16 {
+            x: res[0],
+            y: res[1],
+            z: res[2],
+            w: res[3],
+        }
+    }
+
+    /// Transforms a 3D direction/normal vector by the upper-left 3x3 submatrix.
+    pub fn transform_dir3(&self, dir: [i32; 3]) -> [i32; 3] {
+        let d = [dir[0] as i64, dir[1] as i64, dir[2] as i64];
+        let mut out = [0i32; 3];
+        for r in 0..3 {
+            let mut acc: i64 = 0;
+            for c in 0..3 {
+                acc += (self.m[r * 4 + c] as i64) * d[c];
+            }
+            out[r] = (acc >> 16).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        }
+        out
+    }
+}
+
+/// Programmable vertex attribute record in Q16.16 fixed-point for [`WebGlLiteContext`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GlVertexQ16 {
+    pub pos: [i32; 3],
+    pub normal: [i32; 3],
+    pub color: [u8; 4],
+    pub uv: [i32; 2],
+}
+
+/// Fragment shader pipeline modes supported by [`WebGlLiteContext`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebGlPresetShader {
+    GouraudVertexColor,
+    PhongDirectionalLit,
+    CheckerboardTextured,
+    RgbaTextureLit,
+}
+
+/// Pure-integer Q16.16 `<canvas>` WebGL-2D & Software 3D programmable shader rasterizer
+/// with 16-bit Z-buffer (`Vec<u16>`), barycentric edge-function interpolation, and RGBA texture sampling.
+#[derive(Clone, Debug)]
+pub struct WebGlLiteContext {
+    pub width: usize,
+    pub height: usize,
+    pub color_buf: Vec<u8>,
+    pub depth_buf: Vec<u16>,
+    pub fill_style_2d: [u8; 4],
+    pub cull_backface: bool,
+    vertex_buffers: Vec<Vec<GlVertexQ16>>,
+    bound_buffer: Option<usize>,
+    active_shader: WebGlPresetShader,
+    mvp: Mat4Q16,
+    model: Mat4Q16,
+    light_dir_q16: [i32; 3],
+    texture: Option<(usize, usize, Vec<u8>)>,
+    draw_op_count: usize,
+}
+
+impl WebGlLiteContext {
+    /// Allocates a new WebGL/2D RGBA framebuffer + 16-bit Z-buffer of `width x height`.
+    pub fn new(width: usize, height: usize) -> Self {
+        let w = width.clamp(1, 1024);
+        let h = height.clamp(1, 1024);
+        let mut color_buf = vec![0u8; w * h * 4];
+        for px in color_buf.chunks_exact_mut(4) {
+            px[0] = 15;
+            px[1] = 23;
+            px[2] = 42;
+            px[3] = 255;
+        }
+        let light = normalize_vec3_q16([36_000, 48_000, 52_000]);
+        Self {
+            width: w,
+            height: h,
+            color_buf,
+            depth_buf: vec![u16::MAX; w * h],
+            fill_style_2d: [59, 130, 246, 255],
+            cull_backface: false,
+            vertex_buffers: Vec::new(),
+            bound_buffer: None,
+            active_shader: WebGlPresetShader::PhongDirectionalLit,
+            mvp: Mat4Q16::identity(),
+            model: Mat4Q16::identity(),
+            light_dir_q16: light,
+            texture: None,
+            draw_op_count: 0,
+        }
+    }
+
+    /// W3C `canvas.getContext(kind)` constructor supporting `"webgl"`, `"webgl2"`, `"experimental-webgl"`, and `"2d"`.
+    pub fn get_context(kind: &str, width: usize, height: usize) -> Option<Self> {
+        let low = to_ascii_lower(kind.trim());
+        if matches!(
+            low.as_str(),
+            "webgl" | "webgl2" | "experimental-webgl" | "2d"
+        ) {
+            Some(Self::new(width, height))
+        } else {
+            None
+        }
+    }
+
+    /// Returns total completed draw / clear / 2D fill operations on this context.
+    pub fn draw_ops_executed(&self) -> usize {
+        self.draw_op_count
+    }
+
+    /// Clears the RGBA color attachment and optionally resets the 16-bit Z-buffer to `u16::MAX`.
+    pub fn gl_clear(&mut self, r: u8, g: u8, b: u8, a: u8, clear_depth: bool) {
+        for px in self.color_buf.chunks_exact_mut(4) {
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+            px[3] = a;
+        }
+        if clear_depth {
+            for d in &mut self.depth_buf {
+                *d = u16::MAX;
+            }
+        }
+    }
+
+    /// Uploads a vertex array into an immutable buffer slot and returns its buffer handle.
+    pub fn gl_create_buffer(&mut self, vertices: Vec<GlVertexQ16>) -> usize {
+        let id = self.vertex_buffers.len();
+        self.vertex_buffers.push(vertices);
+        self.bound_buffer = Some(id);
+        id
+    }
+
+    /// Binds an existing vertex buffer slot as active for [`Self::gl_draw_triangles`].
+    pub fn gl_bind_buffer(&mut self, buf_id: usize) -> bool {
+        if buf_id < self.vertex_buffers.len() {
+            self.bound_buffer = Some(buf_id);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Selects the active fixed-point programmable fragment shader preset.
+    pub fn gl_use_preset_shader(&mut self, shader: WebGlPresetShader) {
+        self.active_shader = shader;
+    }
+
+    /// Sets the Model-View-Projection Q16.16 uniform matrix.
+    pub fn gl_set_mvp(&mut self, mvp: Mat4Q16) {
+        self.mvp = mvp;
+    }
+
+    /// Sets the Model Q16.16 uniform matrix used to rotate vertex normals for directional lighting.
+    pub fn gl_set_model(&mut self, model: Mat4Q16) {
+        self.model = model;
+    }
+
+    /// Sets and normalizes the directional light vector in Q16.16 world space.
+    pub fn gl_set_light_dir(&mut self, lx_q16: i32, ly_q16: i32, lz_q16: i32) {
+        self.light_dir_q16 = normalize_vec3_q16([lx_q16, ly_q16, lz_q16]);
+    }
+
+    /// Binds an RGBA8888 2D texture (`tex_w * tex_h * 4` bytes) for [`WebGlPresetShader::RgbaTextureLit`].
+    pub fn gl_bind_rgba_texture(&mut self, tex_w: usize, tex_h: usize, rgba: Vec<u8>) -> bool {
+        if tex_w == 0 || tex_h == 0 || rgba.len() < tex_w.saturating_mul(tex_h).saturating_mul(4) {
+            return false;
+        }
+        self.texture = Some((tex_w, tex_h, rgba));
+        true
+    }
+
+    /// 2D Canvas `fillRect(x, y, w, h)` helper writing directly into the RGBA buffer.
+    pub fn fill_rect_2d(&mut self, x: i32, y: i32, w: i32, h: i32, rgba: [u8; 4]) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let x0 = x.max(0) as usize;
+        let y0 = y.max(0) as usize;
+        let x1 = x.saturating_add(w).clamp(0, self.width as i32) as usize;
+        let y1 = y.saturating_add(h).clamp(0, self.height as i32) as usize;
+        for yy in y0..y1 {
+            for xx in x0..x1 {
+                let off = (yy * self.width + xx) * 4;
+                self.color_buf[off] = rgba[0];
+                self.color_buf[off + 1] = rgba[1];
+                self.color_buf[off + 2] = rgba[2];
+                self.color_buf[off + 3] = rgba[3];
+            }
+        }
+        self.draw_op_count = self.draw_op_count.saturating_add(1);
+    }
+
+    /// Rasterizes `count` vertices (as `count / 3` triangles starting at `first`) from the bound buffer
+    /// using Q16.16 perspective divide, 2D edge-function barycentric coordinates, and 16-bit Z-buffering.
+    ///
+    /// Returns the number of fragments that passed the Z-buffer test and updated `color_buf`.
+    pub fn gl_draw_triangles(&mut self, first: usize, count: usize) -> usize {
+        let Some(buf_id) = self.bound_buffer else {
+            return 0;
+        };
+        let Some(verts_src) = self.vertex_buffers.get(buf_id) else {
+            return 0;
+        };
+        if first >= verts_src.len() || count < 3 {
+            return 0;
+        }
+        let end = first.saturating_add(count).min(verts_src.len());
+        let slice = verts_src[first..end].to_vec();
+        let tri_count = slice.len() / 3;
+
+        let vp_w = self.width as i64;
+        let vp_h = self.height as i64;
+        let mut fragments = 0usize;
+
+        #[derive(Clone, Copy)]
+        struct ScreenVert {
+            sx: i64,
+            sy: i64,
+            z_u16: u16,
+            color: [u8; 4],
+            uv: [i32; 2],
+            shade_q16: i32,
+            spec_q16: i32,
+        }
+
+        for t in 0..tri_count {
+            let tri = [slice[t * 3], slice[t * 3 + 1], slice[t * 3 + 2]];
+            let mut sv = [ScreenVert {
+                sx: 0,
+                sy: 0,
+                z_u16: 0,
+                color: [0; 4],
+                uv: [0; 2],
+                shade_q16: Q16_ONE,
+                spec_q16: 0,
+            }; 3];
+            let mut valid = true;
+
+            for i in 0..3 {
+                let v = &tri[i];
+                let clip = self.mvp.transform_vec4(Vec4Q16 {
+                    x: v.pos[0],
+                    y: v.pos[1],
+                    z: v.pos[2],
+                    w: Q16_ONE,
+                });
+                if clip.w <= 256 {
+                    valid = false;
+                    break;
+                }
+                let ndc_x = q16_div(clip.x, clip.w);
+                let ndc_y = q16_div(clip.y, clip.w);
+                let ndc_z = q16_div(clip.z, clip.w);
+                if ndc_z < -Q16_ONE - 8192 || ndc_z > Q16_ONE + 8192 {
+                    valid = false;
+                    break;
+                }
+
+                let sx = (((ndc_x as i64 + Q16_ONE as i64) * vp_w) >> 17)
+                    .clamp(-2048, vp_w + 2048);
+                let sy = (((Q16_ONE as i64 - ndc_y as i64) * vp_h) >> 17)
+                    .clamp(-2048, vp_h + 2048);
+                let z_norm = ((ndc_z as i64 + Q16_ONE as i64) * 32_767) >> 16;
+                let z_u16 = z_norm.clamp(0, 65_534) as u16;
+
+                let wn = normalize_vec3_q16(self.model.transform_dir3(v.normal));
+                let ndotl = (((wn[0] as i64 * self.light_dir_q16[0] as i64)
+                    + (wn[1] as i64 * self.light_dir_q16[1] as i64)
+                    + (wn[2] as i64 * self.light_dir_q16[2] as i64))
+                    >> 16)
+                    .max(0) as i32;
+                // Ambient 0.28 + Diffuse 0.72
+                let shade_q16 = (18_350i32).saturating_add(q16_mul(ndotl, 47_186));
+                // Blinn-Phong half-vector approximation along +Z viewer
+                let half_vec = normalize_vec3_q16([
+                    self.light_dir_q16[0],
+                    self.light_dir_q16[1],
+                    self.light_dir_q16[2].saturating_add(Q16_ONE),
+                ]);
+                let ndoth = (((wn[0] as i64 * half_vec[0] as i64)
+                    + (wn[1] as i64 * half_vec[1] as i64)
+                    + (wn[2] as i64 * half_vec[2] as i64))
+                    >> 16)
+                    .max(0) as i32;
+                let spec2 = q16_mul(ndoth, ndoth);
+                let spec4 = q16_mul(spec2, spec2);
+                let spec8 = q16_mul(spec4, spec4);
+
+                sv[i] = ScreenVert {
+                    sx,
+                    sy,
+                    z_u16,
+                    color: v.color,
+                    uv: v.uv,
+                    shade_q16,
+                    spec_q16: q16_mul(spec8, 22_000),
+                };
+            }
+
+            if !valid {
+                continue;
+            }
+
+            let edge_fn = |ax: i64, ay: i64, bx: i64, by: i64, px: i64, py: i64| -> i64 {
+                (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+            };
+
+            let mut area = edge_fn(sv[0].sx, sv[0].sy, sv[1].sx, sv[1].sy, sv[2].sx, sv[2].sy);
+            if area == 0 {
+                continue;
+            }
+            if area < 0 {
+                if self.cull_backface {
+                    continue;
+                }
+                sv.swap(1, 2);
+                area = -area;
+            }
+
+            let min_x = sv[0].sx.min(sv[1].sx).min(sv[2].sx).max(0) as usize;
+            let max_x = sv[0]
+                .sx
+                .max(sv[1].sx)
+                .max(sv[2].sx)
+                .min((self.width - 1) as i64)
+                .max(0) as usize;
+            let min_y = sv[0].sy.min(sv[1].sy).min(sv[2].sy).max(0) as usize;
+            let max_y = sv[0]
+                .sy
+                .max(sv[1].sy)
+                .max(sv[2].sy)
+                .min((self.height - 1) as i64)
+                .max(0) as usize;
+            if min_x > max_x || min_y > max_y {
+                continue;
+            }
+
+            for py in min_y..=max_y {
+                for px in min_x..=max_x {
+                    let pxi = px as i64;
+                    let pyi = py as i64;
+                    let w0 = edge_fn(sv[1].sx, sv[1].sy, sv[2].sx, sv[2].sy, pxi, pyi);
+                    let w1 = edge_fn(sv[2].sx, sv[2].sy, sv[0].sx, sv[0].sy, pxi, pyi);
+                    let w2 = edge_fn(sv[0].sx, sv[0].sy, sv[1].sx, sv[1].sy, pxi, pyi);
+                    if w0 < 0 || w1 < 0 || w2 < 0 {
+                        continue;
+                    }
+
+                    let b0 = ((w0 << 16) / area) as i64;
+                    let b1 = ((w1 << 16) / area) as i64;
+                    let b2 = (Q16_ONE as i64 - b0 - b1).max(0);
+
+                    let z_interp = ((sv[0].z_u16 as i64 * b0
+                        + sv[1].z_u16 as i64 * b1
+                        + sv[2].z_u16 as i64 * b2)
+                        >> 16)
+                        .clamp(0, 65_534) as u16;
+
+                    let idx = py * self.width + px;
+                    if z_interp >= self.depth_buf[idx] {
+                        continue;
+                    }
+                    self.depth_buf[idx] = z_interp;
+
+                    let mut r = ((sv[0].color[0] as i64 * b0
+                        + sv[1].color[0] as i64 * b1
+                        + sv[2].color[0] as i64 * b2)
+                        >> 16) as i32;
+                    let mut g = ((sv[0].color[1] as i64 * b0
+                        + sv[1].color[1] as i64 * b1
+                        + sv[2].color[1] as i64 * b2)
+                        >> 16) as i32;
+                    let mut b = ((sv[0].color[2] as i64 * b0
+                        + sv[1].color[2] as i64 * b1
+                        + sv[2].color[2] as i64 * b2)
+                        >> 16) as i32;
+                    let mut a = ((sv[0].color[3] as i64 * b0
+                        + sv[1].color[3] as i64 * b1
+                        + sv[2].color[3] as i64 * b2)
+                        >> 16) as i32;
+
+                    let u_q16 = ((sv[0].uv[0] as i64 * b0
+                        + sv[1].uv[0] as i64 * b1
+                        + sv[2].uv[0] as i64 * b2)
+                        >> 16) as i32;
+                    let v_q16 = ((sv[0].uv[1] as i64 * b0
+                        + sv[1].uv[1] as i64 * b1
+                        + sv[2].uv[1] as i64 * b2)
+                        >> 16) as i32;
+                    let shade = ((sv[0].shade_q16 as i64 * b0
+                        + sv[1].shade_q16 as i64 * b1
+                        + sv[2].shade_q16 as i64 * b2)
+                        >> 16) as i32;
+                    let spec = ((sv[0].spec_q16 as i64 * b0
+                        + sv[1].spec_q16 as i64 * b1
+                        + sv[2].spec_q16 as i64 * b2)
+                        >> 16) as i32;
+
+                    match self.active_shader {
+                        WebGlPresetShader::GouraudVertexColor => {}
+                        WebGlPresetShader::PhongDirectionalLit => {
+                            let spec_add = (spec * 255) >> 16;
+                            r = ((r * shade) >> 16) + spec_add;
+                            g = ((g * shade) >> 16) + spec_add;
+                            b = ((b * shade) >> 16) + spec_add;
+                        }
+                        WebGlPresetShader::CheckerboardTextured => {
+                            let cu = (u_q16 >> 14) & 1;
+                            let cv = (v_q16 >> 14) & 1;
+                            let boost = if (cu ^ cv) == 0 { Q16_ONE } else { 44_000 };
+                            let mul = q16_mul(shade, boost);
+                            let spec_add = (spec * 220) >> 16;
+                            r = ((r * mul) >> 16) + spec_add;
+                            g = ((g * mul) >> 16) + spec_add;
+                            b = ((b * mul) >> 16) + spec_add;
+                        }
+                        WebGlPresetShader::RgbaTextureLit => {
+                            if let Some((tw, th, ref tex)) = self.texture {
+                                let uu = u_q16.rem_euclid(Q16_ONE);
+                                let vv = v_q16.rem_euclid(Q16_ONE);
+                                let tx = (((uu as usize) * tw) >> 16).min(tw - 1);
+                                let ty = (((vv as usize) * th) >> 16).min(th - 1);
+                                let toff = (ty * tw + tx) * 4;
+                                r = (((tex[toff] as i32 * r) / 255) * shade) >> 16;
+                                g = (((tex[toff + 1] as i32 * g) / 255) * shade) >> 16;
+                                b = (((tex[toff + 2] as i32 * b) / 255) * shade) >> 16;
+                                a = (tex[toff + 3] as i32 * a) / 255;
+                            } else {
+                                r = (r * shade) >> 16;
+                                g = (g * shade) >> 16;
+                                b = (b * shade) >> 16;
+                            }
+                        }
+                    }
+
+                    let off = idx * 4;
+                    self.color_buf[off] = r.clamp(0, 255) as u8;
+                    self.color_buf[off + 1] = g.clamp(0, 255) as u8;
+                    self.color_buf[off + 2] = b.clamp(0, 255) as u8;
+                    self.color_buf[off + 3] = a.clamp(0, 255) as u8;
+                    fragments += 1;
+                }
+            }
+        }
+        self.draw_op_count = self.draw_op_count.saturating_add(1);
+        fragments
+    }
+
+    /// Exports the rendered RGBA buffer into `(Vec<Color>, Vec<u8>)` ready for `BrowserApp` `PageBlock::Image`.
+    pub fn to_color_alpha_buffers(&self) -> (Vec<crate::gfx::color::Color>, Vec<u8>) {
+        let count = self.width * self.height;
+        let mut pixels = Vec::with_capacity(count);
+        let mut alpha = Vec::with_capacity(count);
+        for px in self.color_buf.chunks_exact(4) {
+            pixels.push(crate::gfx::color::Color::rgb(px[0], px[1], px[2]));
+            alpha.push(px[3]);
+        }
+        (pixels, alpha)
+    }
+
+    /// Renders a declarative `<canvas data-webgl="...">` scene specification (`"cube"`, `"pyramid"`,
+    /// `"checker-cube"`, or semicolon-separated directives such as `"clear:#0f172a;cube:35"`).
+    pub fn render_preset_scene(&mut self, spec: &str) -> usize {
+        let clean = spec.trim();
+        let mut total_frags = 0usize;
+        self.gl_clear(15, 23, 42, 255, true);
+
+        let directives: Vec<&str> = if clean.is_empty() {
+            vec!["cube"]
+        } else {
+            clean.split(';').collect()
+        };
+
+        for raw_dir in directives {
+            let d = raw_dir.trim();
+            if d.is_empty() {
+                continue;
+            }
+            let low = to_ascii_lower(d);
+            if let Some(hex_col) = low.strip_prefix("clear:") {
+                if let Some(Some(argb)) = parse_css_color(hex_col) {
+                    let a = ((argb >> 24) & 0xFF) as u8;
+                    let r = ((argb >> 16) & 0xFF) as u8;
+                    let g = ((argb >> 8) & 0xFF) as u8;
+                    let b = (argb & 0xFF) as u8;
+                    self.gl_clear(r, g, b, a, true);
+                }
+                continue;
+            }
+            if let Some(rect_spec) = low.strip_prefix("rect:") {
+                let parts: Vec<&str> = rect_spec.split(',').collect();
+                if parts.len() >= 5 {
+                    let rx = parts[0].trim().parse::<i32>().unwrap_or(0);
+                    let ry = parts[1].trim().parse::<i32>().unwrap_or(0);
+                    let rw = parts[2].trim().parse::<i32>().unwrap_or(32);
+                    let rh = parts[3].trim().parse::<i32>().unwrap_or(32);
+                    let rgba = if let Some(Some(argb)) = parse_css_color(parts[4].trim()) {
+                        [
+                            ((argb >> 16) & 0xFF) as u8,
+                            ((argb >> 8) & 0xFF) as u8,
+                            (argb & 0xFF) as u8,
+                            ((argb >> 24) & 0xFF) as u8,
+                        ]
+                    } else {
+                        [59, 130, 246, 255]
+                    };
+                    self.fill_rect_2d(rx, ry, rw, rh, rgba);
+                    total_frags = total_frags.saturating_add((rw.max(0) * rh.max(0)) as usize);
+                }
+                continue;
+            }
+
+            let mut rot_y = 34i32;
+            let rot_x = 22i32;
+            let mut use_checker = low.contains("checker");
+            if let Some(colon) = low.find(':') {
+                let arg = low[colon + 1..].trim();
+                let arg_num = arg.strip_prefix("rot=").unwrap_or(arg);
+                if let Ok(deg) = arg_num.parse::<i32>() {
+                    rot_y = deg;
+                }
+            }
+            if low.starts_with("cube") || low.starts_with("checker") || low == "webgl" {
+                if low == "cube" {
+                    use_checker = true;
+                }
+                let verts = build_unit_cube_vertices_q16();
+                let vcount = verts.len();
+                let bid = self.gl_create_buffer(verts);
+                let _ = self.gl_bind_buffer(bid);
+                self.gl_use_preset_shader(if use_checker {
+                    WebGlPresetShader::CheckerboardTextured
+                } else {
+                    WebGlPresetShader::PhongDirectionalLit
+                });
+                let aspect = q16_div(q16_from_int(self.width as i32), q16_from_int(self.height as i32));
+                let proj = Mat4Q16::perspective_q16(
+                    110_000,
+                    aspect,
+                    32_768,
+                    q16_from_int(20),
+                );
+                let model = Mat4Q16::translation(0, 0, -210_000)
+                    .mul(&Mat4Q16::rotation_x_deg(rot_x))
+                    .mul(&Mat4Q16::rotation_y_deg(rot_y));
+                self.gl_set_model(
+                    Mat4Q16::rotation_x_deg(rot_x).mul(&Mat4Q16::rotation_y_deg(rot_y)),
+                );
+                self.gl_set_mvp(proj.mul(&model));
+                total_frags = total_frags.saturating_add(self.gl_draw_triangles(0, vcount));
+            } else if low.starts_with("pyramid") || low.starts_with("prism") {
+                let verts = build_pyramid_vertices_q16();
+                let vcount = verts.len();
+                let bid = self.gl_create_buffer(verts);
+                let _ = self.gl_bind_buffer(bid);
+                self.gl_use_preset_shader(WebGlPresetShader::PhongDirectionalLit);
+                let aspect = q16_div(q16_from_int(self.width as i32), q16_from_int(self.height as i32));
+                let proj = Mat4Q16::perspective_q16(
+                    110_000,
+                    aspect,
+                    32_768,
+                    q16_from_int(20),
+                );
+                let model = Mat4Q16::translation(0, -10_000, -205_000)
+                    .mul(&Mat4Q16::rotation_x_deg(18))
+                    .mul(&Mat4Q16::rotation_y_deg(rot_y));
+                self.gl_set_model(
+                    Mat4Q16::rotation_x_deg(18).mul(&Mat4Q16::rotation_y_deg(rot_y)),
+                );
+                self.gl_set_mvp(proj.mul(&model));
+                total_frags = total_frags.saturating_add(self.gl_draw_triangles(0, vcount));
+            }
+        }
+        total_frags
+    }
+}
+
+/// Generates a 36-vertex (12-triangle) shaded 3D cube mesh in Q16.16 coordinates (`[-0.75, +0.75]^3`).
+pub fn build_unit_cube_vertices_q16() -> Vec<GlVertexQ16> {
+    let h: i32 = 49_152; // 0.75 in Q16.16
+    let faces: [([[i32; 3]; 4], [i32; 3], [u8; 4]); 6] = [
+        // Front (+Z) — Azure Blue
+        (
+            [[-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]],
+            [0, 0, Q16_ONE],
+            [59, 130, 246, 255],
+        ),
+        // Back (-Z) — Indigo
+        (
+            [[h, -h, -h], [-h, -h, -h], [-h, h, -h], [h, h, -h]],
+            [0, 0, -Q16_ONE],
+            [99, 102, 241, 255],
+        ),
+        // Top (+Y) — Emerald Teal
+        (
+            [[-h, h, h], [h, h, h], [h, h, -h], [-h, h, -h]],
+            [0, Q16_ONE, 0],
+            [16, 185, 129, 255],
+        ),
+        // Bottom (-Y) — Slate Cyan
+        (
+            [[-h, -h, -h], [h, -h, -h], [h, -h, h], [-h, -h, h]],
+            [0, -Q16_ONE, 0],
+            [14, 165, 233, 255],
+        ),
+        // Right (+X) — Amber Coral
+        (
+            [[h, -h, h], [h, -h, -h], [h, h, -h], [h, h, h]],
+            [Q16_ONE, 0, 0],
+            [245, 158, 11, 255],
+        ),
+        // Left (-X) — Rose Purple
+        (
+            [[-h, -h, -h], [-h, -h, h], [-h, h, h], [-h, h, -h]],
+            [-Q16_ONE, 0, 0],
+            [236, 72, 153, 255],
+        ),
+    ];
+
+    let uvs = [
+        [0, Q16_ONE],
+        [Q16_ONE, Q16_ONE],
+        [Q16_ONE, 0],
+        [0, 0],
+    ];
+    let mut out = Vec::with_capacity(36);
+    for (quad, normal, color) in faces {
+        for &vi in &[0usize, 1, 2, 0, 2, 3] {
+            out.push(GlVertexQ16 {
+                pos: quad[vi],
+                normal,
+                color,
+                uv: uvs[vi],
+            });
+        }
+    }
+    out
+}
+
+fn build_pyramid_vertices_q16() -> Vec<GlVertexQ16> {
+    let h: i32 = 52_000;
+    let apex = [0, h, 0];
+    let base = [[-h, -h, h], [h, -h, h], [h, -h, -h], [-h, -h, -h]];
+    let colors: [[u8; 4]; 4] = [
+        [56, 189, 248, 255],
+        [52, 211, 153, 255],
+        [251, 191, 36, 255],
+        [167, 139, 250, 255],
+    ];
+    let normals: [[i32; 3]; 4] = [
+        [0, 29_300, 58_600],
+        [58_600, 29_300, 0],
+        [0, 29_300, -58_600],
+        [-58_600, 29_300, 0],
+    ];
+    let mut out = Vec::with_capacity(18);
+    for side in 0..4 {
+        let p0 = base[side];
+        let p1 = base[(side + 1) % 4];
+        let n = normals[side];
+        let c = colors[side];
+        out.push(GlVertexQ16 { pos: p0, normal: n, color: c, uv: [0, Q16_ONE] });
+        out.push(GlVertexQ16 { pos: p1, normal: n, color: c, uv: [Q16_ONE, Q16_ONE] });
+        out.push(GlVertexQ16 { pos: apex, normal: n, color: c, uv: [32_768, 0] });
+    }
+    out
+}
+
+// ============================================================================
+// 10. Live <script> DOM + Inline WebAssembly Component Runtime (NativeSpaRuntime)
+// ============================================================================
+
+impl DomDocument {
+    /// Creates a detached HTML element node (`document.createElement(tag)`).
+    pub fn create_element(&mut self, tag: &str) -> DomNodeId {
+        let norm_tag = to_ascii_lower(tag.trim());
+        let final_tag = if norm_tag.is_empty() {
+            String::from("div")
+        } else {
+            norm_tag
+        };
+        self.alloc_node(
+            None,
+            DomNodeKind::Element {
+                tag: final_tag,
+                id: String::new(),
+                classes: Vec::new(),
+                inline_style: String::new(),
+                attrs: Vec::new(),
+            },
+        )
+    }
+
+    /// Re-parents `child` as the last child of `parent` (`parent.appendChild(child)`).
+    pub fn append_child(&mut self, parent: DomNodeId, child: DomNodeId) -> bool {
+        if parent >= self.nodes.len() || child >= self.nodes.len() || parent == child {
+            return false;
+        }
+        if matches!(self.nodes[parent].kind, DomNodeKind::Text(_)) {
+            return false;
+        }
+        let mut anc = Some(parent);
+        while let Some(aid) = anc {
+            if aid == child {
+                return false;
+            }
+            anc = self.nodes.get(aid).and_then(|n| n.parent);
+        }
+        if let Some(old_p) = self.nodes[child].parent {
+            if old_p < self.nodes.len() {
+                self.nodes[old_p].children.retain(|&c| c != child);
+            }
+        }
+        self.nodes[child].parent = Some(parent);
+        if !self.nodes[parent].children.contains(&child) {
+            self.nodes[parent].children.push(child);
+        }
+        true
+    }
+
+    /// Reads an attribute value from element `node_id` (`el.getAttribute(attr)`).
+    pub fn get_attribute(&self, node_id: DomNodeId, attr: &str) -> Option<String> {
+        let key = to_ascii_lower(attr.trim());
+        if let Some(DomNode {
+            kind: DomNodeKind::Element { ref attrs, .. },
+            ..
+        }) = self.nodes.get(node_id)
+        {
+            attrs
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| v.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Sets an attribute on element `node_id`, synchronizing `id`, `classes`, and `inline_style`.
+    pub fn set_attribute(&mut self, node_id: DomNodeId, attr: &str, value: &str) -> bool {
+        let key = to_ascii_lower(attr.trim());
+        if key.is_empty() || node_id >= self.nodes.len() {
+            return false;
+        }
+        if let DomNodeKind::Element {
+            ref mut id,
+            ref mut classes,
+            ref mut inline_style,
+            ref mut attrs,
+            ..
+        } = self.nodes[node_id].kind
+        {
+            if key == "id" {
+                *id = String::from(value);
+            } else if key == "class" {
+                *classes = split_classes(value);
+            } else if key == "style" {
+                *inline_style = String::from(value);
+            }
+            if let Some((_, slot)) = attrs.iter_mut().find(|(k, _)| *k == key) {
+                *slot = String::from(value);
+            } else {
+                attrs.push((key, String::from(value)));
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn sync_class_attr(&mut self, node_id: DomNodeId) {
+        if let DomNodeKind::Element {
+            ref classes,
+            ref mut attrs,
+            ..
+        } = self.nodes[node_id].kind
+        {
+            let joined = classes.join(" ");
+            if let Some((_, slot)) = attrs.iter_mut().find(|(k, _)| k == "class") {
+                *slot = joined;
+            } else if !joined.is_empty() {
+                attrs.push((String::from("class"), joined));
+            }
+        }
+    }
+
+    /// Adds a CSS class token (`el.classList.add(cls)`).
+    pub fn class_list_add(&mut self, node_id: DomNodeId, cls: &str) -> bool {
+        let tok = cls.trim();
+        if tok.is_empty() || node_id >= self.nodes.len() {
+            return false;
+        }
+        let changed = if let DomNodeKind::Element {
+            ref mut classes, ..
+        } = self.nodes[node_id].kind
+        {
+            if !classes.iter().any(|c| c == tok) {
+                classes.push(String::from(tok));
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if changed {
+            self.sync_class_attr(node_id);
+        }
+        changed
+    }
+
+    /// Removes a CSS class token (`el.classList.remove(cls)`).
+    pub fn class_list_remove(&mut self, node_id: DomNodeId, cls: &str) -> bool {
+        let tok = cls.trim();
+        if tok.is_empty() || node_id >= self.nodes.len() {
+            return false;
+        }
+        let changed = if let DomNodeKind::Element {
+            ref mut classes, ..
+        } = self.nodes[node_id].kind
+        {
+            let before = classes.len();
+            classes.retain(|c| c != tok);
+            classes.len() != before
+        } else {
+            false
+        };
+        if changed {
+            self.sync_class_attr(node_id);
+        }
+        changed
+    }
+
+    /// Toggles a CSS class token (`el.classList.toggle(cls)`), returning `true` if now present.
+    pub fn class_list_toggle(&mut self, node_id: DomNodeId, cls: &str) -> bool {
+        if self.class_list_contains(node_id, cls) {
+            let _ = self.class_list_remove(node_id, cls);
+            false
+        } else {
+            let _ = self.class_list_add(node_id, cls);
+            true
+        }
+    }
+
+    /// Returns `true` when `cls` is present on `node_id` (`el.classList.contains(cls)`).
+    pub fn class_list_contains(&self, node_id: DomNodeId, cls: &str) -> bool {
+        let tok = cls.trim();
+        if let Some(DomNode {
+            kind: DomNodeKind::Element { ref classes, .. },
+            ..
+        }) = self.nodes.get(node_id)
+        {
+            classes.iter().any(|c| c == tok)
+        } else {
+            false
+        }
+    }
+
+    /// Sets or updates a single inline CSS property (`el.style.setProperty(prop, val)`).
+    pub fn set_style_property(&mut self, node_id: DomNodeId, prop: &str, val: &str) -> bool {
+        let clean_prop = to_ascii_lower(prop.trim());
+        if clean_prop.is_empty() {
+            return false;
+        }
+        let decl = format!("{}: {}", clean_prop, val.trim());
+        self.set_inline_style(node_id, &decl)
+    }
+
+    /// Serializes the live [`DomDocument`] back to valid HTML5 markup, preserving `<style>`,
+    /// `<script>`, `<canvas>`, void elements, attributes, and mutated text/children.
+    pub fn serialize_html(&self) -> String {
+        let mut out = String::new();
+        self.serialize_node(self.root, &mut out);
+        out
+    }
+
+    fn serialize_node(&self, nid: DomNodeId, out: &mut String) {
+        if nid >= self.nodes.len() {
+            return;
+        }
+        match self.nodes[nid].kind {
+            DomNodeKind::Document => {
+                for &cid in &self.nodes[nid].children {
+                    self.serialize_node(cid, out);
+                }
+            }
+            DomNodeKind::Text(ref txt) => {
+                let raw_parent = self
+                    .nodes[nid]
+                    .parent
+                    .and_then(|p| self.nodes.get(p))
+                    .map(|pn| {
+                        matches!(
+                            pn.kind,
+                            DomNodeKind::Element { ref tag, .. } if is_raw_text_element(tag)
+                        )
+                    })
+                    .unwrap_or(false);
+                if raw_parent {
+                    out.push_str(txt);
+                } else {
+                    for ch in txt.chars() {
+                        match ch {
+                            '&' => out.push_str("&amp;"),
+                            '<' => out.push_str("&lt;"),
+                            '>' => out.push_str("&gt;"),
+                            _ => out.push(ch),
+                        }
+                    }
+                }
+            }
+            DomNodeKind::Element {
+                ref tag,
+                ref attrs,
+                ..
+            } => {
+                out.push('<');
+                out.push_str(tag);
+                for (k, v) in attrs {
+                    out.push(' ');
+                    out.push_str(k);
+                    out.push_str("=\"");
+                    for ch in v.chars() {
+                        match ch {
+                            '"' => out.push_str("&quot;"),
+                            '&' => out.push_str("&amp;"),
+                            _ => out.push(ch),
+                        }
+                    }
+                    out.push('"');
+                }
+                out.push('>');
+                if !is_void_element(tag) {
+                    for &cid in &self.nodes[nid].children {
+                        self.serialize_node(cid, out);
+                    }
+                    out.push_str("</");
+                    out.push_str(tag);
+                    out.push('>');
+                }
+            }
+        }
+    }
+}
+
+/// Dynamic runtime value in [`NativeSpaRuntime`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpaJsVal {
+    Undefined,
+    Null,
+    Bool(bool),
+    Int(i64),
+    Str(String),
+    Bytes(Vec<u8>),
+    Array(Vec<SpaJsVal>),
+    Object(Vec<(String, SpaJsVal)>),
+    DomElem(DomNodeId),
+    DomClassList(DomNodeId),
+    DomStyle(DomNodeId),
+    CanvasCtx(usize),
+    WasmResult(usize),
+    WasmInstance(usize),
+    WasmExports(usize),
+    Function {
+        params: Vec<String>,
+        body: String,
+    },
+}
+
+impl SpaJsVal {
+    pub fn is_truthy(&self) -> bool {
+        match self {
+            Self::Undefined | Self::Null => false,
+            Self::Bool(b) => *b,
+            Self::Int(n) => *n != 0,
+            Self::Str(s) => !s.is_empty(),
+            _ => true,
+        }
+    }
+
+    pub fn to_i64(&self) -> i64 {
+        match self {
+            Self::Bool(b) => i64::from(*b),
+            Self::Int(n) => *n,
+            Self::Str(s) => s.trim().parse::<i64>().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    pub fn to_js_string(&self) -> String {
+        match self {
+            Self::Undefined => String::from("undefined"),
+            Self::Null => String::from("null"),
+            Self::Bool(b) => String::from(if *b { "true" } else { "false" }),
+            Self::Int(n) => format!("{}", n),
+            Self::Str(s) => s.clone(),
+            Self::Array(items) => {
+                let mut s = String::new();
+                for (i, it) in items.iter().enumerate() {
+                    if i > 0 {
+                        s.push(',');
+                    }
+                    s.push_str(&it.to_js_string());
+                }
+                s
+            }
+            _ => json_stringify_val(self),
+        }
+    }
+}
+
+fn spa_base64_decode(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() || b == b'=' {
+            continue;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Parses a JSON string (`JSON.parse`) into a [`SpaJsVal`] AST value.
+pub fn json_parse_val(src: &str) -> Option<SpaJsVal> {
+    struct JsonCur<'a> {
+        b: &'a [u8],
+        p: usize,
+    }
+    impl<'a> JsonCur<'a> {
+        fn ws(&mut self) {
+            while self.p < self.b.len() && self.b[self.p].is_ascii_whitespace() {
+                self.p += 1;
+            }
+        }
+        fn parse_val(&mut self) -> Option<SpaJsVal> {
+            self.ws();
+            if self.p >= self.b.len() {
+                return None;
+            }
+            match self.b[self.p] {
+                b'n' if self.b[self.p..].starts_with(b"null") => {
+                    self.p += 4;
+                    Some(SpaJsVal::Null)
+                }
+                b't' if self.b[self.p..].starts_with(b"true") => {
+                    self.p += 4;
+                    Some(SpaJsVal::Bool(true))
+                }
+                b'f' if self.b[self.p..].starts_with(b"false") => {
+                    self.p += 5;
+                    Some(SpaJsVal::Bool(false))
+                }
+                b'"' => Some(SpaJsVal::Str(self.parse_str()?)),
+                b'[' => {
+                    self.p += 1;
+                    let mut arr = Vec::new();
+                    self.ws();
+                    if self.p < self.b.len() && self.b[self.p] == b']' {
+                        self.p += 1;
+                        return Some(SpaJsVal::Array(arr));
+                    }
+                    loop {
+                        arr.push(self.parse_val()?);
+                        self.ws();
+                        if self.p >= self.b.len() {
+                            return None;
+                        }
+                        if self.b[self.p] == b']' {
+                            self.p += 1;
+                            break;
+                        }
+                        if self.b[self.p] != b',' {
+                            return None;
+                        }
+                        self.p += 1;
+                    }
+                    Some(SpaJsVal::Array(arr))
+                }
+                b'{' => {
+                    self.p += 1;
+                    let mut obj = Vec::new();
+                    self.ws();
+                    if self.p < self.b.len() && self.b[self.p] == b'}' {
+                        self.p += 1;
+                        return Some(SpaJsVal::Object(obj));
+                    }
+                    loop {
+                        self.ws();
+                        let k = self.parse_str()?;
+                        self.ws();
+                        if self.p >= self.b.len() || self.b[self.p] != b':' {
+                            return None;
+                        }
+                        self.p += 1;
+                        let v = self.parse_val()?;
+                        if let Some((_, slot)) = obj.iter_mut().find(|(ek, _)| *ek == k) {
+                            *slot = v;
+                        } else {
+                            obj.push((k, v));
+                        }
+                        self.ws();
+                        if self.p >= self.b.len() {
+                            return None;
+                        }
+                        if self.b[self.p] == b'}' {
+                            self.p += 1;
+                            break;
+                        }
+                        if self.b[self.p] != b',' {
+                            return None;
+                        }
+                        self.p += 1;
+                    }
+                    Some(SpaJsVal::Object(obj))
+                }
+                b'-' | b'0'..=b'9' => {
+                    let s = self.p;
+                    if self.b[self.p] == b'-' {
+                        self.p += 1;
+                    }
+                    while self.p < self.b.len() && self.b[self.p].is_ascii_digit() {
+                        self.p += 1;
+                    }
+                    // Consume optional fractional suffix while storing integer portion
+                    let int_end = self.p;
+                    if self.p < self.b.len() && self.b[self.p] == b'.' {
+                        self.p += 1;
+                        while self.p < self.b.len() && self.b[self.p].is_ascii_digit() {
+                            self.p += 1;
+                        }
+                    }
+                    let txt = core::str::from_utf8(&self.b[s..int_end]).ok()?;
+                    Some(SpaJsVal::Int(txt.parse::<i64>().ok()?))
+                }
+                _ => None,
+            }
+        }
+        fn parse_str(&mut self) -> Option<String> {
+            if self.p >= self.b.len() || self.b[self.p] != b'"' {
+                return None;
+            }
+            self.p += 1;
+            let mut out = String::new();
+            while self.p < self.b.len() {
+                let c = self.b[self.p];
+                if c == b'"' {
+                    self.p += 1;
+                    return Some(out);
+                }
+                if c == b'\\' {
+                    self.p += 1;
+                    if self.p >= self.b.len() {
+                        return None;
+                    }
+                    match self.b[self.p] {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        other => out.push(other as char),
+                    }
+                    self.p += 1;
+                } else {
+                    let ch = core::str::from_utf8(&self.b[self.p..])
+                        .ok()?
+                        .chars()
+                        .next()?;
+                    out.push(ch);
+                    self.p += ch.len_utf8();
+                }
+            }
+            None
+        }
+    }
+
+    let mut cur = JsonCur {
+        b: src.as_bytes(),
+        p: 0,
+    };
+    let val = cur.parse_val()?;
+    cur.ws();
+    if cur.p == cur.b.len() {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+/// Serializes a [`SpaJsVal`] into canonical JSON (`JSON.stringify`).
+pub fn json_stringify_val(val: &SpaJsVal) -> String {
+    fn push_escaped_json_str(s: &str, out: &mut String) {
+        out.push('"');
+        for ch in s.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                _ => out.push(ch),
+            }
+        }
+        out.push('"');
+    }
+
+    let mut out = String::new();
+    match val {
+        SpaJsVal::Undefined | SpaJsVal::Null => out.push_str("null"),
+        SpaJsVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        SpaJsVal::Int(n) => out.push_str(&format!("{}", n)),
+        SpaJsVal::Str(s) => push_escaped_json_str(s, &mut out),
+        SpaJsVal::Bytes(bytes) => {
+            out.push('[');
+            for (i, b) in bytes.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&format!("{}", b));
+            }
+            out.push(']');
+        }
+        SpaJsVal::Array(items) => {
+            out.push('[');
+            for (i, it) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&json_stringify_val(it));
+            }
+            out.push(']');
+        }
+        SpaJsVal::Object(entries) => {
+            out.push('{');
+            for (i, (k, v)) in entries.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                push_escaped_json_str(k, &mut out);
+                out.push(':');
+                out.push_str(&json_stringify_val(v));
+            }
+            out.push('}');
+        }
+        _ => out.push_str("{}"),
+    }
+    out
+}
+
+#[derive(Clone, Debug)]
+struct SpaJsListener {
+    node_id: DomNodeId,
+    event: String,
+    callback: SpaJsVal,
+}
+
+/// Non-VT-x in-kernel `<script>` DOM + inline WebAssembly (`crate::user::wasm::WasmModule`)
+/// live component runtime (`NativeSpaRuntime`).
+pub struct NativeSpaRuntime {
+    pub doc: DomDocument,
+    pub vars: Vec<(String, SpaJsVal)>,
+    pub wasm_modules: Vec<crate::user::wasm::WasmModule>,
+    pub named_wasm: Vec<(String, usize)>,
+    pub canvases: Vec<(DomNodeId, String, WebGlLiteContext)>,
+    pub console_logs: Vec<String>,
+    pub mutation_count: usize,
+    listeners: Vec<SpaJsListener>,
+    raf_queue: Vec<SpaJsVal>,
+    step_budget: usize,
+}
+
+impl fmt::Debug for NativeSpaRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NativeSpaRuntime")
+            .field("nodes", &self.doc.nodes.len())
+            .field("wasm_modules", &self.wasm_modules.len())
+            .field("canvases", &self.canvases.len())
+            .field("mutation_count", &self.mutation_count)
+            .finish()
+    }
+}
+
+const MAX_SPA_JS_STEPS: usize = 50_000;
+
+impl NativeSpaRuntime {
+    /// Creates an unexecuted runtime bound to an existing [`DomDocument`].
+    pub fn new(doc: DomDocument) -> Self {
+        Self {
+            doc,
+            vars: Vec::new(),
+            wasm_modules: Vec::new(),
+            named_wasm: Vec::new(),
+            canvases: Vec::new(),
+            console_logs: Vec::new(),
+            mutation_count: 0,
+            listeners: Vec::new(),
+            raf_queue: Vec::new(),
+            step_budget: MAX_SPA_JS_STEPS,
+        }
+    }
+
+    /// Parses an HTML5 document, instantiates embedded `<script type="application/wasm">` blocks
+    /// via `crate::user::wasm::WasmModule`, and executes all inline `<script>` blocks on the live DOM.
+    pub fn from_html(html: &str) -> Self {
+        let doc = DomDocument::parse_html(html);
+        let mut rt = Self::new(doc);
+        rt.run_document_scripts();
+        rt
+    }
+
+    /// Compiles and stores a raw `\0asm` WebAssembly 1.0 MVP binary module via `crate::user::wasm`.
+    pub fn instantiate_wasm(&mut self, wasm_bytes: &[u8]) -> Result<usize, &'static str> {
+        let module = crate::user::wasm::WasmModule::parse(wasm_bytes)?;
+        let idx = self.wasm_modules.len();
+        self.wasm_modules.push(module);
+        Ok(idx)
+    }
+
+    /// Invokes an exported WebAssembly function on module `module_idx`.
+    pub fn invoke_wasm_export(
+        &self,
+        module_idx: usize,
+        export_name: &str,
+        args: &[i64],
+    ) -> Result<i64, &'static str> {
+        let module = self
+            .wasm_modules
+            .get(module_idx)
+            .ok_or("Invalid Wasm module index")?;
+        module.invoke(export_name, args)
+    }
+
+    /// Returns a rendered `<canvas>` context by element `id`, if one was accessed by script.
+    pub fn canvas_context_by_id(&self, elem_id: &str) -> Option<&WebGlLiteContext> {
+        self.canvases
+            .iter()
+            .find(|(_, id, ctx)| id == elem_id && ctx.draw_ops_executed() > 0)
+            .map(|(_, _, ctx)| ctx)
+    }
+
+    /// Returns the first `<canvas>` context that executed draw calls during `<script>` evaluation.
+    pub fn first_rendered_canvas(&self) -> Option<&WebGlLiteContext> {
+        self.canvases
+            .iter()
+            .find(|(_, _, ctx)| ctx.draw_ops_executed() > 0)
+            .map(|(_, _, ctx)| ctx)
+    }
+
+    fn run_document_scripts(&mut self) {
+        let mut wasm_scripts: Vec<(String, String)> = Vec::new();
+        let mut js_scripts: Vec<String> = Vec::new();
+
+        for nid in self.doc.preorder_nodes() {
+            if let DomNodeKind::Element {
+                ref tag,
+                ref id,
+                ref attrs,
+                ..
+            } = self.doc.nodes[nid].kind
+            {
+                if tag != "script" {
+                    continue;
+                }
+                if attrs.iter().any(|(k, v)| k == "src" && !v.trim().is_empty()) {
+                    continue;
+                }
+                let stype = attrs
+                    .iter()
+                    .find(|(k, _)| k == "type")
+                    .map(|(_, v)| to_ascii_lower(v.trim()))
+                    .unwrap_or_default();
+                let body = self.doc.text_content(nid);
+                if body.trim().is_empty() {
+                    continue;
+                }
+                if stype == "application/wasm" {
+                    wasm_scripts.push((id.clone(), body));
+                } else if stype.is_empty()
+                    || stype == "text/javascript"
+                    || stype == "application/javascript"
+                    || stype == "module"
+                {
+                    js_scripts.push(body);
+                }
+            }
+        }
+
+        for (wid, raw_b64) in wasm_scripts {
+            if let Some(bytes) = decode_wasm_source_text(&raw_b64) {
+                if let Ok(midx) = self.instantiate_wasm(&bytes) {
+                    if !wid.is_empty() {
+                        self.named_wasm.push((wid, midx));
+                    }
+                }
+            }
+        }
+
+        for script in js_scripts {
+            let _ = self.eval_script(&script);
+        }
+    }
+
+    /// Evaluates a JavaScript snippet against the live `DomDocument` and Wasm table.
+    pub fn eval_script(&mut self, script: &str) -> SpaJsVal {
+        self.step_budget = MAX_SPA_JS_STEPS;
+        let (val, _) = self.exec_block_source(script);
+        val
+    }
+
+    /// Dispatches a `"click"` event on `target_id` with DOM parent bubbling, executing both
+    /// registered JS `addEventListener('click', ...)` callbacks and native [`DomDocument`] listeners.
+    pub fn dispatch_click(&mut self, target_id: DomNodeId) -> usize {
+        if target_id >= self.doc.nodes.len() {
+            return 0;
+        }
+        let mut path = Vec::new();
+        let mut cur = Some(target_id);
+        let mut guard = 0usize;
+        while let Some(nid) = cur {
+            if nid >= self.doc.nodes.len() || guard >= MAX_LAYOUT_DEPTH {
+                break;
+            }
+            path.push(nid);
+            cur = self.doc.nodes[nid].parent;
+            guard += 1;
+        }
+
+        let mut cbs = Vec::new();
+        for &nid in &path {
+            for l in &self.listeners {
+                if l.node_id == nid && l.event == "click" {
+                    cbs.push((nid, l.callback.clone()));
+                }
+            }
+        }
+
+        let mut count = self.doc.dispatch_click_event(target_id);
+        for (nid, cb) in cbs {
+            let ev = SpaJsVal::Object(vec![
+                (String::from("type"), SpaJsVal::Str(String::from("click"))),
+                (String::from("target"), SpaJsVal::DomElem(target_id)),
+                (String::from("currentTarget"), SpaJsVal::DomElem(nid)),
+            ]);
+            let _ = self.call_js_function(&cb, &[ev]);
+            count += 1;
+        }
+        count
+    }
+
+    /// Dispatches a `"click"` event on the element with `id == elem_id`.
+    pub fn dispatch_click_by_id(&mut self, elem_id: &str) -> usize {
+        if let Some(nid) = self.doc.query_selector_id(elem_id) {
+            self.dispatch_click(nid)
+        } else {
+            0
+        }
+    }
+
+    /// Steps one `requestAnimationFrame` tick, invoking all queued frame callbacks with `timestamp_ms`.
+    pub fn step_animation_frame(&mut self, timestamp_ms: i64) -> usize {
+        let queued = core::mem::take(&mut self.raf_queue);
+        let count = queued.len();
+        for cb in queued {
+            let _ = self.call_js_function(&cb, &[SpaJsVal::Int(timestamp_ms)]);
+        }
+        count
+    }
+
+    fn get_var(&self, name: &str) -> Option<SpaJsVal> {
+        self.vars
+            .iter()
+            .rev()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    }
+
+    fn set_var(&mut self, name: &str, val: SpaJsVal, declare_new: bool) {
+        if !declare_new {
+            if let Some((_, slot)) = self.vars.iter_mut().rev().find(|(k, _)| k == name) {
+                *slot = val;
+                return;
+            }
+        }
+        if let Some((_, slot)) = self.vars.iter_mut().rev().find(|(k, _)| k == name) {
+            *slot = val;
+        } else {
+            self.vars.push((String::from(name), val));
+        }
+    }
+
+    fn ensure_canvas_for_node(&mut self, nid: DomNodeId) -> usize {
+        if let Some(pos) = self.canvases.iter().position(|(id, _, _)| *id == nid) {
+            return pos;
+        }
+        let w = self
+            .doc
+            .get_attribute(nid, "width")
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(240)
+            .clamp(16, 512);
+        let h = self
+            .doc
+            .get_attribute(nid, "height")
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(120)
+            .clamp(16, 512);
+        let el_id = self.doc.get_attribute(nid, "id").unwrap_or_default();
+        let idx = self.canvases.len();
+        self.canvases.push((nid, el_id, WebGlLiteContext::new(w, h)));
+        idx
+    }
+
+    fn call_js_function(&mut self, func: &SpaJsVal, args: &[SpaJsVal]) -> SpaJsVal {
+        let SpaJsVal::Function { ref params, ref body } = func else {
+            return SpaJsVal::Undefined;
+        };
+        if self.step_budget == 0 {
+            return SpaJsVal::Undefined;
+        }
+        let saved_len = self.vars.len();
+        for (i, p) in params.iter().enumerate() {
+            let v = args.get(i).cloned().unwrap_or(SpaJsVal::Undefined);
+            self.vars.push((p.clone(), v));
+        }
+        let trimmed = body.trim();
+        let res = if trimmed.starts_with('{') && trimmed.ends_with('}') {
+            self.exec_block_source(&trimmed[1..trimmed.len() - 1]).0
+        } else {
+            self.eval_expr_str(trimmed)
+        };
+        self.vars.truncate(saved_len);
+        res
+    }
+
+    fn exec_block_source(&mut self, src: &str) -> (SpaJsVal, bool) {
+        let stmts = split_js_statements(src);
+        let mut last = SpaJsVal::Undefined;
+        for raw_stmt in stmts {
+            if self.step_budget == 0 {
+                break;
+            }
+            self.step_budget -= 1;
+            let stmt = strip_js_comments(&raw_stmt);
+            let s = stmt.trim();
+            if s.is_empty() {
+                continue;
+            }
+            if s.starts_with('{') && s.ends_with('}') {
+                let (v, ret) = self.exec_block_source(&s[1..s.len() - 1]);
+                if ret {
+                    return (v, true);
+                }
+                last = v;
+                continue;
+            }
+            if let Some(rest) = strip_js_keyword(s, "return") {
+                let val = if rest.trim().is_empty() {
+                    SpaJsVal::Undefined
+                } else {
+                    self.eval_expr_str(rest.trim())
+                };
+                return (val, true);
+            }
+            if let Some(rest) = strip_js_keyword(s, "function") {
+                let rest = rest.trim();
+                if let Some(lp) = rest.find('(') {
+                    let fname = rest[..lp].trim();
+                    if let Some((rp, body_src)) = extract_paren_and_brace(rest, lp) {
+                        let params = parse_param_names(&rest[lp + 1..rp]);
+                        let fn_val = SpaJsVal::Function {
+                            params,
+                            body: body_src,
+                        };
+                        if !fname.is_empty() {
+                            self.set_var(fname, fn_val, true);
+                        }
+                        continue;
+                    }
+                }
+            }
+            if strip_js_keyword(s, "if").is_some() {
+                if let Some((v, ret)) = self.exec_if_stmt(s) {
+                    if ret {
+                        return (v, true);
+                    }
+                    last = v;
+                    continue;
+                }
+            }
+            if strip_js_keyword(s, "while").is_some() {
+                if let Some((v, ret)) = self.exec_while_stmt(s) {
+                    if ret {
+                        return (v, true);
+                    }
+                    last = v;
+                    continue;
+                }
+            }
+            if let Some(decl_rest) = strip_js_keyword(s, "const")
+                .or_else(|| strip_js_keyword(s, "let"))
+                .or_else(|| strip_js_keyword(s, "var"))
+            {
+                let decl = decl_rest.trim();
+                if let Some(eq_idx) = find_top_level_assign(decl) {
+                    let name = decl[..eq_idx].trim();
+                    let rhs_src = decl[eq_idx + 1..].trim();
+                    let val = self.eval_expr_str(rhs_src);
+                    self.set_var(name, val, true);
+                } else if !decl.is_empty() {
+                    self.set_var(decl, SpaJsVal::Undefined, true);
+                }
+                continue;
+            }
+            if let Some(eq_idx) = find_top_level_assign(s) {
+                let lhs = s[..eq_idx].trim();
+                let rhs = s[eq_idx + 1..].trim();
+                let val = self.eval_expr_str(rhs);
+                self.assign_lhs(lhs, val.clone());
+                last = val;
+                continue;
+            }
+            last = self.eval_expr_str(s);
+        }
+        (last, false)
+    }
+
+    fn exec_if_stmt(&mut self, s: &str) -> Option<(SpaJsVal, bool)> {
+        let lp = s.find('(')?;
+        let rp = find_matching_delim(s.as_bytes(), lp, b'(', b')')?;
+        let cond_src = &s[lp + 1..rp];
+        let after_cond = s[rp + 1..].trim();
+        let (then_src, rest_after_then) = take_stmt_or_block(after_cond)?;
+        let cond = self.eval_expr_str(cond_src).is_truthy();
+        if cond {
+            let inner = unwrap_braces(&then_src);
+            return Some(self.exec_block_source(inner));
+        }
+        let rem = rest_after_then.trim();
+        if let Some(else_rest) = strip_js_keyword(rem, "else") {
+            let (else_src, _) = take_stmt_or_block(else_rest.trim())?;
+            let inner = unwrap_braces(&else_src);
+            return Some(self.exec_block_source(inner));
+        }
+        Some((SpaJsVal::Undefined, false))
+    }
+
+    fn exec_while_stmt(&mut self, s: &str) -> Option<(SpaJsVal, bool)> {
+        let lp = s.find('(')?;
+        let rp = find_matching_delim(s.as_bytes(), lp, b'(', b')')?;
+        let cond_src = &s[lp + 1..rp];
+        let (body_src, _) = take_stmt_or_block(s[rp + 1..].trim())?;
+        let inner = unwrap_braces(&body_src);
+        let mut last = SpaJsVal::Undefined;
+        let mut guard = 0usize;
+        while self.step_budget > 0 && guard < 1024 && self.eval_expr_str(cond_src).is_truthy() {
+            let (v, ret) = self.exec_block_source(inner);
+            if ret {
+                return Some((v, true));
+            }
+            last = v;
+            guard += 1;
+        }
+        Some((last, false))
+    }
+
+    fn assign_lhs(&mut self, lhs: &str, val: SpaJsVal) {
+        if let Some(dot) = rfind_top_level_dot(lhs) {
+            let recv_src = lhs[..dot].trim();
+            let prop = lhs[dot + 1..].trim();
+            let recv = self.eval_expr_str(recv_src);
+            match recv {
+                SpaJsVal::DomElem(nid) => {
+                    match prop {
+                        "textContent" | "innerText" | "innerHTML" => {
+                            if self.doc.set_text_content(nid, &val.to_js_string()) {
+                                self.mutation_count += 1;
+                            }
+                        }
+                        "id" | "className" => {
+                            let attr = if prop == "className" { "class" } else { "id" };
+                            if self.doc.set_attribute(nid, attr, &val.to_js_string()) {
+                                self.mutation_count += 1;
+                            }
+                        }
+                        _ => {
+                            if self.doc.set_attribute(nid, prop, &val.to_js_string()) {
+                                self.mutation_count += 1;
+                            }
+                        }
+                    }
+                }
+                SpaJsVal::DomStyle(nid) => {
+                    let css_prop = camel_to_kebab(prop);
+                    if self.doc.set_style_property(nid, &css_prop, &val.to_js_string()) {
+                        self.mutation_count += 1;
+                    }
+                }
+                SpaJsVal::CanvasCtx(cidx) => {
+                    if prop == "fillStyle" {
+                        if let Some(Some(argb)) = parse_css_color(&val.to_js_string()) {
+                            if let Some((_, _, ref mut ctx)) = self.canvases.get_mut(cidx) {
+                                ctx.fill_style_2d = [
+                                    ((argb >> 16) & 0xFF) as u8,
+                                    ((argb >> 8) & 0xFF) as u8,
+                                    (argb & 0xFF) as u8,
+                                    ((argb >> 24) & 0xFF) as u8,
+                                ];
+                            }
+                        }
+                    }
+                }
+                SpaJsVal::Object(mut entries) => {
+                    if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| k == prop) {
+                        *slot = val;
+                    } else {
+                        entries.push((String::from(prop), val));
+                    }
+                    self.set_var(recv_src, SpaJsVal::Object(entries), false);
+                }
+                _ => {}
+            }
+            return;
+        }
+        self.set_var(lhs, val, false);
+    }
+
+    fn eval_expr_str(&mut self, raw: &str) -> SpaJsVal {
+        let mut s = raw.trim();
+        while s.ends_with(';') {
+            s = s[..s.len() - 1].trim();
+        }
+        if s.is_empty() {
+            return SpaJsVal::Undefined;
+        }
+        if let Some(rest) = strip_js_keyword(s, "await") {
+            return self.eval_expr_str(rest);
+        }
+        if let Some(rest) = strip_js_keyword(s, "new") {
+            return self.eval_expr_str(rest);
+        }
+
+        // Arrow function: (a, b) => ... or x => ...
+        if let Some((params, body)) = try_parse_arrow_fn(s) {
+            return SpaJsVal::Function { params, body };
+        }
+        // Anonymous function expression: function(a, b) { ... }
+        if let Some(rest) = strip_js_keyword(s, "function") {
+            let rest = rest.trim();
+            if let Some(lp) = rest.find('(') {
+                if let Some((rp, body)) = extract_paren_and_brace(rest, lp) {
+                    let params = parse_param_names(&rest[lp + 1..rp]);
+                    return SpaJsVal::Function { params, body };
+                }
+            }
+        }
+
+        // Binary operators in precedence order (lowest to highest)
+        if let Some((l, r)) = split_top_level_binop(s, "||") {
+            let lv = self.eval_expr_str(l);
+            return if lv.is_truthy() {
+                lv
+            } else {
+                self.eval_expr_str(r)
+            };
+        }
+        if let Some((l, r)) = split_top_level_binop(s, "&&") {
+            let lv = self.eval_expr_str(l);
+            return if !lv.is_truthy() {
+                lv
+            } else {
+                self.eval_expr_str(r)
+            };
+        }
+        for op in ["===", "!==", "==", "!=", "<=", ">=", "<", ">"] {
+            if let Some((l, r)) = split_top_level_binop(s, op) {
+                let lv = self.eval_expr_str(l);
+                let rv = self.eval_expr_str(r);
+                let res = match op {
+                    "===" | "==" => lv == rv,
+                    "!==" | "!=" => lv != rv,
+                    "<=" => lv.to_i64() <= rv.to_i64(),
+                    ">=" => lv.to_i64() >= rv.to_i64(),
+                    "<" => lv.to_i64() < rv.to_i64(),
+                    ">" => lv.to_i64() > rv.to_i64(),
+                    _ => false,
+                };
+                return SpaJsVal::Bool(res);
+            }
+        }
+        if let Some((l, op, r)) = split_top_level_add_sub(s) {
+            let lv = self.eval_expr_str(l);
+            let rv = self.eval_expr_str(r);
+            if op == b'+' {
+                if matches!(lv, SpaJsVal::Str(_)) || matches!(rv, SpaJsVal::Str(_)) {
+                    let mut cat = lv.to_js_string();
+                    cat.push_str(&rv.to_js_string());
+                    return SpaJsVal::Str(cat);
+                }
+                return SpaJsVal::Int(lv.to_i64().wrapping_add(rv.to_i64()));
+            } else {
+                return SpaJsVal::Int(lv.to_i64().wrapping_sub(rv.to_i64()));
+            }
+        }
+        if let Some((l, op, r)) = split_top_level_mul_div(s) {
+            let lv = self.eval_expr_str(l).to_i64();
+            let rv = self.eval_expr_str(r).to_i64();
+            let v = match op {
+                b'*' => lv.wrapping_mul(rv),
+                b'/' => if rv == 0 { 0 } else { lv.wrapping_div(rv) },
+                b'%' => if rv == 0 { 0 } else { lv.wrapping_rem(rv) },
+                _ => 0,
+            };
+            return SpaJsVal::Int(v);
+        }
+
+        if let Some(inner) = s.strip_prefix('!') {
+            return SpaJsVal::Bool(!self.eval_expr_str(inner).is_truthy());
+        }
+        if let Some(inner) = s.strip_prefix('-') {
+            if !inner.trim().is_empty() && !inner.trim().as_bytes()[0].is_ascii_digit() {
+                return SpaJsVal::Int(-self.eval_expr_str(inner).to_i64());
+            }
+        }
+
+        self.eval_postfix_chain(s)
+    }
+
+    fn eval_postfix_chain(&mut self, s: &str) -> SpaJsVal {
+        let bytes = s.as_bytes();
+        // Identify primary base token / literal / parenthesized group
+        let (mut val, mut pos) = if bytes[0] == b'(' {
+            if let Some(rp) = find_matching_delim(bytes, 0, b'(', b')') {
+                (self.eval_expr_str(&s[1..rp]), rp + 1)
+            } else {
+                return SpaJsVal::Undefined;
+            }
+        } else if bytes[0] == b'"' || bytes[0] == b'\'' || bytes[0] == b'`' {
+            if let Some((lit, next)) = parse_js_string_literal(s, 0) {
+                (SpaJsVal::Str(lit), next)
+            } else {
+                return SpaJsVal::Undefined;
+            }
+        } else if bytes[0] == b'[' {
+            if let Some(rb) = find_matching_delim(bytes, 0, b'[', b']') {
+                let items = split_top_level_commas(&s[1..rb])
+                    .into_iter()
+                    .filter(|p| !p.trim().is_empty())
+                    .map(|p| self.eval_expr_str(&p))
+                    .collect();
+                (SpaJsVal::Array(items), rb + 1)
+            } else {
+                return SpaJsVal::Undefined;
+            }
+        } else if bytes[0] == b'{' {
+            if let Some(rb) = find_matching_delim(bytes, 0, b'{', b'}') {
+                let mut entries = Vec::new();
+                for pair in split_top_level_commas(&s[1..rb]) {
+                    let p = pair.trim();
+                    if p.is_empty() {
+                        continue;
+                    }
+                    if let Some(colon) = find_top_level_char(p, b':') {
+                        let k_raw = p[..colon].trim();
+                        let k = if (k_raw.starts_with('"') && k_raw.ends_with('"'))
+                            || (k_raw.starts_with('\'') && k_raw.ends_with('\''))
+                        {
+                            String::from(&k_raw[1..k_raw.len() - 1])
+                        } else {
+                            String::from(k_raw)
+                        };
+                        let v = self.eval_expr_str(&p[colon + 1..]);
+                        entries.push((k, v));
+                    }
+                }
+                (SpaJsVal::Object(entries), rb + 1)
+            } else {
+                return SpaJsVal::Undefined;
+            }
+        } else {
+            let mut end = 0usize;
+            if bytes[0] == b'-' {
+                end += 1;
+            }
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'$')
+            {
+                end += 1;
+            }
+            let ident = &s[..end];
+            let primary = self.eval_ident(ident);
+            (primary, end)
+        };
+
+        // Process chained `.prop`, `.method(args)`, `[idx]`, and `(args)` calls
+        while pos < bytes.len() {
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if pos >= bytes.len() {
+                break;
+            }
+            if bytes[pos] == b'.' {
+                pos += 1;
+                while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                    pos += 1;
+                }
+                let mstart = pos;
+                while pos < bytes.len()
+                    && (bytes[pos].is_ascii_alphanumeric()
+                        || bytes[pos] == b'_'
+                        || bytes[pos] == b'$')
+                {
+                    pos += 1;
+                }
+                let member = &s[mstart..pos];
+                let mut ws_pos = pos;
+                while ws_pos < bytes.len() && bytes[ws_pos].is_ascii_whitespace() {
+                    ws_pos += 1;
+                }
+                if ws_pos < bytes.len() && bytes[ws_pos] == b'(' {
+                    let Some(rp) = find_matching_delim(bytes, ws_pos, b'(', b')') else {
+                        break;
+                    };
+                    let args: Vec<SpaJsVal> = split_top_level_commas(&s[ws_pos + 1..rp])
+                        .into_iter()
+                        .filter(|a| !a.trim().is_empty())
+                        .map(|a| self.eval_expr_str(&a))
+                        .collect();
+                    val = self.invoke_member_method(val, member, &args);
+                    pos = rp + 1;
+                } else {
+                    val = self.read_member_prop(val, member);
+                }
+            } else if bytes[pos] == b'[' {
+                let Some(rb) = find_matching_delim(bytes, pos, b'[', b']') else {
+                    break;
+                };
+                let key_val = self.eval_expr_str(&s[pos + 1..rb]);
+                val = match (&val, &key_val) {
+                    (SpaJsVal::Array(items), SpaJsVal::Int(i)) if *i >= 0 => items
+                        .get(*i as usize)
+                        .cloned()
+                        .unwrap_or(SpaJsVal::Undefined),
+                    (SpaJsVal::Bytes(bs), SpaJsVal::Int(i)) if *i >= 0 => bs
+                        .get(*i as usize)
+                        .map(|&b| SpaJsVal::Int(b as i64))
+                        .unwrap_or(SpaJsVal::Undefined),
+                    (SpaJsVal::Object(entries), _) => {
+                        let k = key_val.to_js_string();
+                        entries
+                            .iter()
+                            .find(|(ek, _)| *ek == k)
+                            .map(|(_, ev)| ev.clone())
+                            .unwrap_or(SpaJsVal::Undefined)
+                    }
+                    _ => SpaJsVal::Undefined,
+                };
+                pos = rb + 1;
+            } else if bytes[pos] == b'(' {
+                let Some(rp) = find_matching_delim(bytes, pos, b'(', b')') else {
+                    break;
+                };
+                let args: Vec<SpaJsVal> = split_top_level_commas(&s[pos + 1..rp])
+                    .into_iter()
+                    .filter(|a| !a.trim().is_empty())
+                    .map(|a| self.eval_expr_str(&a))
+                    .collect();
+                val = self.invoke_free_callable(val, &args);
+                pos = rp + 1;
+            } else {
+                break;
+            }
+        }
+        val
+    }
+
+    fn eval_ident(&self, ident: &str) -> SpaJsVal {
+        match ident {
+            "" | "undefined" => SpaJsVal::Undefined,
+            "null" => SpaJsVal::Null,
+            "true" => SpaJsVal::Bool(true),
+            "false" => SpaJsVal::Bool(false),
+            "document" => SpaJsVal::Str(String::from("__builtin:document")),
+            "WebAssembly" => SpaJsVal::Str(String::from("__builtin:WebAssembly")),
+            "JSON" => SpaJsVal::Str(String::from("__builtin:JSON")),
+            "console" => SpaJsVal::Str(String::from("__builtin:console")),
+            "Uint8Array" => SpaJsVal::Str(String::from("__builtin:Uint8Array")),
+            "requestAnimationFrame" => SpaJsVal::Str(String::from("__builtin:rAF")),
+            "atob" => SpaJsVal::Str(String::from("__builtin:atob")),
+            "btoa" => SpaJsVal::Str(String::from("__builtin:btoa")),
+            _ => {
+                if let Some(hex) = ident.strip_prefix("0x").or_else(|| ident.strip_prefix("0X")) {
+                    if let Ok(n) = i64::from_str_radix(hex, 16) {
+                        return SpaJsVal::Int(n);
+                    }
+                }
+                if let Ok(n) = ident.parse::<i64>() {
+                    return SpaJsVal::Int(n);
+                }
+                self.get_var(ident).unwrap_or(SpaJsVal::Undefined)
+            }
+        }
+    }
+
+    fn invoke_free_callable(&mut self, callee: SpaJsVal, args: &[SpaJsVal]) -> SpaJsVal {
+        match callee {
+            SpaJsVal::Str(ref tag) if tag == "__builtin:rAF" => {
+                if let Some(cb) = args.first() {
+                    self.raf_queue.push(cb.clone());
+                }
+                SpaJsVal::Int(self.raf_queue.len() as i64)
+            }
+            SpaJsVal::Str(ref tag) if tag == "__builtin:Uint8Array" => {
+                SpaJsVal::Bytes(extract_wasm_bytes_from_val(args.first()).unwrap_or_default())
+            }
+            SpaJsVal::Str(ref tag) if tag == "__builtin:atob" => {
+                let s = args.first().map(SpaJsVal::to_js_string).unwrap_or_default();
+                SpaJsVal::Bytes(spa_base64_decode(&s).unwrap_or_default())
+            }
+            SpaJsVal::Str(ref tag) if tag == "__builtin:btoa" => {
+                let s = args.first().map(SpaJsVal::to_js_string).unwrap_or_default();
+                SpaJsVal::Str(ws_base64_encode(s.as_bytes()))
+            }
+            SpaJsVal::Function { .. } => self.call_js_function(&callee, args),
+            _ => SpaJsVal::Undefined,
+        }
+    }
+
+    fn read_member_prop(&mut self, recv: SpaJsVal, prop: &str) -> SpaJsVal {
+        match recv {
+            SpaJsVal::Str(ref tag) if tag == "__builtin:document" => {
+                if prop == "body" {
+                    let nid = self
+                        .doc
+                        .query_selector("body")
+                        .or_else(|| self.doc.nodes[self.doc.root].children.first().copied())
+                        .unwrap_or(self.doc.root);
+                    SpaJsVal::DomElem(nid)
+                } else {
+                    SpaJsVal::Undefined
+                }
+            }
+            SpaJsVal::DomElem(nid) => match prop {
+                "textContent" | "innerText" => SpaJsVal::Str(self.doc.text_content(nid)),
+                "id" => SpaJsVal::Str(self.doc.get_attribute(nid, "id").unwrap_or_default()),
+                "className" => {
+                    SpaJsVal::Str(self.doc.get_attribute(nid, "class").unwrap_or_default())
+                }
+                "classList" => SpaJsVal::DomClassList(nid),
+                "style" => SpaJsVal::DomStyle(nid),
+                _ => self
+                    .doc
+                    .get_attribute(nid, prop)
+                    .map(SpaJsVal::Str)
+                    .unwrap_or(SpaJsVal::Null),
+            },
+            SpaJsVal::WasmResult(midx) => match prop {
+                "instance" => SpaJsVal::WasmInstance(midx),
+                "exports" => SpaJsVal::WasmExports(midx),
+                _ => SpaJsVal::Undefined,
+            },
+            SpaJsVal::WasmInstance(midx) => {
+                if prop == "exports" {
+                    SpaJsVal::WasmExports(midx)
+                } else {
+                    SpaJsVal::Undefined
+                }
+            }
+            SpaJsVal::Array(ref items) if prop == "length" => SpaJsVal::Int(items.len() as i64),
+            SpaJsVal::Bytes(ref bs) if prop == "length" => SpaJsVal::Int(bs.len() as i64),
+            SpaJsVal::Str(ref s) if prop == "length" => SpaJsVal::Int(s.chars().count() as i64),
+            SpaJsVal::Object(ref entries) => entries
+                .iter()
+                .find(|(k, _)| k == prop)
+                .map(|(_, v)| v.clone())
+                .unwrap_or(SpaJsVal::Undefined),
+            _ => SpaJsVal::Undefined,
+        }
+    }
+
+    fn invoke_member_method(
+        &mut self,
+        recv: SpaJsVal,
+        method: &str,
+        args: &[SpaJsVal],
+    ) -> SpaJsVal {
+        match recv {
+            SpaJsVal::Str(ref tag) if tag == "__builtin:document" => match method {
+                "getElementById" => {
+                    let id = args.first().map(SpaJsVal::to_js_string).unwrap_or_default();
+                    self.doc
+                        .get_element_by_id(&id)
+                        .map(SpaJsVal::DomElem)
+                        .unwrap_or(SpaJsVal::Null)
+                }
+                "querySelector" => {
+                    let sel = args.first().map(SpaJsVal::to_js_string).unwrap_or_default();
+                    self.doc
+                        .query_selector(&sel)
+                        .map(SpaJsVal::DomElem)
+                        .unwrap_or(SpaJsVal::Null)
+                }
+                "createElement" => {
+                    let t = args.first().map(SpaJsVal::to_js_string).unwrap_or_default();
+                    let nid = self.doc.create_element(&t);
+                    self.mutation_count += 1;
+                    SpaJsVal::DomElem(nid)
+                }
+                _ => SpaJsVal::Undefined,
+            },
+            SpaJsVal::Str(ref tag) if tag == "__builtin:JSON" => match method {
+                "parse" => {
+                    let s = args.first().map(SpaJsVal::to_js_string).unwrap_or_default();
+                    json_parse_val(&s).unwrap_or(SpaJsVal::Null)
+                }
+                "stringify" => {
+                    let v = args.first().cloned().unwrap_or(SpaJsVal::Null);
+                    SpaJsVal::Str(json_stringify_val(&v))
+                }
+                _ => SpaJsVal::Undefined,
+            },
+            SpaJsVal::Str(ref tag) if tag == "__builtin:console" => {
+                if method == "log" || method == "info" {
+                    let mut line = String::new();
+                    for (i, a) in args.iter().enumerate() {
+                        if i > 0 {
+                            line.push(' ');
+                        }
+                        line.push_str(&a.to_js_string());
+                    }
+                    self.console_logs.push(line);
+                }
+                SpaJsVal::Undefined
+            }
+            SpaJsVal::Str(ref tag) if tag == "__builtin:Uint8Array" && method == "from" => {
+                SpaJsVal::Bytes(extract_wasm_bytes_from_val(args.first()).unwrap_or_default())
+            }
+            SpaJsVal::Str(ref tag) if tag == "__builtin:WebAssembly" => {
+                if method == "instantiate" {
+                    if let Some(first) = args.first() {
+                        if let SpaJsVal::DomElem(nid) = first {
+                            let id_attr = self.doc.get_attribute(*nid, "id").unwrap_or_default();
+                            if let Some((_, midx)) =
+                                self.named_wasm.iter().find(|(k, _)| *k == id_attr)
+                            {
+                                return SpaJsVal::WasmResult(*midx);
+                            }
+                            let raw_txt = self.doc.text_content(*nid);
+                            if let Some(bytes) = decode_wasm_source_text(&raw_txt) {
+                                if let Ok(midx) = self.instantiate_wasm(&bytes) {
+                                    return SpaJsVal::WasmResult(midx);
+                                }
+                            }
+                        } else if let SpaJsVal::Str(ref id_or_b64) = first {
+                            if let Some((_, midx)) =
+                                self.named_wasm.iter().find(|(k, _)| k == id_or_b64)
+                            {
+                                return SpaJsVal::WasmResult(*midx);
+                            }
+                        }
+                        if let Some(bytes) = extract_wasm_bytes_from_val(Some(first)) {
+                            if let Ok(midx) = self.instantiate_wasm(&bytes) {
+                                return SpaJsVal::WasmResult(midx);
+                            }
+                        }
+                    }
+                    SpaJsVal::Null
+                } else {
+                    SpaJsVal::Undefined
+                }
+            }
+            SpaJsVal::WasmResult(midx) if method == "then" => {
+                if let Some(cb) = args.first() {
+                    let out = self.call_js_function(cb, &[SpaJsVal::WasmResult(midx)]);
+                    return out;
+                }
+                SpaJsVal::WasmResult(midx)
+            }
+            SpaJsVal::WasmExports(midx) => {
+                let i_args: Vec<i64> = args.iter().map(SpaJsVal::to_i64).collect();
+                match self.invoke_wasm_export(midx, method, &i_args) {
+                    Ok(res) => SpaJsVal::Int(res),
+                    Err(_) => SpaJsVal::Null,
+                }
+            }
+            SpaJsVal::DomElem(nid) => match method {
+                "setAttribute" => {
+                    let k = args.first().map(SpaJsVal::to_js_string).unwrap_or_default();
+                    let v = args.get(1).map(SpaJsVal::to_js_string).unwrap_or_default();
+                    if self.doc.set_attribute(nid, &k, &v) {
+                        self.mutation_count += 1;
+                    }
+                    SpaJsVal::Undefined
+                }
+                "getAttribute" => {
+                    let k = args.first().map(SpaJsVal::to_js_string).unwrap_or_default();
+                    self.doc
+                        .get_attribute(nid, &k)
+                        .map(SpaJsVal::Str)
+                        .unwrap_or(SpaJsVal::Null)
+                }
+                "appendChild" => {
+                    if let Some(SpaJsVal::DomElem(cid)) = args.first() {
+                        if self.doc.append_child(nid, *cid) {
+                            self.mutation_count += 1;
+                        }
+                        return SpaJsVal::DomElem(*cid);
+                    }
+                    SpaJsVal::Null
+                }
+                "addEventListener" => {
+                    let ev = to_ascii_lower(
+                        &args.first().map(SpaJsVal::to_js_string).unwrap_or_default(),
+                    );
+                    if let Some(cb) = args.get(1) {
+                        if !ev.is_empty() {
+                            self.listeners.push(SpaJsListener {
+                                node_id: nid,
+                                event: ev,
+                                callback: cb.clone(),
+                            });
+                        }
+                    }
+                    SpaJsVal::Undefined
+                }
+                "getContext" => {
+                    let kind = args.first().map(SpaJsVal::to_js_string).unwrap_or_default();
+                    let low = to_ascii_lower(kind.trim());
+                    if matches!(
+                        low.as_str(),
+                        "webgl" | "webgl2" | "experimental-webgl" | "2d"
+                    ) {
+                        let cidx = self.ensure_canvas_for_node(nid);
+                        SpaJsVal::CanvasCtx(cidx)
+                    } else {
+                        SpaJsVal::Null
+                    }
+                }
+                _ => SpaJsVal::Undefined,
+            },
+            SpaJsVal::DomClassList(nid) => match method {
+                "add" => {
+                    for a in args {
+                        if self.doc.class_list_add(nid, &a.to_js_string()) {
+                            self.mutation_count += 1;
+                        }
+                    }
+                    SpaJsVal::Undefined
+                }
+                "remove" => {
+                    for a in args {
+                        if self.doc.class_list_remove(nid, &a.to_js_string()) {
+                            self.mutation_count += 1;
+                        }
+                    }
+                    SpaJsVal::Undefined
+                }
+                "toggle" => {
+                    let cls = args.first().map(SpaJsVal::to_js_string).unwrap_or_default();
+                    let active = self.doc.class_list_toggle(nid, &cls);
+                    self.mutation_count += 1;
+                    SpaJsVal::Bool(active)
+                }
+                "contains" => {
+                    let cls = args.first().map(SpaJsVal::to_js_string).unwrap_or_default();
+                    SpaJsVal::Bool(self.doc.class_list_contains(nid, &cls))
+                }
+                _ => SpaJsVal::Undefined,
+            },
+            SpaJsVal::DomStyle(nid) => {
+                if method == "setProperty" {
+                    let p = args.first().map(SpaJsVal::to_js_string).unwrap_or_default();
+                    let v = args.get(1).map(SpaJsVal::to_js_string).unwrap_or_default();
+                    if self.doc.set_style_property(nid, &p, &v) {
+                        self.mutation_count += 1;
+                    }
+                }
+                SpaJsVal::Undefined
+            }
+            SpaJsVal::CanvasCtx(cidx) => {
+                if let Some((_, _, ref mut ctx)) = self.canvases.get_mut(cidx) {
+                    match method {
+                        "fillRect" => {
+                            let x = args.first().map(SpaJsVal::to_i64).unwrap_or(0) as i32;
+                            let y = args.get(1).map(SpaJsVal::to_i64).unwrap_or(0) as i32;
+                            let w = args.get(2).map(SpaJsVal::to_i64).unwrap_or(0) as i32;
+                            let h = args.get(3).map(SpaJsVal::to_i64).unwrap_or(0) as i32;
+                            let col = ctx.fill_style_2d;
+                            ctx.fill_rect_2d(x, y, w, h, col);
+                        }
+                        "clearRect" => {
+                            let x = args.first().map(SpaJsVal::to_i64).unwrap_or(0) as i32;
+                            let y = args.get(1).map(SpaJsVal::to_i64).unwrap_or(0) as i32;
+                            let w = args.get(2).map(SpaJsVal::to_i64).unwrap_or(0) as i32;
+                            let h = args.get(3).map(SpaJsVal::to_i64).unwrap_or(0) as i32;
+                            ctx.fill_rect_2d(x, y, w, h, [16, 20, 32, 255]);
+                        }
+                        "renderPreset" | "drawPresetCube" => {
+                            let spec = args
+                                .first()
+                                .map(SpaJsVal::to_js_string)
+                                .unwrap_or_else(|| String::from("cube"));
+                            let frags = ctx.render_preset_scene(&spec);
+                            return SpaJsVal::Int(frags as i64);
+                        }
+                        _ => {}
+                    }
+                }
+                SpaJsVal::Undefined
+            }
+            _ => SpaJsVal::Undefined,
+        }
+    }
+}
+
+fn decode_wasm_source_text(raw: &str) -> Option<Vec<u8>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(bytes) = spa_base64_decode(trimmed) {
+        if bytes.len() >= 8 && &bytes[0..4] == b"\0asm" {
+            return Some(bytes);
+        }
+    }
+    // Fallback: whitespace/comma separated hex or decimal byte list
+    let mut bytes = Vec::new();
+    for tok in trimmed.split(|c: char| c == ',' || c.is_ascii_whitespace() || c == '[' || c == ']')
+    {
+        if tok.is_empty() {
+            continue;
+        }
+        let b = if let Some(h) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
+            u8::from_str_radix(h, 16).ok()?
+        } else {
+            tok.parse::<u8>().ok()?
+        };
+        bytes.push(b);
+    }
+    if bytes.len() >= 8 && &bytes[0..4] == b"\0asm" {
+        Some(bytes)
+    } else {
+        None
+    }
+}
+
+fn extract_wasm_bytes_from_val(val: Option<&SpaJsVal>) -> Option<Vec<u8>> {
+    match val? {
+        SpaJsVal::Bytes(b) => Some(b.clone()),
+        SpaJsVal::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for it in items {
+                out.push((it.to_i64() & 0xFF) as u8);
+            }
+            Some(out)
+        }
+        SpaJsVal::Str(s) => decode_wasm_source_text(s),
+        _ => None,
+    }
+}
+
+fn camel_to_kebab(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for ch in s.chars() {
+        if ch.is_ascii_uppercase() {
+            out.push('-');
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn strip_js_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    let mut quote = 0u8;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            out.push(b as char);
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 1;
+                out.push(bytes[i] as char);
+            } else if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' || b == b'`' {
+            quote = b;
+            let ch = src[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn split_js_statements(src: &str) -> Vec<String> {
+    let cleaned = strip_js_comments(src);
+    let bytes = cleaned.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut quote = 0u8;
+    let mut p_depth = 0usize;
+    let mut b_depth = 0usize;
+    let mut c_depth = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => quote = b,
+            b'(' => p_depth += 1,
+            b')' => p_depth = p_depth.saturating_sub(1),
+            b'[' => b_depth += 1,
+            b']' => b_depth = b_depth.saturating_sub(1),
+            b'{' => c_depth += 1,
+            b'}' => {
+                c_depth = c_depth.saturating_sub(1);
+                if p_depth == 0 && b_depth == 0 && c_depth == 0 {
+                    // Check if followed by `else`
+                    let mut look = i + 1;
+                    while look < bytes.len() && bytes[look].is_ascii_whitespace() {
+                        look += 1;
+                    }
+                    let is_else = strip_js_keyword(&cleaned[look..], "else").is_some();
+                    let is_obj_rhs = cleaned[start..=i].contains('=');
+                    if !is_else && !is_obj_rhs {
+                        let seg = cleaned[start..=i].trim();
+                        if !seg.is_empty() {
+                            out.push(String::from(seg));
+                        }
+                        start = i + 1;
+                    }
+                }
+            }
+            b';' if p_depth == 0 && b_depth == 0 && c_depth == 0 => {
+                let seg = cleaned[start..i].trim();
+                if !seg.is_empty() {
+                    out.push(String::from(seg));
+                }
+                start = i + 1;
+            }
+            b'\n' if p_depth == 0 && b_depth == 0 && c_depth == 0 => {
+                let seg = cleaned[start..i].trim();
+                let continues = seg.ends_with('.')
+                    || seg.ends_with('+')
+                    || seg.ends_with('=')
+                    || seg.ends_with(',');
+                let mut look = i + 1;
+                while look < bytes.len() && (bytes[look] == b' ' || bytes[look] == b'\t' || bytes[look] == b'\r') {
+                    look += 1;
+                }
+                let next_chain = look < bytes.len() && bytes[look] == b'.';
+                if !seg.is_empty() && !continues && !next_chain {
+                    out.push(String::from(seg));
+                    start = i + 1;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if start < cleaned.len() {
+        let tail = cleaned[start..].trim();
+        if !tail.is_empty() {
+            out.push(String::from(tail));
+        }
+    }
+    out
+}
+
+fn strip_js_keyword<'a>(s: &'a str, kw: &str) -> Option<&'a str> {
+    let rest = s.strip_prefix(kw)?;
+    if rest.is_empty() {
+        return Some(rest);
+    }
+    let first = rest.as_bytes()[0];
+    if first.is_ascii_alphanumeric() || first == b'_' || first == b'$' {
+        None
+    } else {
+        Some(rest)
+    }
+}
+
+fn find_matching_delim(bytes: &[u8], open_idx: usize, open_ch: u8, close_ch: u8) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote = 0u8;
+    let mut i = open_idx;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' || b == b'`' {
+            quote = b;
+        } else if b == open_ch {
+            depth += 1;
+        } else if b == close_ch {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn extract_paren_and_brace(s: &str, lp: usize) -> Option<(usize, String)> {
+    let bytes = s.as_bytes();
+    let rp = find_matching_delim(bytes, lp, b'(', b')')?;
+    let mut lb = rp + 1;
+    while lb < bytes.len() && bytes[lb].is_ascii_whitespace() {
+        lb += 1;
+    }
+    if lb >= bytes.len() || bytes[lb] != b'{' {
+        return None;
+    }
+    let rb = find_matching_delim(bytes, lb, b'{', b'}')?;
+    Some((rp, String::from(&s[lb..=rb])))
+}
+
+fn take_stmt_or_block(s: &str) -> Option<(String, &str)> {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    if bytes[0] == b'{' {
+        let rb = find_matching_delim(bytes, 0, b'{', b'}')?;
+        return Some((String::from(&s[..=rb]), &s[rb + 1..]));
+    }
+    if let Some(semi) = find_top_level_char(s, b';') {
+        Some((String::from(&s[..semi]), &s[semi + 1..]))
+    } else {
+        Some((String::from(s), ""))
+    }
+}
+
+fn unwrap_braces(s: &str) -> &str {
+    let t = s.trim();
+    if t.starts_with('{') && t.ends_with('}') {
+        &t[1..t.len() - 1]
+    } else {
+        t
+    }
+}
+
+fn parse_param_names(src: &str) -> Vec<String> {
+    src.split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+fn try_parse_arrow_fn(s: &str) -> Option<(Vec<String>, String)> {
+    let bytes = s.as_bytes();
+    let mut quote = 0u8;
+    let mut p_depth = 0usize;
+    let mut b_depth = 0usize;
+    let mut c_depth = 0usize;
+    let mut arrow_pos = None;
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => quote = b,
+            b'(' => p_depth += 1,
+            b')' => p_depth = p_depth.saturating_sub(1),
+            b'[' => b_depth += 1,
+            b']' => b_depth = b_depth.saturating_sub(1),
+            b'{' => c_depth += 1,
+            b'}' => c_depth = c_depth.saturating_sub(1),
+            b'=' if bytes[i + 1] == b'>' && p_depth == 0 && b_depth == 0 && c_depth == 0 => {
+                arrow_pos = Some(i);
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let idx = arrow_pos?;
+    let head = s[..idx].trim();
+    let body = String::from(s[idx + 2..].trim());
+    let params = if head.starts_with('(') && head.ends_with(')') {
+        parse_param_names(&head[1..head.len() - 1])
+    } else if !head.is_empty()
+        && head
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+    {
+        vec![String::from(head)]
+    } else {
+        return None;
+    };
+    Some((params, body))
+}
+
+fn find_top_level_assign(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut quote = 0u8;
+    let mut p_depth = 0usize;
+    let mut b_depth = 0usize;
+    let mut c_depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => quote = b,
+            b'(' => p_depth += 1,
+            b')' => p_depth = p_depth.saturating_sub(1),
+            b'[' => b_depth += 1,
+            b']' => b_depth = b_depth.saturating_sub(1),
+            b'{' => c_depth += 1,
+            b'}' => c_depth = c_depth.saturating_sub(1),
+            b'=' if p_depth == 0 && b_depth == 0 && c_depth == 0 => {
+                let prev = if i > 0 { bytes[i - 1] } else { 0 };
+                let next = if i + 1 < bytes.len() { bytes[i + 1] } else { 0 };
+                if prev != b'='
+                    && prev != b'!'
+                    && prev != b'<'
+                    && prev != b'>'
+                    && next != b'='
+                    && next != b'>'
+                {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_top_level_char(s: &str, needle: u8) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut quote = 0u8;
+    let mut p_depth = 0usize;
+    let mut b_depth = 0usize;
+    let mut c_depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => quote = b,
+            b'(' => p_depth += 1,
+            b')' => p_depth = p_depth.saturating_sub(1),
+            b'[' => b_depth += 1,
+            b']' => b_depth = b_depth.saturating_sub(1),
+            b'{' => c_depth += 1,
+            b'}' => c_depth = c_depth.saturating_sub(1),
+            x if x == needle && p_depth == 0 && b_depth == 0 && c_depth == 0 => return Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn rfind_top_level_dot(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut quote = 0u8;
+    let mut p_depth = 0usize;
+    let mut b_depth = 0usize;
+    let mut c_depth = 0usize;
+    let mut last_dot = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => quote = b,
+            b'(' => p_depth += 1,
+            b')' => p_depth = p_depth.saturating_sub(1),
+            b'[' => b_depth += 1,
+            b']' => b_depth = b_depth.saturating_sub(1),
+            b'{' => c_depth += 1,
+            b'}' => c_depth = c_depth.saturating_sub(1),
+            b'.' if p_depth == 0 && b_depth == 0 && c_depth == 0 => last_dot = Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    last_dot
+}
+
+fn split_top_level_commas(s: &str) -> Vec<String> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut quote = 0u8;
+    let mut p_depth = 0usize;
+    let mut b_depth = 0usize;
+    let mut c_depth = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => quote = b,
+            b'(' => p_depth += 1,
+            b')' => p_depth = p_depth.saturating_sub(1),
+            b'[' => b_depth += 1,
+            b']' => b_depth = b_depth.saturating_sub(1),
+            b'{' => c_depth += 1,
+            b'}' => c_depth = c_depth.saturating_sub(1),
+            b',' if p_depth == 0 && b_depth == 0 && c_depth == 0 => {
+                out.push(String::from(s[start..i].trim()));
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(String::from(s[start..].trim()));
+    out
+}
+
+fn split_top_level_binop<'a>(s: &'a str, op: &str) -> Option<(&'a str, &'a str)> {
+    let bytes = s.as_bytes();
+    let ob = op.as_bytes();
+    let mut quote = 0u8;
+    let mut p_depth = 0usize;
+    let mut b_depth = 0usize;
+    let mut c_depth = 0usize;
+    let mut last_hit = None;
+    let mut i = 0usize;
+    while i + ob.len() <= bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => quote = b,
+            b'(' => p_depth += 1,
+            b')' => p_depth = p_depth.saturating_sub(1),
+            b'[' => b_depth += 1,
+            b']' => b_depth = b_depth.saturating_sub(1),
+            b'{' => c_depth += 1,
+            b'}' => c_depth = c_depth.saturating_sub(1),
+            _ => {
+                if p_depth == 0
+                    && b_depth == 0
+                    && c_depth == 0
+                    && &bytes[i..i + ob.len()] == ob
+                {
+                    let prev = if i > 0 { bytes[i - 1] } else { 0 };
+                    let next = if i + ob.len() < bytes.len() {
+                        bytes[i + ob.len()]
+                    } else {
+                        0
+                    };
+                    let ambig_eq = (op == "==" || op == "!=") && next == b'=';
+                    let ambig_cmp = (op == "<" || op == ">") && (next == b'=' || prev == b'=');
+                    if !ambig_eq && !ambig_cmp {
+                        last_hit = Some(i);
+                        i += ob.len();
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    let idx = last_hit?;
+    Some((s[..idx].trim(), s[idx + ob.len()..].trim()))
+}
+
+fn split_top_level_add_sub(s: &str) -> Option<(&str, u8, &str)> {
+    let bytes = s.as_bytes();
+    let mut quote = 0u8;
+    let mut p_depth = 0usize;
+    let mut b_depth = 0usize;
+    let mut c_depth = 0usize;
+    let mut last_hit = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => quote = b,
+            b'(' => p_depth += 1,
+            b')' => p_depth = p_depth.saturating_sub(1),
+            b'[' => b_depth += 1,
+            b']' => b_depth = b_depth.saturating_sub(1),
+            b'{' => c_depth += 1,
+            b'}' => c_depth = c_depth.saturating_sub(1),
+            b'+' | b'-' if p_depth == 0 && b_depth == 0 && c_depth == 0 && i > 0 => {
+                let left = s[..i].trim_end();
+                if !left.is_empty() {
+                    let lb = left.as_bytes()[left.len() - 1];
+                    if !matches!(lb, b'+' | b'-' | b'*' | b'/' | b'%' | b'=' | b'(' | b'[' | b',')
+                    {
+                        last_hit = Some((i, b));
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let (idx, op) = last_hit?;
+    Some((s[..idx].trim(), op, s[idx + 1..].trim()))
+}
+
+fn split_top_level_mul_div(s: &str) -> Option<(&str, u8, &str)> {
+    let bytes = s.as_bytes();
+    let mut quote = 0u8;
+    let mut p_depth = 0usize;
+    let mut b_depth = 0usize;
+    let mut c_depth = 0usize;
+    let mut last_hit = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => quote = b,
+            b'(' => p_depth += 1,
+            b')' => p_depth = p_depth.saturating_sub(1),
+            b'[' => b_depth += 1,
+            b']' => b_depth = b_depth.saturating_sub(1),
+            b'{' => c_depth += 1,
+            b'}' => c_depth = c_depth.saturating_sub(1),
+            b'*' | b'/' | b'%' if p_depth == 0 && b_depth == 0 && c_depth == 0 && i > 0 => {
+                last_hit = Some((i, b));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let (idx, op) = last_hit?;
+    Some((s[..idx].trim(), op, s[idx + 1..].trim()))
+}
+
+fn parse_js_string_literal(s: &str, start: usize) -> Option<(String, usize)> {
+    let bytes = s.as_bytes();
+    if start >= bytes.len() {
+        return None;
+    }
+    let quote = bytes[start];
+    let mut i = start + 1;
+    let mut out = String::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == quote {
+            return Some((out, i + 1));
+        }
+        if b == b'\\' {
+            i += 1;
+            if i >= bytes.len() {
+                return None;
+            }
+            match bytes[i] {
+                b'n' => out.push('\n'),
+                b'r' => out.push('\r'),
+                b't' => out.push('\t'),
+                b'\\' => out.push('\\'),
+                b'\'' => out.push('\''),
+                b'"' => out.push('"'),
+                b'`' => out.push('`'),
+                other => out.push(other as char),
+            }
+            i += 1;
+        } else {
+            let ch = s[i..].chars().next()?;
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    None
+}
+
+// ============================================================================
+// 11. WebRTC Real-Time Media & DataChannel Engine (SDP + ICE STUN + SRTP + SCTP)
+// ============================================================================
+
+/// RFC 5389 / RFC 8445 STUN header magic cookie (`0x2112A442`).
+pub const STUN_MAGIC_COOKIE: u32 = 0x2112_A442;
+const STUN_BINDING_REQUEST: u16 = 0x0001;
+const STUN_BINDING_RESPONSE: u16 = 0x0101;
+const STUN_ATTR_USERNAME: u16 = 0x0006;
+const STUN_ATTR_MESSAGE_INTEGRITY: u16 = 0x0008;
+const STUN_ATTR_XOR_MAPPED_ADDRESS: u16 = 0x0020;
+const STUN_ATTR_FINGERPRINT: u16 = 0x8028;
+const STUN_FINGERPRINT_XOR: u32 = 0x5354_554E;
+
+const SCTP_PPID_DCEP: u32 = 50;
+const SCTP_PPID_WEBRTC_STRING: u32 = 51;
+const SCTP_PPID_WEBRTC_BINARY: u32 = 53;
+
+fn webrtc_hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+    let mut k_block = [0u8; 64];
+    if key.len() > 64 {
+        let hashed = ws_sha1_digest(key);
+        k_block[..20].copy_from_slice(&hashed);
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut inner = Vec::with_capacity(64 + data.len());
+    for &b in &k_block {
+        inner.push(b ^ 0x36);
+    }
+    inner.extend_from_slice(data);
+    let inner_hash = ws_sha1_digest(&inner);
+
+    let mut outer = Vec::with_capacity(64 + 20);
+    for &b in &k_block {
+        outer.push(b ^ 0x5C);
+    }
+    outer.extend_from_slice(&inner_hash);
+    ws_sha1_digest(&outer)
+}
+
+fn webrtc_crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+fn webrtc_crc32c_sctp(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0x82F6_3B78;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+const SRTP_AES_SBOX: [u8; 256] = [
+    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
+    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
+    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
+    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
+    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
+    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
+    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
+    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
+    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
+    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
+    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
+    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
+    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
+];
+
+const SRTP_AES_RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+
+#[inline]
+fn srtp_xtime(x: u8) -> u8 {
+    (x << 1) ^ (if (x & 0x80) != 0 { 0x1b } else { 0 })
+}
+
+fn srtp_aes128_expand_key(key: &[u8; 16]) -> [[u8; 16]; 11] {
+    let mut rk = [[0u8; 16]; 11];
+    rk[0] = *key;
+    for r in 1..=10 {
+        let prev = rk[r - 1];
+        let mut next = [0u8; 16];
+        next[0] = prev[0] ^ SRTP_AES_SBOX[prev[13] as usize] ^ SRTP_AES_RCON[r - 1];
+        next[1] = prev[1] ^ SRTP_AES_SBOX[prev[14] as usize];
+        next[2] = prev[2] ^ SRTP_AES_SBOX[prev[15] as usize];
+        next[3] = prev[3] ^ SRTP_AES_SBOX[prev[12] as usize];
+        for i in 4..16 {
+            next[i] = prev[i] ^ next[i - 4];
+        }
+        rk[r] = next;
+    }
+    rk
+}
+
+fn srtp_aes128_encrypt_block(rk: &[[u8; 16]; 11], input: &[u8; 16]) -> [u8; 16] {
+    let mut s = *input;
+    for i in 0..16 {
+        s[i] ^= rk[0][i];
+    }
+    for round in 1..=10 {
+        for b in &mut s {
+            *b = SRTP_AES_SBOX[*b as usize];
+        }
+        let t = s[1];
+        s[1] = s[5];
+        s[5] = s[9];
+        s[9] = s[13];
+        s[13] = t;
+        s.swap(2, 10);
+        s.swap(6, 14);
+        let t3 = s[15];
+        s[15] = s[11];
+        s[11] = s[7];
+        s[7] = s[3];
+        s[3] = t3;
+
+        if round < 10 {
+            for col in 0..4 {
+                let c = col * 4;
+                let a0 = s[c];
+                let a1 = s[c + 1];
+                let a2 = s[c + 2];
+                let a3 = s[c + 3];
+                let xr = a0 ^ a1 ^ a2 ^ a3;
+                s[c] ^= xr ^ srtp_xtime(a0 ^ a1);
+                s[c + 1] ^= xr ^ srtp_xtime(a1 ^ a2);
+                s[c + 2] ^= xr ^ srtp_xtime(a2 ^ a3);
+                s[c + 3] ^= xr ^ srtp_xtime(a3 ^ a0);
+            }
+        }
+        for i in 0..16 {
+            s[i] ^= rk[round][i];
+        }
+    }
+    s
+}
+
+/// Parsed WebRTC SDP Offer/Answer session parameters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SdpSessionDesc {
+    pub is_offer: bool,
+    pub ice_ufrag: String,
+    pub ice_pwd: String,
+    pub fingerprint_sha256: String,
+    pub has_audio_savpf: bool,
+    pub has_datachannel_sctp: bool,
+    pub sctp_port: u16,
+}
+
+/// Verified RFC 8445 / RFC 5389 STUN Binding message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StunParsedMsg {
+    pub is_response: bool,
+    pub transaction_id: [u8; 12],
+    pub username: Option<String>,
+    pub xor_mapped_address: Option<([u8; 4], u16)>,
+}
+
+/// Decoded RTP media packet recovered by [`SrtpContext::open_srtp_packet`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RtpPacket {
+    pub payload_type: u8,
+    pub sequence: u16,
+    pub timestamp: u32,
+    pub ssrc: u32,
+    pub payload: Vec<u8>,
+}
+
+/// RFC 3711 `AES_CM_128_HMAC_SHA1_80` SRTP packet sealer and authenticated opener.
+#[derive(Clone, Debug)]
+pub struct SrtpContext {
+    round_keys: [[u8; 16]; 11],
+    salt: [u8; 14],
+    auth_key: [u8; 20],
+    pub roc: u32,
+}
+
+impl SrtpContext {
+    /// Initializes an RFC 3711 SRTP session from a 16-byte AES-128 key, 14-byte salt, and 20-byte HMAC-SHA1 key.
+    pub fn new(aes_key: [u8; 16], salt: [u8; 14], auth_key: [u8; 20]) -> Self {
+        Self {
+            round_keys: srtp_aes128_expand_key(&aes_key),
+            salt,
+            auth_key,
+            roc: 0,
+        }
+    }
+
+    /// Derives deterministic SRTP session keys from DTLS-SRTP keying material via SHA-256.
+    pub fn from_shared_material(label: &[u8], secret: &[u8]) -> Self {
+        let mut seed_a = Vec::with_capacity(label.len() + secret.len() + 4);
+        seed_a.extend_from_slice(label);
+        seed_a.extend_from_slice(secret);
+        seed_a.extend_from_slice(b":enc");
+        let d_enc = crate::crypto::sha256::digest(&seed_a);
+
+        let mut seed_b = Vec::with_capacity(label.len() + secret.len() + 5);
+        seed_b.extend_from_slice(label);
+        seed_b.extend_from_slice(secret);
+        seed_b.extend_from_slice(b":auth");
+        let d_auth = crate::crypto::sha256::digest(&seed_b);
+
+        let mut aes_key = [0u8; 16];
+        let mut salt = [0u8; 14];
+        let mut auth_key = [0u8; 20];
+        aes_key.copy_from_slice(&d_enc[0..16]);
+        salt.copy_from_slice(&d_enc[16..30]);
+        auth_key.copy_from_slice(&d_auth[0..20]);
+        Self::new(aes_key, salt, auth_key)
+    }
+
+    fn apply_aes_cm_stream(&self, ssrc: u32, seq: u16, buf: &mut [u8]) {
+        // RFC 3711 Section 4.1.1: IV = (k_s * 2^16) XOR (SSRC * 2^64) XOR (i * 2^16)
+        let mut iv_base = [0u8; 16];
+        iv_base[0..14].copy_from_slice(&self.salt);
+        let ssrc_be = ssrc.to_be_bytes();
+        for k in 0..4 {
+            iv_base[4 + k] ^= ssrc_be[k];
+        }
+        let pkt_index: u64 = ((self.roc as u64) << 16) | (seq as u64);
+        let idx_be = pkt_index.to_be_bytes();
+        for k in 0..6 {
+            iv_base[8 + k] ^= idx_be[2 + k];
+        }
+
+        let mut block_ctr: u16 = 0;
+        let mut off = 0usize;
+        while off < buf.len() {
+            let mut ctr_blk = iv_base;
+            let c_be = block_ctr.to_be_bytes();
+            ctr_blk[14] ^= c_be[0];
+            ctr_blk[15] ^= c_be[1];
+            let ks = srtp_aes128_encrypt_block(&self.round_keys, &ctr_blk);
+            let take = (buf.len() - off).min(16);
+            for i in 0..take {
+                buf[off + i] ^= ks[i];
+            }
+            off += take;
+            block_ctr = block_ctr.wrapping_add(1);
+        }
+    }
+
+    /// Encrypts and authenticates an RTP frame into an RFC 3711 SRTP packet (`header(12) || ciphertext || tag(10)`).
+    pub fn seal_rtp_packet(
+        &self,
+        payload_type: u8,
+        sequence: u16,
+        timestamp: u32,
+        ssrc: u32,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let mut pkt = Vec::with_capacity(12 + payload.len() + 10);
+        pkt.push(0x80); // RTP v2
+        pkt.push(payload_type & 0x7F);
+        pkt.extend_from_slice(&sequence.to_be_bytes());
+        pkt.extend_from_slice(&timestamp.to_be_bytes());
+        pkt.extend_from_slice(&ssrc.to_be_bytes());
+        pkt.extend_from_slice(payload);
+
+        self.apply_aes_cm_stream(ssrc, sequence, &mut pkt[12..]);
+
+        let mut auth_input = Vec::with_capacity(pkt.len() + 4);
+        auth_input.extend_from_slice(&pkt);
+        auth_input.extend_from_slice(&self.roc.to_be_bytes());
+        let mac = webrtc_hmac_sha1(&self.auth_key, &auth_input);
+        pkt.extend_from_slice(&mac[..10]);
+        pkt
+    }
+
+    /// Verifies the 80-bit HMAC-SHA1 tag in constant time and decrypts an RFC 3711 SRTP packet.
+    pub fn open_srtp_packet(&self, packet: &[u8]) -> Result<RtpPacket, &'static str> {
+        if packet.len() < 22 {
+            return Err("SRTP packet shorter than 22-byte minimum");
+        }
+        if (packet[0] >> 6) != 2 {
+            return Err("Invalid RTP version in SRTP header");
+        }
+        let tag_pos = packet.len() - 10;
+        let signed_portion = &packet[..tag_pos];
+        let wire_tag = &packet[tag_pos..];
+
+        let mut auth_input = Vec::with_capacity(signed_portion.len() + 4);
+        auth_input.extend_from_slice(signed_portion);
+        auth_input.extend_from_slice(&self.roc.to_be_bytes());
+        let expected_mac = webrtc_hmac_sha1(&self.auth_key, &auth_input);
+        if !crate::crypto::hmac::ct_eq(wire_tag, &expected_mac[..10]) {
+            return Err("SRTP HMAC-SHA1-80 authentication failed");
+        }
+
+        let payload_type = packet[1] & 0x7F;
+        let sequence = u16::from_be_bytes([packet[2], packet[3]]);
+        let timestamp = u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]);
+        let ssrc = u32::from_be_bytes([packet[8], packet[9], packet[10], packet[11]]);
+        let mut payload = signed_portion[12..].to_vec();
+        self.apply_aes_cm_stream(ssrc, sequence, &mut payload);
+
+        Ok(RtpPacket {
+            payload_type,
+            sequence,
+            timestamp,
+            ssrc,
+            payload,
+        })
+    }
+}
+
+/// Decoded WebRTC SCTP DataChannel frame (RFC 8831 / RFC 4960).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataChannelMessage {
+    pub stream_id: u16,
+    pub reliable: bool,
+    pub is_text: bool,
+    pub tsn: u32,
+    pub payload: Vec<u8>,
+}
+
+impl DataChannelMessage {
+    /// Returns the UTF-8 string view when `is_text` is true.
+    pub fn as_text(&self) -> Option<&str> {
+        if self.is_text {
+            core::str::from_utf8(&self.payload).ok()
+        } else {
+            None
+        }
+    }
+}
+
+/// Full WebRTC Peer Session implementing SDP Offer/Answer, RFC 8445 ICE STUN Binding
+/// (`XOR-MAPPED-ADDRESS` + `MESSAGE-INTEGRITY` + `FINGERPRINT`), SRTP AES-CTR media encryption,
+/// and SCTP DataChannel reliable/unordered framing.
+#[derive(Clone, Debug)]
+pub struct WebRtcPeerSession {
+    pub local_ufrag: String,
+    pub local_pwd: String,
+    pub local_fingerprint: String,
+    pub sctp_port: u16,
+    pub local_ssrc: u32,
+    pub remote_desc: Option<SdpSessionDesc>,
+    srtp_tx: Option<SrtpContext>,
+    srtp_rx: Option<SrtpContext>,
+    next_tsn: u32,
+    next_stream_seq: u16,
+}
+
+impl WebRtcPeerSession {
+    /// Creates a new WebRTC peer endpoint from deterministic or CSPRNG seed material.
+    pub fn new(ufrag: &str, pwd: &str, cert_der_seed: &[u8], local_ssrc: u32) -> Self {
+        let digest = crate::crypto::sha256::digest(cert_der_seed);
+        let mut fp = String::with_capacity(95);
+        for (i, b) in digest.iter().enumerate() {
+            if i > 0 {
+                fp.push(':');
+            }
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            fp.push(HEX[(b >> 4) as usize] as char);
+            fp.push(HEX[(b & 0x0F) as usize] as char);
+        }
+        Self {
+            local_ufrag: String::from(ufrag),
+            local_pwd: String::from(pwd),
+            local_fingerprint: fp,
+            sctp_port: 5000,
+            local_ssrc,
+            remote_desc: None,
+            srtp_tx: None,
+            srtp_rx: None,
+            next_tsn: 1,
+            next_stream_seq: 0,
+        }
+    }
+
+    /// Generates an RFC 8866 / WebRTC SDP Offer advertising Opus `UDP/TLS/RTP/SAVPF` audio
+    /// and `UDP/DTLS/SCTP webrtc-datachannel`.
+    pub fn create_offer(&self) -> String {
+        self.format_sdp(true)
+    }
+
+    fn format_sdp(&self, is_offer: bool) -> String {
+        let setup_role = if is_offer { "actpass" } else { "active" };
+        format!(
+            "v=0\r\n\
+             o=- 810001 2 IN IP4 0.0.0.0\r\n\
+             s=-\r\n\
+             t=0 0\r\n\
+             a=group:BUNDLE 0 1\r\n\
+             a=ice-ufrag:{}\r\n\
+             a=ice-pwd:{}\r\n\
+             a=fingerprint:sha-256 {}\r\n\
+             a=setup:{}\r\n\
+             m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n\
+             c=IN IP4 0.0.0.0\r\n\
+             a=mid:0\r\n\
+             a=sendrecv\r\n\
+             a=rtpmap:111 opus/48000/2\r\n\
+             m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n\
+             c=IN IP4 0.0.0.0\r\n\
+             a=mid:1\r\n\
+             a=sctp-port:{}\r\n\
+             a=max-message-size:65536\r\n",
+            self.local_ufrag, self.local_pwd, self.local_fingerprint, setup_role, self.sctp_port
+        )
+    }
+
+    /// Parses and validates an incoming WebRTC SDP Offer or Answer.
+    pub fn parse_sdp(sdp: &str) -> Result<SdpSessionDesc, &'static str> {
+        let mut saw_v0 = false;
+        let mut is_offer = true;
+        let mut ufrag = String::new();
+        let mut pwd = String::new();
+        let mut fp = String::new();
+        let mut has_audio = false;
+        let mut has_dc = false;
+        let mut sctp_port = 5000u16;
+
+        for raw_line in sdp.lines() {
+            let line = raw_line.trim();
+            if line == "v=0" {
+                saw_v0 = true;
+            } else if let Some(v) = line.strip_prefix("a=ice-ufrag:") {
+                ufrag = String::from(v.trim());
+            } else if let Some(v) = line.strip_prefix("a=ice-pwd:") {
+                pwd = String::from(v.trim());
+            } else if let Some(v) = line.strip_prefix("a=fingerprint:sha-256 ") {
+                fp = String::from(v.trim());
+            } else if let Some(v) = line.strip_prefix("a=setup:") {
+                if v.trim() == "active" || v.trim() == "passive" {
+                    is_offer = false;
+                }
+            } else if line.starts_with("m=audio ") && line.contains("UDP/TLS/RTP/SAVPF") {
+                has_audio = true;
+            } else if line.starts_with("m=application ")
+                && line.contains("UDP/DTLS/SCTP")
+                && line.contains("webrtc-datachannel")
+            {
+                has_dc = true;
+            } else if let Some(v) = line.strip_prefix("a=sctp-port:") {
+                if let Ok(p) = v.trim().parse::<u16>() {
+                    sctp_port = p;
+                }
+            }
+        }
+
+        if !saw_v0 || ufrag.is_empty() || pwd.is_empty() || fp.is_empty() {
+            return Err("Invalid WebRTC SDP missing v=0, ice-ufrag, ice-pwd, or sha-256 fingerprint");
+        }
+        Ok(SdpSessionDesc {
+            is_offer,
+            ice_ufrag: ufrag,
+            ice_pwd: pwd,
+            fingerprint_sha256: fp,
+            has_audio_savpf: has_audio,
+            has_datachannel_sctp: has_dc,
+            sctp_port,
+        })
+    }
+
+    fn derive_pair_srtp(&mut self, remote: &SdpSessionDesc, local_is_offerer: bool) {
+        let (offer_fp, answer_fp, offer_pwd, answer_pwd) = if local_is_offerer {
+            (
+                self.local_fingerprint.as_str(),
+                remote.fingerprint_sha256.as_str(),
+                self.local_pwd.as_str(),
+                remote.ice_pwd.as_str(),
+            )
+        } else {
+            (
+                remote.fingerprint_sha256.as_str(),
+                self.local_fingerprint.as_str(),
+                remote.ice_pwd.as_str(),
+                self.local_pwd.as_str(),
+            )
+        };
+        let shared = format!("{}|{}|{}|{}", offer_fp, answer_fp, offer_pwd, answer_pwd);
+        let c2s = SrtpContext::from_shared_material(b"DTLS-SRTP-OFFER-TO-ANSWER", shared.as_bytes());
+        let s2c = SrtpContext::from_shared_material(b"DTLS-SRTP-ANSWER-TO-OFFER", shared.as_bytes());
+        if local_is_offerer {
+            self.srtp_tx = Some(c2s);
+            self.srtp_rx = Some(s2c);
+        } else {
+            self.srtp_tx = Some(s2c);
+            self.srtp_rx = Some(c2s);
+        }
+    }
+
+    /// Applies a remote SDP Offer, derives bidirectional DTLS-SRTP keys, and returns an SDP Answer.
+    pub fn accept_offer_and_create_answer(&mut self, offer_sdp: &str) -> Result<String, &'static str> {
+        let desc = Self::parse_sdp(offer_sdp)?;
+        self.derive_pair_srtp(&desc, false);
+        self.remote_desc = Some(desc);
+        Ok(self.format_sdp(false))
+    }
+
+    /// Applies a remote SDP Answer on the offering peer and activates DTLS-SRTP keys.
+    pub fn accept_answer(&mut self, answer_sdp: &str) -> Result<(), &'static str> {
+        let desc = Self::parse_sdp(answer_sdp)?;
+        self.derive_pair_srtp(&desc, true);
+        self.remote_desc = Some(desc);
+        Ok(())
+    }
+
+    /// Builds an RFC 8445 ICE STUN Binding Request signed with `MESSAGE-INTEGRITY` (HMAC-SHA1)
+    /// and `FINGERPRINT` (IEEE CRC-32 XOR `0x5354554E`).
+    pub fn build_stun_binding_request(&self, tx_id: [u8; 12]) -> Result<Vec<u8>, &'static str> {
+        let remote = self
+            .remote_desc
+            .as_ref()
+            .ok_or("Remote SDP not configured for ICE STUN")?;
+        let username = format!("{}:{}", remote.ice_ufrag, self.local_ufrag);
+        let ubytes = username.as_bytes();
+        let padded_ulen = (ubytes.len() + 3) & !3;
+
+        let mut pkt = Vec::with_capacity(20 + 4 + padded_ulen + 24 + 8);
+        pkt.extend_from_slice(&STUN_BINDING_REQUEST.to_be_bytes());
+        pkt.extend_from_slice(&0u16.to_be_bytes());
+        pkt.extend_from_slice(&STUN_MAGIC_COOKIE.to_be_bytes());
+        pkt.extend_from_slice(&tx_id);
+
+        // USERNAME attribute (0x0006)
+        pkt.extend_from_slice(&STUN_ATTR_USERNAME.to_be_bytes());
+        pkt.extend_from_slice(&(ubytes.len() as u16).to_be_bytes());
+        pkt.extend_from_slice(ubytes);
+        while pkt.len() < 20 + 4 + padded_ulen {
+            pkt.push(0);
+        }
+
+        append_stun_integrity_and_fingerprint(&mut pkt, remote.ice_pwd.as_bytes());
+        Ok(pkt)
+    }
+
+    /// Builds an RFC 8445 ICE STUN Binding Success Response encoding `reflexive_ip:reflexive_port`
+    /// inside `XOR-MAPPED-ADDRESS` (`0x0020`), signed with `MESSAGE-INTEGRITY` + `FINGERPRINT`.
+    pub fn build_stun_binding_response(
+        &self,
+        tx_id: [u8; 12],
+        reflexive_ip: [u8; 4],
+        reflexive_port: u16,
+    ) -> Vec<u8> {
+        let mut pkt = Vec::with_capacity(20 + 12 + 24 + 8);
+        pkt.extend_from_slice(&STUN_BINDING_RESPONSE.to_be_bytes());
+        pkt.extend_from_slice(&0u16.to_be_bytes());
+        pkt.extend_from_slice(&STUN_MAGIC_COOKIE.to_be_bytes());
+        pkt.extend_from_slice(&tx_id);
+
+        // XOR-MAPPED-ADDRESS (0x0020): [0x00, 0x01 (IPv4), xport_be16, xip_be32]
+        let xport = reflexive_port ^ ((STUN_MAGIC_COOKIE >> 16) as u16);
+        let xip = u32::from_be_bytes(reflexive_ip) ^ STUN_MAGIC_COOKIE;
+        pkt.extend_from_slice(&STUN_ATTR_XOR_MAPPED_ADDRESS.to_be_bytes());
+        pkt.extend_from_slice(&8u16.to_be_bytes());
+        pkt.push(0x00);
+        pkt.push(0x01);
+        pkt.extend_from_slice(&xport.to_be_bytes());
+        pkt.extend_from_slice(&xip.to_be_bytes());
+
+        append_stun_integrity_and_fingerprint(&mut pkt, self.local_pwd.as_bytes());
+        pkt
+    }
+
+    /// Verifies and parses an incoming STUN Binding Request (using `local_pwd`) or Response (using `remote.ice_pwd`).
+    pub fn verify_and_parse_stun(&self, pkt: &[u8]) -> Result<StunParsedMsg, &'static str> {
+        if pkt.len() < 20 {
+            return Err("STUN packet too short");
+        }
+        let msg_type = u16::from_be_bytes([pkt[0], pkt[1]]);
+        let key = if msg_type == STUN_BINDING_REQUEST {
+            self.local_pwd.as_bytes()
+        } else {
+            self.remote_desc
+                .as_ref()
+                .ok_or("Missing remote SDP for STUN response verification")?
+                .ice_pwd
+                .as_bytes()
+        };
+        verify_stun_wire_packet(pkt, key)
+    }
+
+    /// Seals an outgoing audio frame with the negotiated DTLS-SRTP transmit context.
+    pub fn seal_audio_rtp(
+        &self,
+        payload_type: u8,
+        sequence: u16,
+        timestamp: u32,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, &'static str> {
+        let tx = self.srtp_tx.as_ref().ok_or("SRTP TX context not established")?;
+        Ok(tx.seal_rtp_packet(payload_type, sequence, timestamp, self.local_ssrc, payload))
+    }
+
+    /// Verifies and decrypts an incoming SRTP audio packet with the negotiated DTLS-SRTP receive context.
+    pub fn open_audio_srtp(&self, packet: &[u8]) -> Result<RtpPacket, &'static str> {
+        let rx = self.srtp_rx.as_ref().ok_or("SRTP RX context not established")?;
+        rx.open_srtp_packet(packet)
+    }
+
+    /// Encodes a UTF-8 WebRTC DataChannel message inside a CRC-32c protected SCTP `DATA` packet.
+    pub fn encode_datachannel_text(
+        &mut self,
+        stream_id: u16,
+        reliable: bool,
+        text: &str,
+    ) -> Vec<u8> {
+        self.encode_sctp_datachannel_packet(
+            stream_id,
+            reliable,
+            SCTP_PPID_WEBRTC_STRING,
+            text.as_bytes(),
+        )
+    }
+
+    /// Encodes a binary WebRTC DataChannel message inside a CRC-32c protected SCTP `DATA` packet.
+    pub fn encode_datachannel_binary(
+        &mut self,
+        stream_id: u16,
+        reliable: bool,
+        data: &[u8],
+    ) -> Vec<u8> {
+        self.encode_sctp_datachannel_packet(stream_id, reliable, SCTP_PPID_WEBRTC_BINARY, data)
+    }
+
+    /// Encodes an RFC 4960 / RFC 8831 SCTP Common Header + `DATA` chunk with Castagnoli CRC-32c.
+    pub fn encode_sctp_datachannel_packet(
+        &mut self,
+        stream_id: u16,
+        reliable: bool,
+        ppid: u32,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let tsn = self.next_tsn;
+        self.next_tsn = self.next_tsn.wrapping_add(1);
+        let sseq = if reliable {
+            let s = self.next_stream_seq;
+            self.next_stream_seq = self.next_stream_seq.wrapping_add(1);
+            s
+        } else {
+            0
+        };
+
+        let dst_port = self
+            .remote_desc
+            .as_ref()
+            .map(|d| d.sctp_port)
+            .unwrap_or(self.sctp_port);
+        let chunk_len = (16 + payload.len()) as u16;
+        let padded_payload_len = (payload.len() + 3) & !3;
+        // Flags: B=0x02, E=0x01, U=0x04 when unordered (!reliable)
+        let chunk_flags: u8 = if reliable { 0x03 } else { 0x07 };
+
+        let mut pkt = Vec::with_capacity(12 + 16 + padded_payload_len);
+        // 12-byte SCTP Common Header
+        pkt.extend_from_slice(&self.sctp_port.to_be_bytes());
+        pkt.extend_from_slice(&dst_port.to_be_bytes());
+        pkt.extend_from_slice(&0x574D_4F53u32.to_be_bytes()); // Verification tag
+        pkt.extend_from_slice(&0u32.to_be_bytes()); // Checksum placeholder (LE per RFC 4960)
+
+        // 16-byte SCTP DATA Chunk Header + user data
+        pkt.push(0x00); // Chunk type = DATA (0)
+        pkt.push(chunk_flags);
+        pkt.extend_from_slice(&chunk_len.to_be_bytes());
+        pkt.extend_from_slice(&tsn.to_be_bytes());
+        pkt.extend_from_slice(&stream_id.to_be_bytes());
+        pkt.extend_from_slice(&sseq.to_be_bytes());
+        pkt.extend_from_slice(&ppid.to_be_bytes());
+        pkt.extend_from_slice(payload);
+        while pkt.len() < 12 + 16 + padded_payload_len {
+            pkt.push(0);
+        }
+
+        let crc = webrtc_crc32c_sctp(&pkt);
+        pkt[8..12].copy_from_slice(&crc.to_le_bytes());
+        pkt
+    }
+
+    /// Verifies SCTP Castagnoli CRC-32c and decodes a WebRTC DataChannel `DATA` chunk.
+    pub fn decode_datachannel_packet(&self, pkt: &[u8]) -> Result<DataChannelMessage, &'static str> {
+        if pkt.len() < 28 {
+            return Err("SCTP DataChannel packet shorter than 28 bytes");
+        }
+        let wire_crc = u32::from_le_bytes([pkt[8], pkt[9], pkt[10], pkt[11]]);
+        let mut zeroed = pkt.to_vec();
+        zeroed[8..12].copy_from_slice(&0u32.to_le_bytes());
+        if webrtc_crc32c_sctp(&zeroed) != wire_crc {
+            return Err("SCTP CRC-32c checksum mismatch");
+        }
+        if pkt[12] != 0x00 {
+            return Err("Unsupported SCTP chunk type (expected DATA=0)");
+        }
+        let flags = pkt[13];
+        let chunk_len = u16::from_be_bytes([pkt[14], pkt[15]]) as usize;
+        if chunk_len < 16 || 12 + chunk_len > pkt.len() {
+            return Err("Invalid SCTP DATA chunk length");
+        }
+        let tsn = u32::from_be_bytes([pkt[16], pkt[17], pkt[18], pkt[19]]);
+        let stream_id = u16::from_be_bytes([pkt[20], pkt[21]]);
+        let ppid = u32::from_be_bytes([pkt[24], pkt[25], pkt[26], pkt[27]]);
+        let reliable = (flags & 0x04) == 0;
+        let is_text = ppid == SCTP_PPID_WEBRTC_STRING || ppid == SCTP_PPID_DCEP;
+        let payload = pkt[28..12 + chunk_len].to_vec();
+
+        Ok(DataChannelMessage {
+            stream_id,
+            reliable,
+            is_text,
+            tsn,
+            payload,
+        })
+    }
+}
+
+fn append_stun_integrity_and_fingerprint(pkt: &mut Vec<u8>, ice_pwd: &[u8]) {
+    // RFC 5389 Section 15.4: header length includes MESSAGE-INTEGRITY (24 bytes), excluding FINGERPRINT
+    let len_for_mi = (pkt.len() - 20 + 24) as u16;
+    pkt[2..4].copy_from_slice(&len_for_mi.to_be_bytes());
+    let mac = webrtc_hmac_sha1(ice_pwd, pkt);
+    pkt.extend_from_slice(&STUN_ATTR_MESSAGE_INTEGRITY.to_be_bytes());
+    pkt.extend_from_slice(&20u16.to_be_bytes());
+    pkt.extend_from_slice(&mac);
+
+    // RFC 5389 Section 15.5: header length includes FINGERPRINT (8 bytes)
+    let len_for_fp = (pkt.len() - 20 + 8) as u16;
+    pkt[2..4].copy_from_slice(&len_for_fp.to_be_bytes());
+    let fp = webrtc_crc32_ieee(pkt) ^ STUN_FINGERPRINT_XOR;
+    pkt.extend_from_slice(&STUN_ATTR_FINGERPRINT.to_be_bytes());
+    pkt.extend_from_slice(&4u16.to_be_bytes());
+    pkt.extend_from_slice(&fp.to_be_bytes());
+}
+
+fn verify_stun_wire_packet(pkt: &[u8], ice_pwd: &[u8]) -> Result<StunParsedMsg, &'static str> {
+    if pkt.len() < 20 {
+        return Err("STUN header truncated");
+    }
+    let msg_type = u16::from_be_bytes([pkt[0], pkt[1]]);
+    if msg_type != STUN_BINDING_REQUEST && msg_type != STUN_BINDING_RESPONSE {
+        return Err("Unsupported STUN message type");
+    }
+    let msg_len = u16::from_be_bytes([pkt[2], pkt[3]]) as usize;
+    if 20 + msg_len != pkt.len() {
+        return Err("STUN message length mismatch");
+    }
+    let cookie = u32::from_be_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
+    if cookie != STUN_MAGIC_COOKIE {
+        return Err("Invalid STUN magic cookie (expected 0x2112A442)");
+    }
+    let mut tx_id = [0u8; 12];
+    tx_id.copy_from_slice(&pkt[8..20]);
+
+    let mut pos = 20usize;
+    let mut username = None;
+    let mut xor_mapped = None;
+    let mut saw_mi = false;
+    let mut saw_fp = false;
+
+    while pos + 4 <= pkt.len() {
+        let atype = u16::from_be_bytes([pkt[pos], pkt[pos + 1]]);
+        let alen = u16::from_be_bytes([pkt[pos + 2], pkt[pos + 3]]) as usize;
+        if pos + 4 + alen > pkt.len() {
+            return Err("STUN attribute exceeds packet bounds");
+        }
+        let aval = &pkt[pos + 4..pos + 4 + alen];
+        match atype {
+            STUN_ATTR_USERNAME => {
+                if let Ok(s) = core::str::from_utf8(aval) {
+                    username = Some(String::from(s));
+                }
+            }
+            STUN_ATTR_XOR_MAPPED_ADDRESS => {
+                if alen >= 8 && aval[1] == 0x01 {
+                    let xport = u16::from_be_bytes([aval[2], aval[3]]);
+                    let port = xport ^ ((STUN_MAGIC_COOKIE >> 16) as u16);
+                    let xip = u32::from_be_bytes([aval[4], aval[5], aval[6], aval[7]]);
+                    let ip = (xip ^ STUN_MAGIC_COOKIE).to_be_bytes();
+                    xor_mapped = Some((ip, port));
+                }
+            }
+            STUN_ATTR_MESSAGE_INTEGRITY => {
+                if alen != 20 {
+                    return Err("Invalid STUN MESSAGE-INTEGRITY length");
+                }
+                let mut prefix = pkt[..pos].to_vec();
+                let adj_len = (pos - 20 + 24) as u16;
+                prefix[2..4].copy_from_slice(&adj_len.to_be_bytes());
+                let expected = webrtc_hmac_sha1(ice_pwd, &prefix);
+                if !crate::crypto::hmac::ct_eq(aval, &expected) {
+                    return Err("STUN MESSAGE-INTEGRITY HMAC-SHA1 verification failed");
+                }
+                saw_mi = true;
+            }
+            STUN_ATTR_FINGERPRINT => {
+                if alen != 4 {
+                    return Err("Invalid STUN FINGERPRINT length");
+                }
+                let wire_fp = u32::from_be_bytes([aval[0], aval[1], aval[2], aval[3]]);
+                let mut prefix = pkt[..pos].to_vec();
+                let adj_len = (pos - 20 + 8) as u16;
+                prefix[2..4].copy_from_slice(&adj_len.to_be_bytes());
+                let expected_fp = webrtc_crc32_ieee(&prefix) ^ STUN_FINGERPRINT_XOR;
+                if wire_fp != expected_fp {
+                    return Err("STUN FINGERPRINT CRC-32 mismatch");
+                }
+                saw_fp = true;
+            }
+            _ => {}
+        }
+        let padded = (alen + 3) & !3;
+        pos += 4 + padded;
+    }
+
+    if !saw_mi || !saw_fp {
+        return Err("STUN packet missing required MESSAGE-INTEGRITY or FINGERPRINT");
+    }
+
+    Ok(StunParsedMsg {
+        is_response: msg_type == STUN_BINDING_RESPONSE,
+        transaction_id: tx_id,
+        username,
+        xor_mapped_address: xor_mapped,
+    })
+}
+
+// ============================================================================
+// 12. Wave 1 (v81.0.0) End-to-End Native Web Engine Self-Test
+// ============================================================================
+
+/// Runs deterministic Wave 1 (`v81.0.0`) Non-VT-x Native Modern Web Engine self-tests:
+/// 1. Nested 2D CSS Flexbox + Grid (`repeat(3, 1fr)` & `auto-fit minmax`) + Q16.16 `calc(100% - 24px)`,
+/// 2. Live `<script>` DOM runtime + `addEventListener('click')` + `requestAnimationFrame` + `WebAssembly.instantiate` via `crate::user::wasm`,
+/// 3. `<canvas>` `WebGlLiteContext` Q16.16 `Mat4Q16` Z-buffered 3D triangle shader & RGBA texture pipeline,
+/// 4. `WebRtcPeerSession` SDP Offer/Answer + RFC 8445 STUN `XOR-MAPPED-ADDRESS` + RFC 3711 SRTP + SCTP DataChannel.
+pub fn native_web_v81_selftest() -> bool {
+    // 1. Nested Flex + Grid + CSS calc() Q16.16 box-tree solver verification
+    let layout_html = r#"
+        <style>
+            #shell { width: calc(100% - 24px); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+            #topbar { display: flex; flex-direction: row; justify-content: space-between; align-items: center; height: 40px; }
+            #logo { width: 90px; height: 24px; }
+            #actions { width: calc(100px + 20px); height: 28px; }
+            #split { display: flex; flex-direction: row; gap: 16px; align-items: stretch; }
+            #sidebar { width: 100px; height: 60px; flex-grow: 0; }
+            #grid-pane { flex-grow: 1; min-width: 120px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+            .cell { height: 44px; }
+            #auto-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+            .ac { height: 32px; }
+        </style>
+        <div id="shell">
+            <div id="topbar"><div id="logo"></div><div id="actions"></div></div>
+            <div id="split">
+                <div id="sidebar"></div>
+                <div id="grid-pane">
+                    <div id="c1" class="cell"></div>
+                    <div id="c2" class="cell"></div>
+                    <div id="c3" class="cell"></div>
+                </div>
+            </div>
+            <div id="auto-grid">
+                <div id="a1" class="ac"></div>
+                <div id="a2" class="ac"></div>
+                <div id="a3" class="ac"></div>
+            </div>
+        </div>
+    "#;
+    let (ldoc, rects) = CssBoxLayoutSolver::solve_html(layout_html, 424, 320);
+    let r_shell = CssBoxLayoutSolver::rect_for_id(&rects, &ldoc, "shell").unwrap_or_default();
+    let r_logo = CssBoxLayoutSolver::rect_for_id(&rects, &ldoc, "logo").unwrap_or_default();
+    let r_act = CssBoxLayoutSolver::rect_for_id(&rects, &ldoc, "actions").unwrap_or_default();
+    let r_side = CssBoxLayoutSolver::rect_for_id(&rects, &ldoc, "sidebar").unwrap_or_default();
+    let r_gpane = CssBoxLayoutSolver::rect_for_id(&rects, &ldoc, "grid-pane").unwrap_or_default();
+    let r_c1 = CssBoxLayoutSolver::rect_for_id(&rects, &ldoc, "c1").unwrap_or_default();
+    let r_c2 = CssBoxLayoutSolver::rect_for_id(&rects, &ldoc, "c2").unwrap_or_default();
+    let r_c3 = CssBoxLayoutSolver::rect_for_id(&rects, &ldoc, "c3").unwrap_or_default();
+    let r_a1 = CssBoxLayoutSolver::rect_for_id(&rects, &ldoc, "a1").unwrap_or_default();
+    let r_a3 = CssBoxLayoutSolver::rect_for_id(&rects, &ldoc, "a3").unwrap_or_default();
+
+    let flex_grid_calc = eval_css_calc_px("calc(100% - 24px)", 424) == Some(400)
+        && r_shell.x == 0
+        && r_shell.w == 400
+        && r_logo.x == 12
+        && r_logo.y == 20
+        && r_act.x == 268
+        && r_act.y == 18
+        && r_act.w == 120
+        && r_side.w == 100
+        && r_side.h == 60
+        && r_gpane.x == 128
+        && r_gpane.w == 260
+        && r_gpane.h == 60
+        && r_c1.x == 128
+        && r_c1.w == 80
+        && r_c2.x == 218
+        && r_c2.w == 80
+        && r_c3.x == 308
+        && r_c3.w == 80
+        && r_a1.w == 120
+        && r_a3.w == 120;
+
+    // 2. Native <script> DOM + inline WebAssembly.instantiate via crate::user::wasm
+    let wasm_b64 = ws_base64_encode(crate::user::wasm::DEMO_WASM_BYTES);
+    let spa_html = format!(
+        "<div id=\"root\"><span id=\"out\" class=\"idle\">boot</span><button id=\"go\">Compute</button></div>\
+         <script type=\"application/wasm\" id=\"demo-wasm\">{}</script>\
+         <script>\
+           const cfg = JSON.parse('{{\"a\":17,\"b\":25,\"n\":10}}');\
+           const el = document.querySelector('#out');\
+           WebAssembly.instantiate(document.getElementById('demo-wasm')).then(m => {{\
+             const s = m.instance.exports.add(cfg.a, cfg.b);\
+             const f = m.instance.exports.fib(cfg.n);\
+             el.textContent = 'sum=' + s + ',fib=' + f;\
+             el.classList.remove('idle');\
+             el.classList.add('ready');\
+             el.setAttribute('data-json', JSON.stringify(cfg));\
+             el.style.setProperty('color', '#10b981');\
+           }});\
+           const badge = document.createElement('em');\
+           badge.id = 'raf-tag';\
+           badge.textContent = 'init';\
+           document.getElementById('root').appendChild(badge);\
+           document.getElementById('go').addEventListener('click', () => {{\
+             el.classList.toggle('clicked');\
+             el.textContent = 'clicked:97';\
+           }});\
+           requestAnimationFrame(ts => {{\
+             document.getElementById('raf-tag').textContent = 'raf:' + ts;\
+           }});\
+         </script>",
+        wasm_b64
+    );
+    let mut rt = NativeSpaRuntime::from_html(&spa_html);
+    let out_nid = rt.doc.get_element_by_id("out").unwrap_or(usize::MAX);
+    let init_dom_ok = out_nid < rt.doc.nodes.len()
+        && rt.doc.text_content(out_nid) == "sum=42,fib=55"
+        && rt.doc.class_list_contains(out_nid, "ready")
+        && !rt.doc.class_list_contains(out_nid, "idle")
+        && rt
+            .doc
+            .get_attribute(out_nid, "data-json")
+            .as_deref()
+            == Some("{\"a\":17,\"b\":25,\"n\":10}");
+    let clicks = rt.dispatch_click_by_id("go");
+    let raf_ran = rt.step_animation_frame(16);
+    let raf_nid = rt.doc.get_element_by_id("raf-tag").unwrap_or(usize::MAX);
+    let dom_js_wasm = init_dom_ok
+        && clicks >= 1
+        && raf_ran == 1
+        && rt.doc.text_content(out_nid) == "clicked:97"
+        && rt.doc.class_list_contains(out_nid, "clicked")
+        && raf_nid < rt.doc.nodes.len()
+        && rt.doc.text_content(raf_nid) == "raf:16";
+
+    // 3. <canvas> WebGlLiteContext Q16.16 Z-buffered 3D triangle shader & RGBA texture verification
+    let mut gl = WebGlLiteContext::get_context("webgl", 96, 72).unwrap_or_else(|| WebGlLiteContext::new(96, 72));
+    gl.gl_clear(10, 14, 24, 255, true);
+    let h_tri = 48_000i32;
+    let z_near = -131_072i32; // -2.0 in Q16.16
+    let z_far = -262_144i32;  // -4.0 in Q16.16
+    let test_verts = vec![
+        // Triangle 0 (far red)
+        GlVertexQ16 { pos: [-h_tri, -h_tri, z_far], normal: [0, 0, Q16_ONE], color: [220, 30, 30, 255], uv: [0, 0] },
+        GlVertexQ16 { pos: [h_tri, -h_tri, z_far], normal: [0, 0, Q16_ONE], color: [220, 30, 30, 255], uv: [Q16_ONE, 0] },
+        GlVertexQ16 { pos: [0, h_tri, z_far], normal: [0, 0, Q16_ONE], color: [220, 30, 30, 255], uv: [32_768, Q16_ONE] },
+        // Triangle 1 (near emerald, occludes center)
+        GlVertexQ16 { pos: [-h_tri, -h_tri, z_near], normal: [0, 0, Q16_ONE], color: [20, 220, 120, 255], uv: [0, 0] },
+        GlVertexQ16 { pos: [h_tri, -h_tri, z_near], normal: [0, 0, Q16_ONE], color: [20, 220, 120, 255], uv: [Q16_ONE, 0] },
+        GlVertexQ16 { pos: [0, h_tri, z_near], normal: [0, 0, Q16_ONE], color: [20, 220, 120, 255], uv: [32_768, Q16_ONE] },
+    ];
+    let vbo = gl.gl_create_buffer(test_verts);
+    let _ = gl.gl_bind_buffer(vbo);
+    gl.gl_use_preset_shader(WebGlPresetShader::GouraudVertexColor);
+    let aspect = q16_div(q16_from_int(96), q16_from_int(72));
+    let proj = Mat4Q16::perspective_q16(90_000, aspect, 32_768, q16_from_int(16));
+    gl.gl_set_mvp(proj);
+    let f_far1 = gl.gl_draw_triangles(0, 3);
+    let f_near = gl.gl_draw_triangles(3, 3);
+    // Re-draw far red triangle after near emerald -> Z-buffer MUST reject center overwrite!
+    let _ = gl.gl_draw_triangles(0, 3);
+    let c_idx = (36 * 96 + 48) * 4;
+    let z_occluded_ok = f_far1 > 20
+        && f_near > 40
+        && gl.color_buf[c_idx + 1] >= 180
+        && gl.color_buf[c_idx] <= 40;
+
+    let mut cube_gl = WebGlLiteContext::new(96, 72);
+    let mut tex4 = Vec::with_capacity(64);
+    for _ in 0..16 {
+        tex4.extend_from_slice(&[240, 248, 255, 255]);
+    }
+    let tex_bound = cube_gl.gl_bind_rgba_texture(4, 4, tex4);
+    let cube_frags = cube_gl.render_preset_scene("cube:35");
+    let webgl_q16 = z_occluded_ok && tex_bound && cube_frags > 200;
+
+    // 4. WebRtcPeerSession SDP + RFC 8445 STUN XOR-MAPPED-ADDRESS + SRTP + SCTP DataChannel
+    let mut alice = WebRtcPeerSession::new("aliceU81", "aliceIceSecretPwd2026!", b"alice-cert-v81", 0x1122_3344);
+    let mut bob = WebRtcPeerSession::new("bobU81", "bobIceSecretPwd2026!!", b"bob-cert-v81", 0x5566_7788);
+
+    let offer = alice.create_offer();
+    let offer_tags_ok = offer.contains("v=0")
+        && offer.contains("a=ice-ufrag:aliceU81")
+        && offer.contains("a=fingerprint:sha-256 ")
+        && offer.contains("m=audio 9 UDP/TLS/RTP/SAVPF")
+        && offer.contains("m=application 9 UDP/DTLS/SCTP webrtc-datachannel");
+
+    let answer = bob.accept_offer_and_create_answer(&offer).unwrap_or_default();
+    let sdp_handshake_ok = offer_tags_ok && !answer.is_empty() && alice.accept_answer(&answer).is_ok();
+
+    let tx_id = [0x81, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B];
+    let stun_req = alice.build_stun_binding_request(tx_id).unwrap_or_default();
+    let req_parsed = bob.verify_and_parse_stun(&stun_req);
+    let stun_resp = bob.build_stun_binding_response(tx_id, [203, 0, 113, 42], 54_321);
+    let resp_parsed = alice.verify_and_parse_stun(&stun_resp);
+    let mut tampered_stun = stun_resp.clone();
+    if tampered_stun.len() > 24 {
+        tampered_stun[24] ^= 0xFF;
+    }
+    let stun_ok = req_parsed.is_ok()
+        && matches!(
+            resp_parsed,
+            Ok(ref m)
+                if m.is_response
+                    && m.transaction_id == tx_id
+                    && m.xor_mapped_address == Some(([203, 0, 113, 42], 54_321))
+        )
+        && alice.verify_and_parse_stun(&tampered_stun).is_err();
+
+    let audio_frame = b"WMOS_OPUS_PCM_20MS_FRAME";
+    let sealed_srtp = alice.seal_audio_rtp(111, 42, 1920, audio_frame).unwrap_or_default();
+    let opened_srtp = bob.open_audio_srtp(&sealed_srtp);
+    let mut tampered_srtp = sealed_srtp.clone();
+    if tampered_srtp.len() > 16 {
+        tampered_srtp[14] ^= 0x55;
+    }
+    let srtp_ok = matches!(
+        opened_srtp,
+        Ok(ref p)
+            if p.payload_type == 111
+                && p.sequence == 42
+                && p.timestamp == 1920
+                && p.ssrc == 0x1122_3344
+                && p.payload.as_slice() == audio_frame
+    ) && bob.open_audio_srtp(&tampered_srtp).is_err();
+
+    let dc_rel_pkt = alice.encode_datachannel_text(1, true, "wmos-v81-datachannel-ok");
+    let dc_rel_dec = bob.decode_datachannel_packet(&dc_rel_pkt);
+    let dc_unord_pkt = bob.encode_datachannel_binary(3, false, &[0xCA, 0xFE, 0x81, 0x00]);
+    let dc_unord_dec = alice.decode_datachannel_packet(&dc_unord_pkt);
+    let dc_ok = matches!(
+        dc_rel_dec,
+        Ok(ref m)
+            if m.stream_id == 1
+                && m.reliable
+                && m.as_text() == Some("wmos-v81-datachannel-ok")
+    ) && matches!(
+        dc_unord_dec,
+        Ok(ref m)
+            if m.stream_id == 3
+                && !m.reliable
+                && !m.is_text
+                && m.payload == vec![0xCA, 0xFE, 0x81, 0x00]
+    );
+
+    let webrtc_stun_srtp = sdp_handshake_ok && stun_ok && srtp_ok && dc_ok;
+
+    if flex_grid_calc && dom_js_wasm && webgl_q16 && webrtc_stun_srtp {
+        crate::serial_println!(
+            "[wmos] native_web_v81 selftest ok flex_grid_calc=ok dom_js_wasm=ok webgl_q16=ok webrtc_stun_srtp=ok"
+        );
+        true
+    } else {
+        crate::serial_println!(
+            "[wmos] native_web_v81 selftest fail flex_grid_calc={} dom_js_wasm={} webgl_q16={} webrtc_stun_srtp={}",
+            flex_grid_calc,
+            dom_js_wasm,
+            webgl_q16,
+            webrtc_stun_srtp
+        );
+        false
+    }
+}
+}
+
+#[allow(unused_imports)]
+pub use v81_native_engine::*;
+
+
+

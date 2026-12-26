@@ -1763,7 +1763,7 @@ pub fn stream_live_bars(out: &mut [u8; 48]) -> bool {
     true
 }
 
-/// Runs the deterministic v80.0.0 HDA Codec Matrix, Jack-Sense, UAC, and Bluetooth A2DP SBC self-test.
+/// Runs the deterministic v81.0.0 HDA Codec Matrix, Jack-Sense, UAC, and Bluetooth A2DP SBC self-test.
 #[allow(dead_code)]
 pub fn hda_codec_a2dp_v78_selftest() -> bool {
     crate::drivers::coreaudio::hda_codec_a2dp_v78_selftest()

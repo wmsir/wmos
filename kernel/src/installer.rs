@@ -534,7 +534,7 @@ pub fn install_to_disk(
 
     // Write bare-metal installation receipt marker for post-reboot verification.
     let receipt = format!(
-        "WMOS v80.0.0 Bare-Metal Installation Receipt\n\
+        "WMOS v81.0.0 Bare-Metal Installation Receipt\n\
          target_bus={}\n\
          target_model={}\n\
          target_sectors={}\n\
@@ -600,7 +600,7 @@ pub fn run_hwcheck(summary: &BootSummary) -> Vec<String> {
     let total = 6usize;
 
     lines.push(String::from(
-        "WMOS v80.0.0 Bare-Metal PC Hardware Readiness Audit",
+        "WMOS v81.0.0 Bare-Metal PC Hardware Readiness Audit",
     ));
     lines.push(String::from(
         "---------------------------------------------------",
@@ -2045,7 +2045,7 @@ fn build_synthetic_ntfs_boot_sector(
     bs
 }
 
-/// Wave 3 (`v80.0.0`) self-test verifying Windows NTFS `$Boot` BPB + `$Bitmap` safe shrink planning,
+/// Wave 3 (`v81.0.0`) self-test verifying Windows NTFS `$Boot` BPB + `$Bitmap` safe shrink planning,
 /// unmovable `$MFT` boundary guard, SHA-256 GPT+BCD rollback capsule bit-exact restoration + tamper
 /// rejection, and 32-cycle JBD2 sudden power-loss fault injection.
 #[allow(dead_code)]

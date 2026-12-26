@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-WMOS v80.0.0 Windows NTFS Non-Destructive Shrink/BCD Verifier & 200-Cycle JBD2 Power-Loss Burn-In.
+WMOS v81.0.0 Windows NTFS Non-Destructive Shrink/BCD Verifier & 200-Cycle JBD2 Power-Loss Burn-In.
 
 Capabilities (100% Python 3 stdlib):
   1. Authentic 512-byte Windows NTFS $Boot sector (b"NTFS    ", bytes/sector, sectors/cluster,
@@ -1138,7 +1138,7 @@ def run_self_test() -> int:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="WMOS v80.0.0 Windows NTFS Non-Destructive Shrink/BCD Verifier & JBD2 Power-Loss Burn-In"
+        description="WMOS v81.0.0 Windows NTFS Non-Destructive Shrink/BCD Verifier & JBD2 Power-Loss Burn-In"
     )
     parser.add_argument("--self-test", action="store_true", help="Run NTFS+BCD & 200-cycle JBD2 burn-in self-test")
     parser.add_argument("--burnin-cycles", type=int, default=0, help="Run N power-loss JBD2 burn-in cycles")

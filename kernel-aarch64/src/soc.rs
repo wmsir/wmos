@@ -1299,7 +1299,7 @@ pub fn set_power_profile(mode: &str) -> Result<ArmPowerTelemetry, &'static str> 
     Ok(compute_power_telemetry_for(id))
 }
 
-/// Deterministic Wave 2 (`v80.0.0`) self-test verifying all 4 ARM64 display modes,
+/// Deterministic Wave 2 (`v81.0.0`) self-test verifying all 4 ARM64 display modes,
 /// pure-integer 1x/1.5x/2x HiDPI scaling, DTB mode detection, and DVFS power profiles.
 pub fn hidpi_power_v75_selftest() -> bool {
     let saved_scale = crate::gpu::active_hidpi_scale_x100();
@@ -1444,7 +1444,7 @@ pub fn hidpi_power_v75_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 2 (v80.0.0): I2C 10-Point Multi-Touch, PMIC Fuel-Gauge & 5G QMI Baseband
+// Wave 2 (v81.0.0): I2C 10-Point Multi-Touch, PMIC Fuel-Gauge & 5G QMI Baseband
 // ============================================================================
 
 /// Goodix GT911 / GT9271 touch buffer status register (`0x814E`).
@@ -2618,7 +2618,7 @@ impl CellularModemQmi {
     }
 }
 
-/// Wave 2 (`v80.0.0`) cross-subsystem mobile ARM64 SoC self-test verifying:
+/// Wave 2 (`v81.0.0`) cross-subsystem mobile ARM64 SoC self-test verifying:
 /// 1. Synthetic mobile FDT (`0xD00DFEED`) generation & strict probing across RK3588,
 ///    Snapdragon, Dimensity, BCM2712 Pi 5, Google Tensor, and `linux,dummy-virt`.
 /// 2. MIPI-DSI 6-bit Hamming ECC, reflected CCITT CRC-16 (`0x8408`), 7-command DCS

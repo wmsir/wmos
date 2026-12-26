@@ -1,4 +1,4 @@
-//! VirtIO 1.0 Modern PCI Hardware GPU Display Driver (`0x1AF4:0x1050`) — v80.0.0.
+//! VirtIO 1.0 Modern PCI Hardware GPU Display Driver (`0x1AF4:0x1050`) — v81.0.0.
 //!
 //! Features:
 //! - Probes `virtio-gpu-pci` via VirtIO 1.0 Modern PCI capabilities & negotiates `VIRTIO_GPU_F_VIRGL` when present
@@ -919,7 +919,7 @@ pub fn virgl3d_selftest() -> bool {
 }
 
 // ============================================================================
-// Bare-Metal Intel Gen9/Gen12/Xe & AMD DCN Display Pipe HAL (v80.0.0)
+// Bare-Metal Intel Gen9/Gen12/Xe & AMD DCN Display Pipe HAL (v81.0.0)
 // ============================================================================
 
 /// Intel Gen9/Gen12/Xe Pipe A configuration register (`PIPECONF_A`).

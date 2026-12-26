@@ -731,7 +731,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=80.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=81.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -785,7 +785,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v80.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v81.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -883,9 +883,104 @@ python3 "${REPO_ROOT}/tools/wmos_uefi_authenticode.py" \
     --verify-efi "${REPO_ROOT}/dist/BOOTX64.EFI" \
     --cert "${REPO_ROOT}/dist/secureboot-enroll/wmos-uefi-db.der"
 
+# Stage pre-bundled Non-VT-x Native Web Engine v81 runtime assets (/system/browser/manifest.json & webgl_wasm_demo.html)
+mkdir -p dist/system_browser
+python3 - <<'PY'
+import base64, json
+
+wasm_mvp_fib_add = bytes([
+    0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,
+    0x01, 0x0C, 0x02, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7F, 0x60, 0x01, 0x7F, 0x01, 0x7F,
+    0x03, 0x03, 0x02, 0x00, 0x01,
+    0x07, 0x0D, 0x02, 0x03, 0x61, 0x64, 0x64, 0x00, 0x00, 0x03, 0x66, 0x69, 0x62, 0x00, 0x01,
+    0x0A, 0x26, 0x02,
+    0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6A, 0x0B,
+    0x1C, 0x00, 0x20, 0x00, 0x41, 0x01, 0x4C, 0x04, 0x40, 0x20, 0x00, 0x0F, 0x0B,
+    0x20, 0x00, 0x41, 0x01, 0x6B, 0x10, 0x01, 0x20, 0x00, 0x41, 0x02, 0x6B, 0x10, 0x01, 0x6A, 0x0B,
+])
+wasm_b64 = base64.b64encode(wasm_mvp_fib_add).decode("ascii")
+
+manifest = {
+    "engine": "WMOS Native Engine v81",
+    "version": "81.0.0",
+    "label": "Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)",
+    "vtx_required": False,
+    "capabilities": [
+        "css-flexbox-2d",
+        "css-grid-autofit-minmax",
+        "css-calc-q16-fixed-point",
+        "live-dom-js-spa",
+        "inline-webassembly-mvp",
+        "webgl-q16-zbuffer-shader",
+        "webrtc-sdp-stun-srtp-sctp",
+    ],
+    "demo_page": "/system/browser/webgl_wasm_demo.html",
+}
+with open("dist/system_browser/manifest.json", "w", encoding="utf-8", newline="\n") as mf:
+    json.dump(manifest, mf, indent=2)
+    mf.write("\n")
+
+demo_html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>WMOS Native Engine v81 — Non-VT-x Flex/Grid + WebAssembly + WebGL-Q16</title>
+  <style>
+    body {{ background-color: #ffffff; color: #0f172a; }}
+    .shell {{ width: calc(100% - 24px); padding: 12px; display: flex; flex-direction: column; gap: 12px; }}
+    nav.topbar {{ display: flex; justify-content: space-between; background: linear-gradient(90deg, #0f172a, #1d4ed8); color: #ffffff; }}
+    .feature-grid {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }}
+    .card {{ background-color: #f8fafc; border-color: #cbd5e1; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08); }}
+  </style>
+</head>
+<body>
+  <nav class="topbar">
+    <a href="chrome://version">Engine v81</a>
+    <a href="chrome://bookmarks">Bookmarks</a>
+    <a href="/system/browser/webgl_wasm_demo.html">WebGL + Wasm</a>
+  </nav>
+  <div class="shell">
+    <h1>WMOS Native Engine v81 (Zero VT-x Required)</h1>
+    <p id="wasm-banner">Initializing inline WebAssembly 1.0 MVP module...</p>
+    <canvas id="gl-cube" width="240" height="160" data-webgl="cube:35"></canvas>
+    <div class="feature-grid">
+      <article class="card">
+        <h3>CSS Flex + Grid Q16</h3>
+        <p>Nested 2D Flexbox, auto-fit minmax() Grid tracks, and Q16.16 calc(100% - 24px) solver.</p>
+      </article>
+      <article class="card">
+        <h3>Inline WebAssembly</h3>
+        <p id="wasm-card">Executing bare-metal Wasm fib(10) + add(17, 25)...</p>
+      </article>
+      <article class="card">
+        <h3>WebRTC ICE + SRTP</h3>
+        <p>RFC 8445 STUN XOR-MAPPED-ADDRESS, AES-128-CM SRTP, and CRC-32c SCTP DataChannel.</p>
+      </article>
+    </div>
+  </div>
+  <script type="application/wasm" id="demo-wasm">{wasm_b64}</script>
+  <script>
+    const input = JSON.parse('{{"a":17,"b":25,"n":10}}');
+    WebAssembly.instantiate(document.getElementById('demo-wasm')).then(m => {{
+      const sum = m.instance.exports.add(input.a, input.b);
+      const fib10 = m.instance.exports.fib(input.n);
+      document.getElementById('wasm-banner').textContent =
+        'Native Wasm MVP Ready (Zero VT-x): add(17,25)=' + sum + ' | fib(10)=' + fib10;
+      document.getElementById('wasm-card').textContent =
+        'Verified in-kernel Wasm result: sum=' + sum + ', fib10=' + fib10;
+    }});
+  </script>
+</body>
+</html>
+"""
+with open("dist/system_browser/webgl_wasm_demo.html", "w", encoding="utf-8", newline="\n") as hf:
+    hf.write(demo_html)
+print("Staged dist/system_browser/manifest.json & dist/system_browser/webgl_wasm_demo.html")
+PY
+
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root
-mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/fonts iso_root/firmware iso_root/certs iso_root/ime iso_root/apps iso_root/plugins iso_root/Media iso_root/sdk/include
+mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/fonts iso_root/firmware iso_root/certs iso_root/ime iso_root/apps iso_root/plugins iso_root/Media iso_root/sdk/include iso_root/system/browser
 
 cp "${KERNEL_BIN}" iso_root/boot/wmos-kernel
 cp boot/limine.conf iso_root/boot/limine/limine.conf
@@ -930,6 +1025,8 @@ cp dist/wmos-wifi-ref.fw iso_root/firmware/wmos-wifi-ref.fw
 cp dist/roots.idx iso_root/certs/roots.idx
 cp dist/roots.pem iso_root/certs/roots.pem
 cp dist/pinyin.dict iso_root/ime/pinyin.dict
+cp dist/system_browser/manifest.json iso_root/system/browser/manifest.json
+cp dist/system_browser/webgl_wasm_demo.html iso_root/system/browser/webgl_wasm_demo.html
 cp dist/h264dec.elf iso_root/bin/h264dec.elf
 cp dist/mp3dec.elf iso_root/bin/mp3dec.elf
 cp dist/tcc.elf iso_root/bin/tcc.elf
@@ -961,7 +1058,7 @@ sgdisk dist/wmos.img \
 ./limine/limine bios-install dist/wmos.img 1
 
 mformat -i dist/wmos.img@@2M -T 122880 -F ::
-mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin ::/lib ::/fonts ::/firmware ::/certs ::/ime ::/apps ::/plugins ::/Media ::/sdk ::/sdk/include
+mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin ::/lib ::/fonts ::/firmware ::/certs ::/ime ::/apps ::/plugins ::/Media ::/sdk ::/sdk/include ::/system ::/system/browser
 mcopy -i dist/wmos.img@@2M "${KERNEL_BIN}" ::/boot/wmos-kernel
 mcopy -i dist/wmos.img@@2M boot/limine.conf ::/boot/limine/limine.conf
 mcopy -i dist/wmos.img@@2M limine/limine-bios.sys ::/boot/limine/
@@ -994,6 +1091,8 @@ mcopy -i dist/wmos.img@@2M dist/wmos-wifi-ref.fw ::/firmware/wmos-wifi-ref.fw
 mcopy -i dist/wmos.img@@2M dist/roots.idx ::/certs/roots.idx
 mcopy -i dist/wmos.img@@2M dist/roots.pem ::/certs/roots.pem
 mcopy -i dist/wmos.img@@2M dist/pinyin.dict ::/ime/pinyin.dict
+mcopy -i dist/wmos.img@@2M dist/system_browser/manifest.json ::/system/browser/manifest.json
+mcopy -i dist/wmos.img@@2M dist/system_browser/webgl_wasm_demo.html ::/system/browser/webgl_wasm_demo.html
 mcopy -i dist/wmos.img@@2M dist/h264dec.elf ::/bin/h264dec.elf
 mcopy -i dist/wmos.img@@2M dist/mp3dec.elf ::/bin/mp3dec.elf
 mcopy -i dist/wmos.img@@2M dist/tcc.elf ::/bin/tcc.elf

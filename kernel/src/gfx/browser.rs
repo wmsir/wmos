@@ -765,20 +765,25 @@ impl BrowserApp {
         let has_linux_disk = snap.assets.has_kernel();
         if !has_hw_virt || !has_linux_disk {
             self.linux_chrome_mode = false;
-            let msg = if !has_hw_virt && !has_linux_disk {
+            let msg = if native_browser_runtime_manifest_present() {
                 i18n::tr(
-                    "VT-x/AMD-V & wmos-chromium-vm.img missing — Native 2D Chrome active (run: python tools/wmos_build_chromium_vm.py --build)",
-                    "未检测到 VT-x/AMD-V 与 wmos-chromium-vm.img — 已保持原生 2D Chrome 运行 (构建: python tools/wmos_build_chromium_vm.py --build)",
+                    "Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)",
+                    "原生引擎已就绪 — Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)",
+                )
+            } else if !has_hw_virt && !has_linux_disk {
+                i18n::tr(
+                    "Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required) | MicroVM optional",
+                    "硬件无 VT-x 已启用原生引擎: Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)",
                 )
             } else if !has_hw_virt {
                 i18n::tr(
-                    "Hardware VT-x/AMD-V disabled — Native 2D Chrome active (enable VT-x/SVM & attach wmos-chromium-vm.img via python tools/wmos_build_chromium_vm.py)",
-                    "硬件 VT-x/AMD-V 未开启 — 已保持原生 2D Chrome 运行 (请开启 VT-x/SVM 并用 python tools/wmos_build_chromium_vm.py 构建镜像)",
+                    "Hardware VT-x/AMD-V disabled — Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)",
+                    "硬件 VT-x/AMD-V 未开启 — Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)",
                 )
             } else {
                 i18n::tr(
-                    "wmos-chromium-vm.img not mounted (/disk/linux/) — Native 2D Chrome active (run: python tools/wmos_build_chromium_vm.py --build)",
-                    "未挂载 wmos-chromium-vm.img (/disk/linux/) — 已保持原生 2D Chrome 运行 (请运行 python tools/wmos_build_chromium_vm.py --build)",
+                    "wmos-chromium-vm.img not mounted — Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)",
+                    "未挂载 wmos-chromium-vm.img — Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)",
                 )
             };
             self.linux_fallback_banner = Some(String::from(msg));
@@ -4916,6 +4921,22 @@ impl BrowserApp {
                 text_muted,
                 card_w.saturating_sub(32),
             );
+            if card_h >= 126 {
+                let v81_col = if is_light {
+                    Color::rgb(5, 150, 105)
+                } else {
+                    Color::rgb(110, 231, 183)
+                };
+                ttf::draw_str(
+                    fb,
+                    card_x + 16,
+                    card_y + 108,
+                    NATIVE_ENGINE_V81_READY_LABEL,
+                    11,
+                    v81_col,
+                    card_w.saturating_sub(32),
+                );
+            }
         }
         if footer_h > 0 {
             let fy = vp_y + vp_h.saturating_sub(footer_h);
@@ -9151,6 +9172,17 @@ fn canonical_url(parsed: &ParsedUrl) -> String {
     }
 }
 
+/// Canonical Wave 1 (`v81.0.0`) status label for the non-VT-x native modern web engine.
+pub const NATIVE_ENGINE_V81_READY_LABEL: &str =
+    "Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)";
+
+/// Returns `true` when the pre-bundled `/disk/system/browser/manifest.json` (or `/system/browser/manifest.json`)
+/// native browser runtime asset package is mounted in VFS or FAT32 `/disk`.
+pub fn native_browser_runtime_manifest_present() -> bool {
+    fs::read("disk/system/browser/manifest.json").is_some()
+        || fs::read("system/browser/manifest.json").is_some()
+}
+
 fn build_version_blocks(
     screen_w: usize,
     screen_h: usize,
@@ -9164,23 +9196,34 @@ fn build_version_blocks(
     let qjs_status = if crate::user::js::is_available() {
         "QuickJS ES2023 (Ring-3 ELF64 /disk/bin/qjs.elf + SSE2) [ACTIVE]"
     } else {
-        "QuickJS ES2023 (/disk/bin/qjs.elf not mounted)"
+        "NativeSpaRuntime In-Kernel DOM/JS + WebAssembly 1.0 MVP (Zero VT-x)"
+    };
+    let bundle_present = native_browser_runtime_manifest_present();
+    let native_v81_line = if bundle_present {
+        format!(
+            "{} [/disk/system/browser/manifest.json]",
+            NATIVE_ENGINE_V81_READY_LABEL
+        )
+    } else {
+        String::from(NATIVE_ENGINE_V81_READY_LABEL)
     };
     let cfg = net::config();
-    alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome v39.0 (MiniHTML+CSS v2 + QuickJS ES2023 + Full WebPKI RSA/P-256 TLS 1.3)")),
+    let mut blocks = alloc::vec![
+        PageBlock::Heading(1, String::from("WMOS Chrome v81.0 (Native Engine v81 + Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC + TLS 1.3)")),
         PageBlock::Paragraph(String::from(i18n::tr(
-            "Pure Rust #![no_std] Chrome-UI browser with CSS card styling, remote HTTP/HTTPS <img> fetching, interactive <form>/<input>/<button onclick> DOM bridge, HTTP/HTTPS POST, Downloads, RFC 8446 TLS 1.3 + WebPKI/Ed25519 CA, and Ring-3 QuickJS ES2023.",
-            "纯 Rust #![no_std] Chrome 浏览器，原生支持 CSS 卡片排版、远程 HTTP/HTTPS 图片加载、交互式表单与 QuickJS 点击事件联动、HTTP/HTTPS POST、网页文件下载、RFC 8446 TLS 1.3 / Ed25519 根 CA 与 Ring-3 QuickJS ES2023。"
+            "Pure Rust #![no_std] Chrome-UI browser with nested Flex/Grid Q16.16 CSS solver, live <script> DOM + inline WebAssembly runtime, <canvas> WebGL-Q16 3D shader pipeline, WebRTC ICE/STUN/SRTP/DataChannel, and RFC 8446 TLS 1.3.",
+            "纯 Rust #![no_std] Chrome 浏览器，原生内置嵌套 Flex/Grid Q16.16 排版求解器、实时 <script> DOM 与内联 WebAssembly 运行时、<canvas> WebGL-Q16 3D 着色管线、WebRTC ICE/STUN/SRTP/DataChannel 与 RFC 8446 TLS 1.3（零 VT-x 依赖）。"
         ))),
         PageBlock::Code(format!(
-            "HTML Engine: WMOS MiniHTML+CSS v39.0 (Forms/POST/Remote IMG/QuickJS DOM)\n\
+            "Web Engine:  {}\n\
+             HTML Engine: WMOS MiniHTML+CSS v81.0 (Flex/Grid/calc + Forms/POST/Remote IMG/WebGL-Q16)\n\
              TLS Engine:  Native RFC 8446 TLS 1.3 (X25519, ChaCha20-Poly1305, AES-128-GCM, WebPKI RSA-2048/4096 + P-256 + Ed25519)\n\
-             JS Engine:   {}\n\
+             JS/Wasm:     {}\n\
              Display:     {}x{} ({})\n\
              IPv4 Stack:  {}.{}.{}.{} (GW {}.{}.{}.{} | DNS {}.{}.{}.{}:{})\n\
              HTTP Proxy:  {}\n\
              Uptime:      {}s",
+            native_v81_line,
             qjs_status,
             screen_w,
             screen_h,
@@ -9229,7 +9272,17 @@ fn build_version_blocks(
             )),
             action_url: Some(String::from("chrome://bookmarks")),
         },
-    ]
+    ];
+    if bundle_present {
+        blocks.push(PageBlock::Link {
+            text: String::from(i18n::tr(
+                "Open Pre-Bundled Native WebGL-Q16 + WebAssembly Demo (/system/browser/webgl_wasm_demo.html)",
+                "打开预置原生 WebGL-Q16 + WebAssembly 演示页 (/system/browser/webgl_wasm_demo.html)",
+            )),
+            href: String::from("file:///system/browser/webgl_wasm_demo.html"),
+        });
+    }
+    blocks
 }
 
 fn build_bookmarks_blocks(user_bookmarks: &[BookmarkEntry]) -> Vec<PageBlock> {
@@ -9558,7 +9611,14 @@ fn load_file_url(
 ) {
     let norm = vfs_path.trim().trim_start_matches('/');
     let filename = norm.rsplit('/').next().unwrap_or(norm);
-    let Some(bytes) = fs::read(norm) else {
+    let bytes_opt = fs::read(norm).or_else(|| {
+        if !norm.starts_with("disk/") {
+            fs::read(&format!("disk/{}", norm))
+        } else {
+            None
+        }
+    });
+    let Some(bytes) = bytes_opt else {
         return (
             String::from("File Not Found"),
             alloc::vec![
@@ -11158,7 +11218,7 @@ fn parse_html(html: &str, base_url: Option<&str>) -> (Option<String>, Vec<PageBl
 }
 
 fn parse_html_full(
-    html: &str,
+    raw_html: &str,
     base_url: Option<&str>,
 ) -> (
     Option<String>,
@@ -11168,6 +11228,21 @@ fn parse_html_full(
     Option<Color>,
 ) {
     const MAX_REMOTE_IMGS: usize = 24;
+
+    // Live Non-VT-x <script> DOM + inline WebAssembly pre-initializer (zero external process required)
+    let mut spa_mutated_buf: Option<String> = None;
+    let mut spa_canvas_fallback: Option<(usize, usize, Vec<Color>, Vec<u8>)> = None;
+    if raw_html.len() <= 64 * 1024 && contains_ci(raw_html, "<script") {
+        let spa_rt = web_engine::NativeSpaRuntime::from_html(raw_html);
+        if spa_rt.mutation_count > 0 {
+            spa_mutated_buf = Some(spa_rt.doc.serialize_html());
+        }
+        if let Some(ctx) = spa_rt.first_rendered_canvas() {
+            let (px, al) = ctx.to_color_alpha_buffers();
+            spa_canvas_fallback = Some((ctx.width, ctx.height, px, al));
+        }
+    }
+    let html: &str = spa_mutated_buf.as_deref().unwrap_or(raw_html);
 
     let css = collect_page_css(html, base_url);
     let (mut page_bg, mut page_fg) = css.body_colors();
@@ -12270,15 +12345,65 @@ fn parse_html_full(
                     continue;
                 }
                 "canvas" => {
+                    if !self_closing {
+                        let (_, next_p) = extract_until_close_tag(html, pos, b"canvas");
+                        pos = next_p;
+                    }
                     let cw = extract_attr(attrs, "width")
                         .and_then(|s| parse_html_dim_attr(&s))
+                        .or(props.width_px)
                         .unwrap_or(240)
-                        .clamp(64, 320);
+                        .clamp(48, 360);
                     let ch = extract_attr(attrs, "height")
                         .and_then(|s| parse_html_dim_attr(&s))
+                        .or(props.height_px)
                         .unwrap_or(120)
-                        .clamp(48, 180);
-                    canvas_dims = Some((cw, ch));
+                        .clamp(48, 240);
+                    if let Some(webgl_spec) = extract_attr(attrs, "data-webgl")
+                        .or_else(|| extract_attr(attrs, "data-shader"))
+                    {
+                        let mut gl = web_engine::WebGlLiteContext::new(cw, ch);
+                        let _ = gl.render_preset_scene(&webgl_spec);
+                        let (pixels, alpha) = gl.to_color_alpha_buffers();
+                        if let Some(ref mut cb) = card_builder {
+                            if cb.thumb.is_none() {
+                                cb.thumb = Some((cw, ch, pixels, Some(alpha)));
+                            }
+                        } else if table_builder.is_none() && nav_collector.is_none() {
+                            flush_inline(
+                                &mut inline_spans,
+                                &mut pre_buf,
+                                &mut blocks,
+                                &mut pending_articles,
+                                heading_level,
+                                in_pre,
+                                in_code,
+                                in_list_item,
+                                align_center,
+                                active_card_style,
+                            );
+                            flush_pending_articles(&mut pending_articles, &mut blocks);
+                            blocks.push(PageBlock::Image {
+                                w: cw,
+                                h: ch,
+                                pixels,
+                                alpha: Some(alpha),
+                                disp_w_hint: Some(cw),
+                                disp_h_hint: Some(ch),
+                                standalone_photo: false,
+                                source: format!(
+                                    "canvas://webgl-q16/{}",
+                                    if webgl_spec.trim().is_empty() {
+                                        "cube"
+                                    } else {
+                                        webgl_spec.trim()
+                                    }
+                                ),
+                            });
+                        }
+                    } else {
+                        canvas_dims = Some((cw.clamp(64, 320), ch.clamp(48, 180)));
+                    }
                     continue;
                 }
                 "meta" | "link" | "base" | "source" | "col" | "area" | "param" | "track"
@@ -12885,6 +13010,17 @@ fn parse_html_full(
             ));
             blocks.push(PageBlock::Code(js_text));
         }
+    } else if let Some((cw, ch, pixels, alpha)) = spa_canvas_fallback {
+        blocks.push(PageBlock::Image {
+            w: cw,
+            h: ch,
+            pixels,
+            alpha: Some(alpha),
+            disp_w_hint: Some(cw),
+            disp_h_hint: Some(ch),
+            standalone_photo: false,
+            source: String::from("canvas://native-v81"),
+        });
     }
 
     if blocks.is_empty() {
@@ -13163,7 +13299,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v80.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v81.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).
@@ -14014,7 +14150,7 @@ fn build_synthetic_rgba_png_4x4() -> Vec<u8> {
     out
 }
 
-/// Runs deterministic v80.0.0 Chrome-authentic renderer, RGBA PNG alpha, 2D HTML+CSS layout,
+/// Runs deterministic v81.0.0 Chrome-authentic renderer, RGBA PNG alpha, 2D HTML+CSS layout,
 /// inline form row, and address-bar TLS popover self-tests (zero network I/O, zero PIT sleeps).
 #[allow(dead_code)]
 pub fn browser_chrome_v77_selftest() -> bool {
@@ -14326,7 +14462,7 @@ fn build_synthetic_vp8l_webp_4x4() -> Vec<u8> {
     out
 }
 
-/// Runs deterministic v80.0.0 Chrome Browser self-tests (zero network I/O, zero PIT sleeps, pre-PIT safe):
+/// Runs deterministic v81.0.0 Chrome Browser self-tests (zero network I/O, zero PIT sleeps, pre-PIT safe):
 /// 1. Inline `<svg>` + `data:image/svg+xml` + embedded `VP8L` WebP image inside HTML,
 /// 2. GBK-encoded `<meta charset="gbk"><h1>中文门户</h1>` decoded via `render_http_payload`,
 /// 3. HTML5 `<video>` + `<audio>` `PageBlock::MediaEmbed` play/pause click toggle & offscreen render,

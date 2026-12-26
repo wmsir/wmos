@@ -18,6 +18,23 @@
 
 ---
 
+## [v81.0.0] - 2026-12-26 (Wave 1 256 GiB x86_64 / 32 GiB ARM64 Dynamic Buddy RAM & Non-VT-x Native Modern Web Engine: 64-Zone 256 GiB PMM + Order-9 2 MiB Buddy + 4 GiB Auto-Growing Heap + 2 MiB HugePage VMM, 16-Stripe 2 GiB Unified PageCache + 4 GiB Sparse Zswap, ARM64 32 GiB DTB MMU + Multi-Arena Heap, Non-VT-x Flex/Grid/calc() + Live DOM/Wasm + WebGL-Q16 3D Shader + WebRTC SRTP & Pre-Bundled Browser Assets)
+
+- **变更类型**：`feat` / `mem` / `arm64` / `gfx` / `web` / `build` / `ci` / `docs`
+- **改动文件**：
+  - `M1-256GB-PMM-4GB-Heap-VMM`：`kernel/src/mem/{pmm,vmm,heap}.rs`
+  - `M2-2GB-PageCache-4GB-Zswap`：`kernel/src/mem/{pagecache,swap}.rs`
+  - `M3-ARM64-32GB-Dynamic-MMU`：`kernel-aarch64/src/{mmu_live,mmu,alloc_heap,main}.rs`
+  - `M4-NonVTx-WebGL-Wasm-WebRTC`：`kernel/src/gfx/{web_engine,browser}.rs`、`scripts/build-images.sh`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/verify-qemu.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `81.0.0` / `26M8100`
+- **变更摘要**：
+  - **突破 4 GB 物理内存墙与 GB 级大内存子系统（`pmm.rs`、`vmm.rs`、`heap.rs`、`pagecache.rs`、`swap.rs`、`kernel-aarch64`）**：`x86_64` 升级为 64 区段 `256 GiB` HHDM 自举高位物理内存 + Order 0..=9 `2 MiB` 连续伙伴分配器（保留 `<4 GiB` DMA32 池）、VMM `2 MiB` 大页映射与 `4 GiB` 按需自动扩容内核堆；16 分片统一页缓存按 RAM 比例自适应扩展至 `2 GiB`（64 页自适应预读），两级稀疏目录 + `WZR1` `ZswapPool` 提供 `4 GiB` 内存压缩交换；原生 `ARM64` 自动解析 DTB `/memory` 动态映射最高 `32 GiB` 物理 RAM 与 8-Arena 多区段堆。
+  - **免 VT-x 原生现代 Web 引擎与开箱内置运行包（`web_engine.rs`、`browser.rs`、`build-images.sh`）**：原生实现 Q16.16 嵌套 Flexbox/Grid/`calc()` 盒布局求解器、实时 `<script>` DOM + 内联 `WebAssembly.instantiate` 运行时、`<canvas>` WebGL-Q16 3D 深度缓冲可编程着色器及 WebRTC（SDP + STUN + SRTP + SCTP DataChannel），并在 ISO/IMG 内开箱预置 `/system/browser/` 运行资产；新增 `h30_v81` 与 `[wmos-arm64] mem_scale_v81` 聚合自检。
+- **验证结果**：
+  - 本地门禁、8 阶段双架构 CI 与 6 屏视觉终审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+
+---
+
 ## [v80.0.0] - 2026-12-26 (Wave 3 App Ecosystem, Live Internet Protocols & Commercial Production Ops: Linux ABI io_uring/inotify/SCM_RIGHTS+memfd/AF_NETLINK, Win64 PE32+ & Android APK/DEX Sandbox Containers, Live SMTP/IMAP4rev1/CalDAV/Open-Meteo/OSM/Multi-Account Chat, UEFI Secure Boot PE32+ Authenticode Signer, SQLite-WAL HA Cloud & NTFS/JBD2 Power-Loss Hardening)
 
 - **变更类型**：`feat` / `syscall` / `user` / `gfx` / `fs` / `installer` / `tools` / `deploy` / `ci` / `docs`

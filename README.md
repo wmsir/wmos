@@ -1,6 +1,6 @@
-# WMOS (`v80.0.0` — Wave 3 Full Commercial Milestone: Linux ABI `io_uring`/Wayland + Win64 PE & Android APK Containers, Live SMTP/IMAP/CalDAV/OSM Apps, UEFI Authenticode Secure Boot, Production HA Cloud & NTFS/JBD2 Power-Loss Hardening) — Dual-Arch Universal Commercial OS
+# WMOS (`v81.0.0` — 256 GiB x86_64 / 32 GiB ARM64 Dynamic Buddy RAM + 4 GiB Auto-Growing Heap + 2 GiB Sharded PageCache / 4 GiB Zswap & Non-VT-x Native WebGL/Wasm/WebRTC Browser Engine) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v80.0.0` 圆满收官全栈待实现功能三波次总决战（第三方应用生态 + 真实互联网协议套件 + 商业生产高可用与 UEFI 安全启动）**：新增 Linux ABI `io_uring` (`425..427`)、`inotify`、`memfd_create` 密封共享内存、`AF_UNIX` `SCM_RIGHTS` 描述符传递与 `AF_NETLINK`；新增跨生态 Windows PE32+ (`.exe` `pe-run`/`wine-lite`) 与 Android `.apk`/`classes.dex` Dalvik 字节码沙箱容器 (`apk-run`)；默认邮件接入 RFC 5321 ESMTP + RFC 3501 IMAP4rev1、日历接入 RFC 5545 `.ics` / RFC 4791 CalDAV、天气接入 Open-Meteo HTTPS JSON、地图接入 Q30 墨卡托 OSM XYZ 瓦片缓存、聊天支持多账号持久化离线发件队列；构建流水线内置 `wmos_uefi_authenticode.py` 自动为 `BOOTX64.EFI` 嵌入标准 PE32+ Authenticode PKCS#7 签名与 `PK/KEK/db.esl` MOK 套件，配套 `wmos_prod_cloud_ha.py` SQLite-WAL 高可用云后台 + `docker-compose.prod.yml` 及 `wmos_ntfs_powerloss_burnin.py` NTFS 无损双系统缩容/BCD 一键回滚胶囊与突发掉电 JBD2 零损坏引擎；完整囊括 `v79` 真机硅片/移动 ARM64 SoC 栈、`v78` WebP/SVG/GBK/SPA/HTML5 浏览器与 1080p/FLAC/HDA 声卡矩阵及 `WMOS-Launcher.apk v80.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v81.0.0` 彻底突破 4 GB 内存墙并落地免 VT-x 原生现代 Web 引擎**：`x86_64` 物理内存升级至 **64 区段 `256 GiB` 动态高位物理内存 + Order 0..9 2 MiB 伙伴分配器**、内核动态堆升级至 **`4 GiB` 按需自动增长**、VMM 支持 `2 MiB` 大页映射，统一页缓存升级至 **16 分片 `2 GiB` 自适应预读**，交换引擎升级至 **`4 GiB` 两级稀疏基数表 + `WZR1` 内存压缩 `ZswapPool`**；原生 `kernel-aarch64` 自动探测 DTB 64 位 `/memory` 动态映射最高 **`32 GiB` 物理 RAM** 与多 Arena 动态堆；浏览器无需硬件 `VT-x` 即可原生运行嵌套 Flexbox/Grid/`calc()` 盒布局、实时 `<script>` DOM + 内联 **WebAssembly**、`<canvas>` **WebGL-Q16 3D 可编程着色器**与 **WebRTC（SDP/STUN/SRTP/DataChannel）**，并随 ISO/IMG 开箱内置 `/system/browser/` 运行资产；完整继承 `v80`–`v72` 全量生态与 `WMOS-Launcher.apk v81.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v80.0.0`：Linux ABI `io_uring`/Wayland、Win64 PE & Android APK 容器、真实互联网协议套件、UEFI Authenticode 签名与生产高可用云/NTFS 掉电硬化）
+## 核心特性（`v81.0.0`：256 GiB / 32 GiB 双架构超大物理内存、4 GiB 动态堆、2 GiB 页缓存 / 4 GiB Zswap 与免 VT-x 原生 WebGL/Wasm/WebRTC 浏览器引擎）
 
-- **Linux ABI 深度扩展与 Win64 PE32+ / Android APK 跨生态容器（`v80.0.0` 新增，`kernel/src/arch/syscall.rs`、`kernel/src/fs/procfs.rs`、`kernel/src/user/pe_apk.rs`、`kernel/src/shell.rs`）**：
+- **双架构超大内存扩展（`x86_64` 256 GiB / `ARM64` 32 GiB）、4 GiB 动态堆与 2 GiB 分片页缓存 / 4 GiB Zswap（`v81.0.0` 新增，`kernel/src/mem/{pmm,vmm,heap,pagecache,swap}.rs`、`kernel-aarch64/src/{mmu_live,mmu,alloc_heap}.rs`）**：
+  - `x86_64` 支持 64 区段 `256 GiB` HHDM 自举高位物理内存、Order 0..9 `2 MiB` 伙伴页帧分配、VMM `2 MiB` 大页 PDE 映射与 `4 GiB` 按需自动扩容内核堆；16 分片统一页缓存自适应扩展至 `2 GiB`（64 页顺序预读），`SparseSwapTable` + `ZswapPool` 提供 `4 GiB` 稀疏内存压缩交换；原生 `ARM64` 自动解析 DTB 64 位 `/memory` 动态映射最高 `32 GiB` RAM 与 8-Arena 多区段堆（新增 `[wmos-arm64] mem_scale_v81` 聚合自检）。
+- **免 VT-x 原生现代 Web 引擎与随盘开箱预置浏览器资产（`v81.0.0` 新增，`kernel/src/gfx/{web_engine,browser}.rs`、`scripts/build-images.sh`）**：
+  - 无需硬件 `VT-x` 虚拟机，原生实现 Q16.16 嵌套 Flexbox/Grid/`calc()` 盒模型求解器、实时 `<script>` DOM + 内联 `WebAssembly.instantiate` 运行时、`<canvas>` WebGL-Q16 3D 深度缓冲着色器管线与 WebRTC（SDP/STUN/SRTP/SCTP DataChannel），并在 ISO/IMG 内开箱预置 `/system/browser/` 运行资产（新增 `h30_v81` 聚合自检）。
+
+- **Linux ABI 深度扩展与 Win64 PE32+ / Android APK 跨生态容器（`v80.0.0`，`kernel/src/arch/syscall.rs`、`kernel/src/fs/procfs.rs`、`kernel/src/user/pe_apk.rs`、`kernel/src/shell.rs`）**：
   - **现代 Linux 系统调用**：补齐 `io_uring` (`425..427` SQE/CQE 共享环)、`inotify` (`294/254/255`)、`memfd_create` 文件密封、`AF_UNIX` `SCM_RIGHTS` 描述符传递、`AF_NETLINK` (`RTM_GETLINK`/`RTM_GETADDR`) 与 `eventfd2`/`signalfd4`/`timerfd`。
   - **跨生态应用沙箱**：内置 Windows PE32+ (`.exe` 重定位 + `KERNEL32`/`USER32` IAT 桥接，`pe-run`/`wine-lite`) 与 Android `.apk`/`classes.dex` Dalvik 寄存器虚拟机沙箱 (`apk-run`)。
 - **真实标准互联网协议应用套件、UEFI Secure Boot Authenticode 签名与生产高可用云/NTFS 掉电硬化（`v80.0.0` 新增，`kernel/src/gfx/{apple_suite,calendar,chat}.rs`、`kernel/src/{installer,fs/fsck}.rs`、`tools/wmos_{uefi_authenticode,prod_cloud_ha,ntfs_powerloss_burnin}.py`、`deploy/docker-compose.prod.yml`）**：

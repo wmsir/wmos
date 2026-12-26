@@ -15,16 +15,24 @@ pub const PTE_COW: u64 = 1 << 9;
 #[allow(dead_code)]
 pub const NO_EXECUTE: u64 = 1 << 63;
 
-const HUGE_PAGE: u64 = 1 << 7;
+/// Page-Directory / PDPT HugePage bit (`PS = 1`, bit 7).
+#[allow(dead_code)]
+pub const HUGE_PAGE: u64 = 1 << 7;
+/// Size in bytes of an x86_64 Page-Directory 2 MiB HugePage (`512` x 4 KiB).
+#[allow(dead_code)]
+pub const HUGE_PAGE_2M_SIZE: u64 = 2 * 1024 * 1024;
+
 const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+const HUGE_2M_ADDR_MASK: u64 = 0x000F_FFFF_FFE0_0000;
 const PAGE_SIZE: u64 = 4096;
 
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
 static COW_FAULTS: AtomicU64 = AtomicU64::new(0);
 
-/// Initializes the virtual memory manager with Limine's HHDM offset.
+/// Initializes the virtual memory manager with Limine's HHDM offset and activates `4..256 GiB` PMM zones.
 pub fn init(hhdm_offset: u64) {
     HHDM_OFFSET.store(hhdm_offset, Ordering::Release);
+    let _ = pmm::activate_high_zones(hhdm_offset);
 }
 
 /// Returns the total number of Copy-on-Write page faults resolved since boot.
@@ -544,30 +552,7 @@ impl UserAddressSpace {
 
     /// Translates `virt` in this user address space without needing `CR3` loaded.
     pub fn translate_user(&self, virt: u64) -> Option<u64> {
-        let [i4, i3, i2, i1] = indices(virt);
-        unsafe {
-            let pml4 = table_ref(self.pml4_phys);
-            let e4 = pml4[i4];
-            if (e4 & PRESENT) == 0 {
-                return None;
-            }
-            let pdpt = table_ref(e4 & ADDR_MASK);
-            let e3 = pdpt[i3];
-            if (e3 & PRESENT) == 0 || (e3 & HUGE_PAGE) != 0 {
-                return None;
-            }
-            let pd = table_ref(e3 & ADDR_MASK);
-            let e2 = pd[i2];
-            if (e2 & PRESENT) == 0 || (e2 & HUGE_PAGE) != 0 {
-                return None;
-            }
-            let pt = table_ref(e2 & ADDR_MASK);
-            let e1 = pt[i1];
-            if (e1 & PRESENT) == 0 {
-                return None;
-            }
-            Some((e1 & ADDR_MASK) | (virt & 0xFFF))
-        }
+        translate_in(self.pml4_phys, virt)
     }
 }
 
@@ -594,7 +579,11 @@ impl Drop for UserAddressSpace {
                                 let pd = table_ref(pd_phys);
                                 for i2 in 0..512 {
                                     let e2 = pd[i2];
-                                    if (e2 & PRESENT) == 0 || (e2 & HUGE_PAGE) != 0 {
+                                    if (e2 & PRESENT) == 0 {
+                                        continue;
+                                    }
+                                    if (e2 & HUGE_PAGE) != 0 {
+                                        pmm::free_contiguous_frames(e2 & HUGE_2M_ADDR_MASK, 9);
                                         continue;
                                     }
                                     let pt_phys = e2 & ADDR_MASK;
@@ -683,13 +672,115 @@ pub fn unmap_page(virt: u64) -> Option<u64> {
     }
 }
 
-/// Translates a virtual address to its mapped physical address using the active CR3 page tables.
-pub fn translate(virt: u64) -> Option<u64> {
-    let [i4, i3, i2, i1] = indices(virt);
-    let pml4_phys = cpu::read_cr3() & ADDR_MASK;
+/// Maps a 2 MiB virtual HugePage `virt` to a 2 MiB-aligned physical block `phys_2m`
+/// in page table `pml4_phys` using a Page-Directory leaf entry (`PS = 1`).
+#[allow(dead_code)]
+pub fn map_huge_page_2m(
+    pml4_phys: u64,
+    virt: u64,
+    phys_2m: u64,
+    flags: u64,
+) -> Result<(), &'static str> {
+    if (virt & (HUGE_PAGE_2M_SIZE - 1)) != 0 || (phys_2m & (HUGE_PAGE_2M_SIZE - 1)) != 0 {
+        return Err("Virtual or physical address is not 2 MiB aligned");
+    }
+    if (pml4_phys & (PAGE_SIZE - 1)) != 0 {
+        return Err("PML4 physical address is not 4 KiB aligned");
+    }
+
+    let root_phys = if (pml4_phys & ADDR_MASK) == 0 {
+        kernel_cr3()
+    } else {
+        pml4_phys & ADDR_MASK
+    };
+    let want_user = (flags & USER_ACCESSIBLE) != 0;
+    let [i4, i3, i2, _] = indices(virt);
 
     unsafe {
-        let pml4 = table_ref(pml4_phys);
+        let pml4 = table_mut(root_phys);
+        let pdpt_phys = next_table_or_alloc(pml4, i4)?;
+        if want_user {
+            pml4[i4] |= USER_ACCESSIBLE;
+        }
+
+        let pdpt = table_mut(pdpt_phys);
+        let pd_phys = next_table_or_alloc(pdpt, i3)?;
+        if want_user {
+            pdpt[i3] |= USER_ACCESSIBLE;
+        }
+
+        let pd = table_mut(pd_phys);
+        if (pd[i2] & PRESENT) != 0 {
+            return Err("2 MiB PDE slot is already mapped");
+        }
+
+        let allowed =
+            PRESENT | WRITABLE | USER_ACCESSIBLE | WRITE_THROUGH | CACHE_DISABLE | NO_EXECUTE;
+        pd[i2] = (phys_2m & HUGE_2M_ADDR_MASK) | (flags & allowed) | PRESENT | HUGE_PAGE;
+    }
+
+    if root_phys == kernel_cr3() {
+        cpu::invlpg(virt);
+    }
+    Ok(())
+}
+
+/// Unmaps a 2 MiB virtual HugePage `virt` from `pml4_phys` and returns its 2 MiB physical base.
+#[allow(dead_code)]
+pub fn unmap_huge_page_2m(pml4_phys: u64, virt: u64) -> Option<u64> {
+    if (virt & (HUGE_PAGE_2M_SIZE - 1)) != 0 || (pml4_phys & (PAGE_SIZE - 1)) != 0 {
+        return None;
+    }
+
+    let root_phys = if (pml4_phys & ADDR_MASK) == 0 {
+        kernel_cr3()
+    } else {
+        pml4_phys & ADDR_MASK
+    };
+    let [i4, i3, i2, _] = indices(virt);
+
+    unsafe {
+        let pml4 = table_ref(root_phys);
+        let e4 = pml4[i4];
+        if (e4 & PRESENT) == 0 || (e4 & HUGE_PAGE) != 0 {
+            return None;
+        }
+
+        let pdpt = table_ref(e4 & ADDR_MASK);
+        let e3 = pdpt[i3];
+        if (e3 & PRESENT) == 0 || (e3 & HUGE_PAGE) != 0 {
+            return None;
+        }
+
+        let pd = table_mut(e3 & ADDR_MASK);
+        let e2 = pd[i2];
+        if (e2 & PRESENT) == 0 || (e2 & HUGE_PAGE) == 0 {
+            return None;
+        }
+
+        pd[i2] = 0;
+        if root_phys == kernel_cr3() {
+            cpu::invlpg(virt);
+        }
+        Some(e2 & HUGE_2M_ADDR_MASK)
+    }
+}
+
+/// Translates `virt` to its mapped physical address inside the specified `pml4_phys` page table,
+/// supporting 1 GiB PDPTEs, 2 MiB `HUGE_PAGE` PDEs, and 4 KiB PTEs.
+#[allow(dead_code)]
+pub fn translate_in(pml4_phys: u64, virt: u64) -> Option<u64> {
+    if (pml4_phys & (PAGE_SIZE - 1)) != 0 {
+        return None;
+    }
+    let root_phys = pml4_phys & ADDR_MASK;
+    if root_phys == 0 {
+        return None;
+    }
+    let [i4, i3, i2, i1] = indices(virt);
+
+    unsafe {
+        let pml4 = table_ref(root_phys);
         let e4 = pml4[i4];
         if (e4 & PRESENT) == 0 {
             return None;
@@ -710,7 +801,7 @@ pub fn translate(virt: u64) -> Option<u64> {
             return None;
         }
         if (e2 & HUGE_PAGE) != 0 {
-            return Some((e2 & 0x000F_FFFF_FFE0_0000) | (virt & 0x001F_FFFF));
+            return Some((e2 & HUGE_2M_ADDR_MASK) | (virt & 0x001F_FFFF));
         }
 
         let pt = table_ref(e2 & ADDR_MASK);
@@ -721,6 +812,11 @@ pub fn translate(virt: u64) -> Option<u64> {
 
         Some((e1 & ADDR_MASK) | (virt & 0xFFF))
     }
+}
+
+/// Translates a virtual address to its mapped physical address using the active CR3 page tables.
+pub fn translate(virt: u64) -> Option<u64> {
+    translate_in(cpu::read_cr3() & ADDR_MASK, virt)
 }
 
 /// Runs a live 4-level map/write/HHDM-verify/unmap self-test and returns `true` if all checks pass.
