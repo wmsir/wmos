@@ -32,7 +32,8 @@
   - **深度 Win64 Wine 多 DLL 子系统与 Android ART `.oat` / `/dev/binder` / `SurfaceFlinger`（`pe_apk.rs`）**：构建 64 位 Windows `GS` TEB/PEB 与 7-DLL 模块表，实现 `ntdll`/`advapi32` 层级注册表、`user32`+`gdi32` 离屏 `ARGB8888` 窗口绘制及 `d3d11`+`dxgi` Q16.16 Z-buffer 3D 三角形光栅化；Android 容器升级支持 `OatArchive` (`oat\n088\0`) 多类分派、`BinderParcel`/`BinderIpcBus` 四大系统服务与 4×4 超采样 `AndroidSurfaceCanvas`。
   - **多核无锁 Epoch-RCU / `SeqLock` / `IrqWaitQueue`、双架构 `wmos-core` 24 应用全量统一与微软 UEFI CA 工具包（`sync.rs`、`fs/mod.rs`、`net/mod.rs`、`unified_suite.rs`、`apps_ui.rs`、`wmos_msft_uefi_ca_kit.py`）**：落地 64 字节对齐无锁 RCU 宽限期回收、`SeqLock`、`PerCpuMagazine`、64 槽无锁 RCU VFS Dentry 缓存与 MSI-X 中断完成队列；将全部 24 款商业应用跨架构统一至 `wmos-core` 并接入原生 `ARM64` 三形态 UI；配套 `PE32+` `.sbat` 注入、`MSCF` `.cab` 提交档案、外部 PKCS#7 签名拼接与 TPM 2.0 `PCR0..PCR7` 校验工具；新增 `h32_v83` 与 `[wmos-arm64] unified_24apps_v83` 聚合自检。
 - **验证结果**：
-  - 本地门禁、8 阶段双架构 CI 与 6 屏视觉终审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+  - 本地双架构门禁与红队审计：`x86_64-unknown-none` + `wmos-core` + `aarch64` **0 errors, 0 warnings**；`tools/wmos_msft_uefi_ca_kit.py --self-test` `WMOS_MSFT_UEFI_CA_KIT_SELFTEST_PASS`；`tools/wmos_redteam_audit.py audit` `OVERALL VERDICT: PASS`（`247` Rust 文件 / `436,471` 行，`0` 浮点、`0` 密钥泄露、`15/15` 协议解析器全部通过）。
+  - 云端 8 阶段双架构 QEMU 实机校验与 6 屏商业视觉终审：GitHub Actions [`#51893879308`](https://github.com/wmsir/wmos/actions/runs/51893879308) `success`（`[wmos] h32_v83 selftest ok glibc_wayland=ok wine_art=ok smp_rcu=ok core_24apps=ok`、`[wmos-arm64] unified_24apps_v83 selftest ok catalog=24 core_shared=ok render_all=ok`、`lockstats acq=9458 cont=0 viol=0`），6 屏独立视觉终审满分通过 `VERDICT: SHIP`（`10 / 10 / 10 / 10 / 10 / 10`）。
 
 ---
 
