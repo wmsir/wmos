@@ -33,7 +33,8 @@
   - **全量 GB2312 6,763 汉字 `WMFNT2` 字库、512 槽 `GlyphLruCache` 与 `/Users/wmos` 自动持久化（`wmos_pack_gb2312_font.py`、`font_cjk.rs`、`ttf.rs`、`home_sync.rs`、`DESIGN.md`）**：随盘内置 `/fonts/gb2312_6763.wmfnt`（459,912 字节，O(log n) 检索）与 512 槽真 LRU 缓存；新增 `WMHOME86` 持久化清单支持 `/Users/wmos`（兼容 `/home/wmos`）跨重启同步与 Live ISO 只读横幅（`h35_v86`）；全面刷新 `docs/DESIGN.md` 第 6/7 节至 `v86.0.0`。
 - **验证结果**：
   - 本地双架构门禁：`x86_64`、`wmos-core` (`aarch64`)、`kernel-aarch64` 全部 **0 errors, 0 warnings**；`WMOS_ARM64_UEFI_BUILDER_SELFTEST_PASS` 与 `WMOS_GB2312_FONT_PACK_SELFTEST_PASS` 通过；`wmos_redteam_audit.py audit` **`OVERALL VERDICT: PASS`**（`241` Rust 文件 / `442,214` 行、`15/15`、`f32/f64 = 0`）；`bash -n` 与 `CR = 0` 全部通过。
-  - 云端 9 阶段 QEMU CI（含 Stage `[9/9]` `AAVMF` UEFI）与 6 屏视觉终审：待本轮 CI 与视觉终审完成后回填精确数据与运行链接。
+  - 云端 9 阶段 QEMU CI：[`#51922197736`](https://github.com/wmsir/wmos/actions/runs/51922197736)（`7ebaa75`）一次 **`success`**，`[wmos] h35_v86 selftest ok gb2312_lru=ok home_sync=ok`、`[wmos-arm64] uefi_core_v86 ok uefi=ok core_stack=ok`，且 **Stage `[9/9]` `AAVMF` UEFI 实机引导 `dist/wmos-arm64.img` 通过**（`[wmos-arm64-uefi] BOOTAA64.EFI Stub OK -> Jumping 0x40080000` → `[wmos-arm64] boot ok (v86.0.0)`）。
+  - 6 屏商业视觉 QA：**`60/60`**（每屏 `10/10`，`VERDICT: SHIP`）。
 
 ---
 
