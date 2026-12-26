@@ -32,7 +32,9 @@
   - **FAT32 `/opt/gcc` 自动挂载与原生 GNU GCC / Binutils / `make` 驱动（`fat32.rs`、`fs/mod.rs`、`gnu_gcc.rs`、`shell.rs`）**：扩展 FAT32 至深度 12 / 2048 文件 / 64 MiB，自动识别卷标 `WMOSGCC` 挂载至 `/opt/gcc`；`gcc` 自动注入 `--sysroot=/opt/gcc`、`-B` 与环境变量，支持真实 `-O2 -Wall -std=gnu11`、`-E`/`-S`/`-c`/`--run`、`as`/`ld`/`ar`/`nm`/`objdump`/`strip`/`ranlib`/`readelf` 及 `make CC=gcc`（未挂扩展盘时无缝回退 TinyCC；新增 `gnu_gcc_driver_v87_selftest()` 与 `h36_v87`）。
   - **静态纯 `x86-64-v1` `musl` GNU GCC 13.3.0 构建流水线与跨平台交叉编译工具（`build-gnu-gcc.sh`、`exec_gcc_test.c`、`wmos_gnu_gcc_toolchain.py`、`wmos_sdk.py`、`GNU_GCC_GUIDE.md`）**：产出并通过 `objdump` ISA 门禁与宿主机 `-O2` 冒烟的 `dist/wmos-gnu-gcc.img` 与 `dist/wmos-gnu-gcc-toolchain.tar.gz`，CI 升级为 **10 阶段 QEMU 校验**（Stage `[10/10]` 在 WMOS 内实机用 GNU GCC 13.3.0 编译并运行 GNU C11 程序）并发布 **22 项 GitHub Release 资产**。
 - **验证结果**：
-  - 本地双架构门禁、10 阶段云端 CI 与 6 屏视觉终审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+  - 本地双架构门禁：`x86_64`、`wmos-core` (`aarch64`)、`kernel-aarch64` 全部 **0 errors, 0 warnings**；`WMOS_GNU_GCC_TOOLCHAIN_SELFTEST_PASS` 与 `[wmos_sdk] self-test PASS` 通过；`wmos_redteam_audit.py audit` **`OVERALL VERDICT: PASS`**（`242` Rust 文件 / `446,057` 行、`15/15`、`f32/f64 = 0`）；`bash -n` 与 `CR = 0` 全部通过。
+  - 云端 10 阶段 QEMU CI：[`#52001628833`](https://github.com/wmsir/wmos/actions/runs/52001628833)（`735a751`）**`success`**，Stage `[10/10]` 实机挂载 `dist/wmos-gnu-gcc.img`（`bus=virtio-blk label=WMOSGCC mount=/opt/gcc files=1287`），通过 `WMOS_EXEC_GCC_ABI_V87_OK`、`gcc (GCC) 13.3.0`、`gcc --run -O2 -Wall -std=gnu11`（输出 `WMOS_GNU_GCC_SMOKE_OK gnuc=13 align16=1 stmt_expr=25 clz=11 ctz=20 sqrt=12 rgb=123456`，`25,688 B` 静态 ELF64）、`gcc -S`、`gcc -c` 与 `ar rcs`。
+  - 6 屏商业视觉 QA：**`59/60`**（`VERDICT: SHIP`）。
 
 ---
 
