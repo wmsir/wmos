@@ -6152,7 +6152,7 @@ pub fn decode_media_bytes_ex(
 }
 
 // ============================================================================
-// WMOS v86.0.0 4K (`3840x2160`) NV12 (BT.709) & 10-bit P010 (BT.2020 HDR10 PQ)
+// WMOS v87.0.0 4K (`3840x2160`) NV12 (BT.709) & 10-bit P010 (BT.2020 HDR10 PQ)
 // Zero-Fullframe-Alloc Scanline Tone-Mapping Pipeline
 // ============================================================================
 
@@ -6476,7 +6476,7 @@ impl DecodedYuvSurface {
 }
 
 // ============================================================================
-// WMOS v86.0.0 Pure-Integer `#![no_std]` ITU-T H.265 / HEVC Annex-B Parser &
+// WMOS v87.0.0 Pure-Integer `#![no_std]` ITU-T H.265 / HEVC Annex-B Parser &
 // Intra CTU Keyframe Decoder (`NAL_VPS=32`, `NAL_SPS=33`, `NAL_PPS=34`, `IDR=19/20`)
 // ============================================================================
 
@@ -7717,7 +7717,7 @@ fn decode_hevc_annexb_media_bytes(
 }
 
 // ============================================================================
-// WMOS v86.0.0 Pure-Integer `#![no_std]` AOM AV1 OBU LEB128 Parser &
+// WMOS v87.0.0 Pure-Integer `#![no_std]` AOM AV1 OBU LEB128 Parser &
 // Intra Keyframe Decoder (`OBU_SEQUENCE_HEADER=1`, `OBU_FRAME_HEADER=3`, `OBU_FRAME=6`)
 // ============================================================================
 
@@ -8772,7 +8772,7 @@ fn decode_av1_obu_media_bytes(
     })
 }
 
-/// Deterministic v86.0.0 boot/CI self-test verifying:
+/// Deterministic v87.0.0 boot/CI self-test verifying:
 /// 1. Intel Gen11/Xe VDBOX (`HCP`/`AVP`/`MFD` + `MI_FLUSH_DW`), AMD VCN 3.0/4.0 Unified Ring IB,
 ///    and VirtIO-Video (`STREAM_CREATE` `0x0103` + `RESOURCE_QUEUE` `0x0106`) VA-API HAL builders;
 /// 2. Pure-integer `#![no_std]` HEVC Annex-B (`0x000003` unescape + `SPS` + Planar/DC/Angular + 4x4/8x8 IDCT/IDST)

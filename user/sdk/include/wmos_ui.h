@@ -34,15 +34,15 @@ typedef struct {
 } wmos_ui_canvas_t;
 
 static inline int wmos_clipboard_set(const char *text, int len) {
-    return (int)__wmos_syscall3(SYS_WMOS_CLIPBOARD, WMOS_CLIP_SET, (long)text, (long)len);
+    return (int)__wmos_syscall3(SYS_WMOS_CLIPBOARD, WMOS_CLIP_SET, (long)(uintptr_t)text, (long)len);
 }
 
 static inline int wmos_clipboard_get(char *out, int cap) {
-    return (int)__wmos_syscall3(SYS_WMOS_CLIPBOARD, WMOS_CLIP_GET, (long)out, (long)cap);
+    return (int)__wmos_syscall3(SYS_WMOS_CLIPBOARD, WMOS_CLIP_GET, (long)(uintptr_t)out, (long)cap);
 }
 
 static inline int wmos_win_poll_ime(int win_id, char *out, int cap) {
-    return (int)__wmos_syscall3(SYS_WMOS_WIN_IME, (long)win_id, (long)out, (long)cap);
+    return (int)__wmos_syscall3(SYS_WMOS_WIN_IME, (long)win_id, (long)(uintptr_t)out, (long)cap);
 }
 
 static inline void wmos_ui_clear(wmos_ui_canvas_t *c, uint32_t col) {

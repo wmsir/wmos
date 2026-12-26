@@ -1,6 +1,6 @@
-# WMOS (`v86.0.0` — ARM64 UEFI `BOOTAA64.EFI` Dual Images + `wmos-core` Shared FAT32/HTTP/Media Stack + Full GB2312 6,763-Hanzi Font Pack & 512-Slot Glyph LRU + `/Users/wmos` Persistent Home Sync) — Dual-Arch Universal Commercial OS
+# WMOS (`v87.0.0` — Native & Cross GNU GCC 13.3.0 + GNU Binutils 2.44 Compilation Support: Ring-3 `vfork`/`posix_spawn`/`execve` + `/opt/gcc` Auto-Mount + Static `x86-64-v1` `musl` GCC Toolchain Disk & 10-Stage QEMU CI) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v86.0.0` 落地标准 ARM64 UEFI 可启动双镜像、跨架构协议下沉、全量 6,763 汉字字库与个人目录自动持久化**：新增 `tools/wmos_arm64_uefi_builder.py` 与 `kernel-aarch64/src/uefi_boot.rs` 产出通过 UEFI CA 2023 10/10 审计的 `PE32+` `BOOTAA64.EFI`、GPT+FAT32 `dist/wmos-arm64.img` 与 El Torito `0xEF` `dist/wmos-arm64.iso`（CI 升级为 **9 阶段 QEMU 校验**含 `AAVMF` 实机启动，发布 **`20` 项 GitHub Release 资产**）；`wmos-core::shared_stack` 下沉 `#![forbid(unsafe_code)]` 的 `CoreFat32Volume`、`CoreHttpCodec` 与 `CoreMediaCodec`（PNG/WAV）接入 `kernel-aarch64`；新增 `tools/wmos_pack_gb2312_font.py` 全量 GB2312 6,763 汉字 `WMFNT2` 字库包与 512 槽 `GlyphLruCache`；新增 `kernel/src/fs/home_sync.rs` 实现 `/Users/wmos`（兼容 `/home/wmos` 别名）自动持久化同步与 Live ISO 只读横幅检测；完整继承 `v84`–`v85` 并包含 `WMOS-Launcher.apk v86.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v87.0.0` 正式支持真 GNU GCC 13.3.0 + GNU Binutils 2.44 原生机上编译与跨平台交叉编译**：内核补齐 `SYS_VFORK`/`SYS_EXECVE`/`CLONE_VFORK`、`Arc` 共享管道与 `O_CLOEXEC`、`envp`/`AT_EXECFN`、唯一 FNV-1a `st_ino`、`/proc/self/exe` `readlink`、`chdir`/`getcwd`、`2 MiB` 栈与 `256 MiB` 动态内存；FAT32 扩展至深度 12 / 2048 文件 / 64 MiB 并自动将 `WMOSGCC` 卷挂载至 `/opt/gcc`；Shell 原生接入真 `gcc`/`as`/`ld`/`ar`/`nm`/`objdump`/`strip`/`ranlib` 与 `make CC=gcc`；随 CI 产出纯 `x86-64-v1` 静态 `musl` GNU GCC 工具链盘 `dist/wmos-gnu-gcc.img` 与 `dist/wmos-gnu-gcc-toolchain.tar.gz`，配套 `tools/wmos_gnu_gcc_toolchain.py`、`tools/wmos_sdk.py --compiler gcc` 与 **10 阶段 QEMU CI**，发布 **22 项 GitHub Release 资产**；完整继承 `v86.0.0` ARM64 UEFI `BOOTAA64.EFI` 双镜像、全量 GB2312 6,763 字库与 `WMOS-Launcher.apk v87.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -12,6 +12,7 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 - **[docs/DESIGN.md](docs/DESIGN.md)** — 完整系统架构、内存/MMIO 映射、启动时序与串口契约、硬件授权/AI 沙箱/`HTTP :8080`/OTA/Modbus/RTOS WDT/Kiosk/Ring-3 子系统设计、镜像构建及 QEMU 校验体系
 - **[docs/CHANGELOG.md](docs/CHANGELOG.md)** — 版本里程碑与每次变更的代码级追踪记录
+- **[docs/GNU_GCC_GUIDE.md](docs/GNU_GCC_GUIDE.md)** — 原生机上 GNU GCC 13.3.0（`/opt/gcc` 挂载 `wmos-gnu-gcc.img`）与跨平台宿主机 `x86_64-wmos-gcc` / `aarch64-wmos-gcc` 交叉编译指南
 - **[docs/LINUX_CHROME_MICROVM.md](docs/LINUX_CHROME_MICROVM.md)** — 硬件 VT-x / AMD-V 离线双内核 Linux Chrome MicroVM 架构、`WMFB`/`WMIN` 协议、VMware/BIOS 配置与离线磁盘镜像构建指南
 - **[docs/PC_INSTALL_GUIDE.md](docs/PC_INSTALL_GUIDE.md)** — 旧 Windows PC 制作启动 U 盘（`tools/wmos_flash_usb.ps1`）、关闭 Secure Boot、`hwcheck` 体检与实机硬盘安装指南
 - **[docs/ANDROID_GUIDE.md](docs/ANDROID_GUIDE.md)** — 安卓手机零 Root 安装 `WMOS-Launcher.apk` 与竖屏 iOS 18 真核启动指南
@@ -24,9 +25,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v86.0.0`：ARM64 UEFI `BOOTAA64.EFI` 双镜像、`wmos-core` 协议下沉、GB2312 6,763 字库与 `/Users/wmos` 自动持久化）
+## 核心特性（`v87.0.0`：原生与跨平台 GNU GCC 13.3.0 + GNU Binutils 2.44 编译支持）
 
-- **ARM64 UEFI `BOOTAA64.EFI` 双镜像与 `wmos-core::shared_stack` 跨架构下沉（`v86.0.0` 新增，`tools/wmos_arm64_uefi_builder.py`、`kernel-aarch64/src/{uefi_boot,vfs,net_audio}.rs`、`wmos-core/src/shared_stack.rs`）**：
+- **内核 `vfork`/`posix_spawn`/`execve` ABI、`/opt/gcc` 自动挂载与原生 GNU GCC/Binutils 驱动（`v87.0.0` 新增，`kernel/src/arch/syscall.rs`、`kernel/src/user/{elf,proc,gnu_gcc}.rs`、`kernel/src/fs/{fat32,mod}.rs`、`kernel/src/shell.rs`）**：
+  - 完整实现 `SYS_VFORK`/`SYS_EXECVE`/`CLONE_VFORK`、跨进程共享 `Arc` 管道 + `O_CLOEXEC` EOF、`envp`/`AT_EXECFN`、路径 FNV-1a 唯一 `st_ino`、`/proc/self/exe` `readlink`、`chdir`/`getcwd`、`dup2`/`dup3` `fd 0/1/2` 重定向、`2 MiB` 栈与 `256 MiB` 动态 `mmap`/`brk`；FAT32 支持 12 层目录 / 2048 文件 / 64 MiB 单文件并自动挂载 `WMOSGCC` 卷至 `/opt/gcc`；Shell 接入真 `gcc`/`as`/`ld`/`ar`/`nm`/`objdump`/`strip`/`ranlib` 与 `make CC=gcc`（新增 `h36_v87` 自检）。
+- **静态纯 `x86-64-v1` `musl` GNU GCC 13.3.0 工具链盘、跨平台交叉编译与 10 阶段 QEMU CI（`v87.0.0` 新增，`scripts/build-gnu-gcc.sh`、`user/exec_gcc_test.c`、`tools/wmos_gnu_gcc_toolchain.py`、`tools/wmos_sdk.py`、`docs/GNU_GCC_GUIDE.md`）**：
+  - 两阶段 `musl-cross-make` 构建零动态库、零 AVX/SSE4/BMI 的静态原生 GNU GCC 13.3.0 + Binutils 2.44 工具链盘 `dist/wmos-gnu-gcc.img` 与 `dist/wmos-gnu-gcc-toolchain.tar.gz`，CI 第 10 阶段在 QEMU WMOS 内实机编译并运行 GNU C11 `-O2` 程序并发布 **22 项 Release 资产**。
+
+- **ARM64 UEFI `BOOTAA64.EFI` 双镜像与 `wmos-core::shared_stack` 跨架构下沉（`v86.0.0`，`tools/wmos_arm64_uefi_builder.py`、`kernel-aarch64/src/{uefi_boot,vfs,net_audio}.rs`、`wmos-core/src/shared_stack.rs`）**：
   - 产出 `PE32+` `0xAA64` `.sbat` `BOOTAA64.EFI`、GPT+FAT32 `dist/wmos-arm64.img` 与 El Torito `0xEF` `dist/wmos-arm64.iso`，CI 第 9 阶段通过 `qemu-system-aarch64 -M virt` `AAVMF` 实机启动并发布 **20 项 Release 资产**；在 `#![forbid(unsafe_code)]` 下实现共享 `CoreFat32Volume`、`CoreHttpCodec` 与 `CoreMediaCodec`（PNG/WAV）接入 ARM64（新增 `[wmos-arm64] uefi_core_v86` 聚合自检）。
 - **全量 GB2312 6,763 汉字 `WMFNT2` 字库、512 槽 LRU 缓存与 `/Users/wmos` 自动持久化（`v86.0.0` 新增，`tools/wmos_pack_gb2312_font.py`、`kernel/src/gfx/{font_cjk,ttf}.rs`、`kernel/src/fs/home_sync.rs`、`docs/DESIGN.md`）**：
   - 随盘内置 `/fonts/gb2312_6763.wmfnt`（459,912 字节，`16×16` 2-bit AA，O(log n) 二分检索）与 512 槽 `GlyphLruCache`；新增 `WMHOME86` 持久化清单支持 `/Users/wmos`（兼容 `/home/wmos`）跨重启同步与 Live ISO 只读横幅检测（新增 `h35_v86` 聚合自检），并全面刷新 `DESIGN.md` 第 6/7 节至 `v86.0.0`。

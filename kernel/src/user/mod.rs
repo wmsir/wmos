@@ -5,6 +5,7 @@ pub mod elf;
 pub mod elf_dyn_tls;
 pub mod futex;
 pub mod fuzz;
+pub mod gnu_gcc;
 pub mod js;
 pub mod linux_abi_ext;
 pub mod linux_abi_v2;

@@ -1,4 +1,4 @@
-//! WMOS v86.0.0 Pluggable Media Codec Plugin Manager & Hardware VA-API HAL (`codec`).
+//! WMOS v87.0.0 Pluggable Media Codec Plugin Manager & Hardware VA-API HAL (`codec`).
 //!
 //! Manages built-in core decoders (`h264-baseline`), installable Ring-3 ELF64
 //! codec plugins (`/disk/plugins/wmos_ffdec.elf` & `/disk/lib/codecs/*.elf`) with
@@ -593,7 +593,7 @@ pub fn remove(id_or_alias: &str) -> Result<String, &'static str> {
 }
 
 // ============================================================================
-// WMOS v86.0.0 Hardware Video Acceleration VA-API HAL
+// WMOS v87.0.0 Hardware Video Acceleration VA-API HAL
 // (Intel Gen11/Xe QuickSync VDBOX, AMD VCN 3.0/4.0 Unified Ring, VirtIO-Video)
 // ============================================================================
 

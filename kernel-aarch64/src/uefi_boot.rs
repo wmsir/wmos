@@ -1,4 +1,4 @@
-//! WMOS v86.0.0 ARM64 UEFI Boot Handoff Contract & Memory Map Parser.
+//! WMOS v87.0.0 ARM64 UEFI Boot Handoff Contract & Memory Map Parser.
 //!
 //! Pure `#![no_std]` parser for the `WMUEFI64` handoff structure populated by
 //! `tools/wmos_arm64_uefi_builder.py` (`EFI/BOOT/BOOTAA64.EFI`). Falls back

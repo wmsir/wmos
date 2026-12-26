@@ -2872,9 +2872,9 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let title_x = WX + WW.saturating_sub(text_width_bold(WIN_TITLE)) / 2;
     draw_text_semibold(fb, title_x, WY + 12, WIN_TITLE, pal.fg_primary);
 
-    // Refined frosted translucent Apple pill (`640x480 · v86.0.0`, replacing loud electric-blue pill)
+    // Refined frosted translucent Apple pill (`640x480 · v87.0.0`, replacing loud electric-blue pill)
     let mut res_pill = FixedBuf::<28>::new();
-    let _ = write!(res_pill, "{}x{} \u{00B7} v86.0.0", info.gpu_res.0, info.gpu_res.1);
+    let _ = write!(res_pill, "{}x{} \u{00B7} v87.0.0", info.gpu_res.0, info.gpu_res.1);
     let rp_txt = res_pill.as_str();
     let rp_w = 24 + text_width(rp_txt);
     draw_status_pill(

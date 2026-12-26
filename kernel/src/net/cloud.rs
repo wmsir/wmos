@@ -299,7 +299,7 @@ pub fn pull() -> Result<(usize, usize), &'static str> {
 }
 
 // ============================================================================
-// Multi-Domain E2EE Cloud Sync & Incremental Delta Engine (v86.0.0)
+// Multi-Domain E2EE Cloud Sync & Incremental Delta Engine (v87.0.0)
 // ============================================================================
 
 /// Wire prefix identifying authenticated v2 multi-domain E2EE sync envelopes.

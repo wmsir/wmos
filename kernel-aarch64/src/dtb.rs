@@ -962,7 +962,7 @@ pub fn dtb_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 2 (v86.0.0): Mobile SoC FDT Discovery & Synthetic Mobile DTB Builder
+// Wave 2 (v87.0.0): Mobile SoC FDT Discovery & Synthetic Mobile DTB Builder
 // ============================================================================
 
 /// Detected mobile/SBC ARM64 SoC vendor family from FDT `compatible` strings.

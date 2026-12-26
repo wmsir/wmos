@@ -1,4 +1,4 @@
-//! VirtIO 1.0 Modern PCI Hardware GPU Display Driver (`0x1AF4:0x1050`) — v86.0.0.
+//! VirtIO 1.0 Modern PCI Hardware GPU Display Driver (`0x1AF4:0x1050`) — v87.0.0.
 //!
 //! Features:
 //! - Probes `virtio-gpu-pci` via VirtIO 1.0 Modern PCI capabilities & negotiates `VIRTIO_GPU_F_VIRGL` when present
@@ -920,7 +920,7 @@ pub fn virgl3d_selftest() -> bool {
 }
 
 // ============================================================================
-// Bare-Metal Intel Gen9/Gen12/Xe & AMD DCN Display Pipe HAL (v86.0.0)
+// Bare-Metal Intel Gen9/Gen12/Xe & AMD DCN Display Pipe HAL (v87.0.0)
 // ============================================================================
 
 /// Intel Gen9/Gen12/Xe Pipe A configuration register (`PIPECONF_A`).
@@ -1365,7 +1365,7 @@ impl HwCursorPlane {
 
 // ============================================================================
 // Bare-Metal Intel Gen12/Xe GuC/RCS & AMD RDNA PM4 3D Command Rings +
-// DMA-BUF Prime Zero-Copy Surface Registry (v86.0.0)
+// DMA-BUF Prime Zero-Copy Surface Registry (v87.0.0)
 // ============================================================================
 
 /// Intel Gen12/Xe Render Command Streamer circular ring capacity (`1024` DWords = `4096` bytes).

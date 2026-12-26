@@ -1355,7 +1355,7 @@ pub fn mmu_live_selftest() -> bool {
     true
 }
 
-/// Comprehensive Wave 1 (`v86.0.0`) self-test verifying:
+/// Comprehensive Wave 1 (`v87.0.0`) self-test verifying:
 /// (a) Synthetic 64-bit 2-cell FDT `/memory@40000000` probing across `128 MiB`, `8 GiB` (Pi 5),
 ///     `16 GiB` (Snapdragon 8 Gen 3), `24 GiB` & `32 GiB` (RK3588) single/multi-bank boards,
 ///     exact `L1[1..=33]` descriptor generation, and `TCR_EL1.IPS` upgrade/clamping;

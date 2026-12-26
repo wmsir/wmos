@@ -20,6 +20,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::arch::cpu;
 use crate::arch::sync::SeqLock;
 use crate::fs::ext4::{Ext4Info, Ext4Volume};
+pub use crate::fs::fat32::Fat32Info;
 use crate::fs::fat32::Fat32Volume;
 
 /// Metadata for a file stored in RAMFS or the FAT32 disk mount.
@@ -58,6 +59,11 @@ static DISKFS: FsLock<Option<Fat32Volume>> = FsLock {
 };
 
 static USBFS: FsLock<Option<Fat32Volume>> = FsLock {
+    locked: AtomicBool::new(false),
+    inner: UnsafeCell::new(None),
+};
+
+static GCCFS: FsLock<Option<Fat32Volume>> = FsLock {
     locked: AtomicBool::new(false),
     inner: UnsafeCell::new(None),
 };
@@ -300,8 +306,35 @@ fn probe_vfs_dentry_uncached(norm: &str) -> (bool, bool, usize) {
             None => (false, false, 0),
         };
     }
-    if norm == "disk" || norm == "usb" || norm == "ext4" {
+    if norm == "disk" || norm == "usb" || norm == "ext4" || norm == "opt" {
         return (true, true, 0);
+    }
+    if norm == "opt/gcc" {
+        let mut guard = IrqGuard::acquire(&GCCFS);
+        if guard.inner_mut().is_some() {
+            return (true, true, 0);
+        }
+    }
+    if norm.starts_with("opt/gcc/") {
+        let mut guard = IrqGuard::acquire(&GCCFS);
+        if let Some(vol) = guard.inner_mut().as_ref() {
+            if let Some(rec) = vol
+                .files
+                .iter()
+                .find(|f| f.path == norm)
+                .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(norm)))
+            {
+                return (true, false, rec.size);
+            }
+            if vol
+                .dirs
+                .iter()
+                .any(|d| d == norm || d.eq_ignore_ascii_case(norm))
+            {
+                return (true, true, 0);
+            }
+            return (false, false, 0);
+        }
     }
     if norm.starts_with("disk/") {
         let mut guard = IrqGuard::acquire(&DISKFS);
@@ -486,6 +519,8 @@ fn ensure_parent_dirs(norm: &str) {
                 && !prefix.starts_with("disk/")
                 && prefix != "usb"
                 && !prefix.starts_with("usb/")
+                && prefix != "opt/gcc"
+                && !prefix.starts_with("opt/gcc/")
                 && dirs.insert(prefix.clone())
             {
                 created_any = true;
@@ -500,6 +535,9 @@ fn ensure_parent_dirs(norm: &str) {
 /// Creates a directory (and missing parents) in RAMFS or on mounted FAT32 `/disk/` / `/usb/`.
 pub fn mkdir(path: &str) -> Result<(), &'static str> {
     let norm = normalize_name(path)?;
+    if is_gcc_path(&norm) && has_gcc_disk() {
+        return Err("Read-only GCC toolchain mount (/opt/gcc)");
+    }
     if is_disk_path(&norm) {
         if is_disk_readonly() {
             crate::serial_println!("[wmos] fs write blocked (ro)");
@@ -569,8 +607,8 @@ pub fn mkdir(path: &str) -> Result<(), &'static str> {
 /// Removes an empty virtual directory from RAMFS.
 pub fn rmdir(path: &str) -> Result<(), &'static str> {
     let norm = normalize_name(path)?;
-    if is_disk_path(&norm) || is_usb_path(&norm) {
-        return Err("Cannot remove /disk or /usb directory");
+    if is_disk_path(&norm) || is_usb_path(&norm) || (is_gcc_path(&norm) && has_gcc_disk()) {
+        return Err("Cannot remove /disk, /usb, or /opt/gcc directory");
     }
     let child_prefix = format!("{}/", norm);
     {
@@ -595,7 +633,7 @@ pub fn rmdir(path: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Returns `true` if `path` refers to `/`, `/disk`, `/usb`, `/ext4`, or a registered directory.
+/// Returns `true` if `path` refers to `/`, `/disk`, `/usb`, `/ext4`, `/opt`, or a registered directory.
 pub fn is_dir(path: &str) -> bool {
     let trimmed = path.trim().trim_matches('/');
     if trimmed.is_empty()
@@ -603,6 +641,7 @@ pub fn is_dir(path: &str) -> bool {
         || trimmed == "disk"
         || trimmed == "usb"
         || trimmed == "ext4"
+        || trimmed == "opt"
     {
         return true;
     }
@@ -640,6 +679,14 @@ pub fn list_dirs() -> Vec<String> {
     {
         let mut uguard = IrqGuard::acquire(&USBFS);
         if let Some(vol) = uguard.inner_mut().as_ref() {
+            out.extend(vol.dirs.iter().cloned());
+        }
+    }
+    {
+        let mut gguard = IrqGuard::acquire(&GCCFS);
+        if let Some(vol) = gguard.inner_mut().as_ref() {
+            out.push(String::from("opt"));
+            out.push(String::from("opt/gcc"));
             out.extend(vol.dirs.iter().cloned());
         }
     }
@@ -681,8 +728,8 @@ pub fn rename(src: &str, dst: &str) -> Result<(), &'static str> {
 /// Recursively deletes a RAMFS directory tree (files and subdirectories).
 pub fn remove_tree(dir_path: &str) -> Result<usize, &'static str> {
     let norm = normalize_name(dir_path)?;
-    if is_disk_path(&norm) || is_usb_path(&norm) {
-        return Err("Cannot recursively delete FAT32 /disk or /usb");
+    if is_disk_path(&norm) || is_usb_path(&norm) || (is_gcc_path(&norm) && has_gcc_disk()) {
+        return Err("Cannot recursively delete FAT32 /disk, /usb, or /opt/gcc");
     }
     let prefix = format!("{}/", norm);
     let mut removed_files = 0usize;
@@ -746,8 +793,11 @@ pub fn move_to_trash(path: &str) -> Result<String, &'static str> {
     if norm.starts_with(".Trash/") || norm == ".Trash" {
         return Err("Already in Trash");
     }
-    if (is_disk_path(&norm) && norm == "disk") || (is_usb_path(&norm) && norm == "usb") {
-        return Err("Cannot trash /disk or /usb mount");
+    if (is_disk_path(&norm) && norm == "disk")
+        || (is_usb_path(&norm) && norm == "usb")
+        || (is_gcc_path(&norm) && has_gcc_disk())
+    {
+        return Err("Cannot trash /disk, /usb, or /opt/gcc mount");
     }
     if matches!(
         norm.as_str(),
@@ -965,6 +1015,11 @@ fn is_usb_path(norm: &str) -> bool {
     norm == "usb" || norm.starts_with("usb/")
 }
 
+#[inline]
+fn is_gcc_path(norm: &str) -> bool {
+    norm == "opt/gcc" || norm.starts_with("opt/gcc/")
+}
+
 fn split_usb_rel(norm: &str) -> Result<&str, &'static str> {
     let Some(rest) = norm.strip_prefix("usb/") else {
         return Err("Invalid /usb path");
@@ -1042,6 +1097,7 @@ pub fn init() {
             "home/wmos/Pictures",
             "lib",
             "lib/codecs",
+            "opt",
             "tmp",
             "usr",
             "usr/bin",
@@ -1448,6 +1504,243 @@ pub fn list_usb() -> Vec<FileEntry> {
     }
 }
 
+/// Scans attached AHCI, NVMe, and VirtIO-Blk disks (skipping the primary `/disk` bus unless it
+/// itself carries `WMOSGCC`) for a FAT32 GNU GCC toolchain volume (label `WMOSGCC` or containing
+/// `bin/gcc`) and mounts it read-only under `/opt/gcc`.
+#[allow(dead_code)]
+pub fn mount_gcc_fat32() -> Option<(Fat32Info, usize)> {
+    let primary_bus = {
+        let mut guard = IrqGuard::acquire(&DISKFS);
+        guard.inner_mut().as_ref().map(|v| v.bus)
+    };
+    let buses = [
+        crate::drivers::block::BlockBus::VirtioBlk,
+        crate::drivers::block::BlockBus::Nvme,
+        crate::drivers::block::BlockBus::Ahci,
+    ];
+    let disks = crate::drivers::block::list_disks();
+    for bus in buses {
+        if Some(bus) == primary_bus {
+            continue;
+        }
+        if !disks.iter().any(|d| d.bus == bus && d.has_fat32) {
+            continue;
+        }
+        if let Some(vol) = fat32::mount_volume_with_prefix(bus, "opt/gcc") {
+            if vol.is_gcc_toolchain_volume() {
+                let info = vol.info();
+                let count = vol.files.len();
+                let lbl = if info.volume_label.is_empty() {
+                    "WMOSGCC"
+                } else {
+                    info.volume_label.as_str()
+                };
+                {
+                    let mut guard = IrqGuard::acquire(&GCCFS);
+                    *guard.inner_mut() = Some(vol);
+                }
+                rcu_dentry_invalidate_all();
+                crate::serial_println!(
+                    "[wmos] gcc disk fat32 ok bus={} label={} mount=/opt/gcc files={}",
+                    info.bus.name(),
+                    lbl,
+                    count
+                );
+                return Some((info, count));
+            }
+        }
+    }
+
+    let primary_is_gcc = {
+        let mut guard = IrqGuard::acquire(&DISKFS);
+        guard.inner_mut().as_ref().map_or(false, |v| {
+            v.volume_label.eq_ignore_ascii_case("WMOSGCC")
+                || v.files
+                    .iter()
+                    .any(|f| f.path.eq_ignore_ascii_case("disk/bin/gcc"))
+        })
+    };
+    if primary_is_gcc {
+        if let Some(bus) = primary_bus {
+            if let Some(vol) = fat32::mount_volume_with_prefix(bus, "opt/gcc") {
+                let info = vol.info();
+                let count = vol.files.len();
+                let lbl = if info.volume_label.is_empty() {
+                    "WMOSGCC"
+                } else {
+                    info.volume_label.as_str()
+                };
+                {
+                    let mut guard = IrqGuard::acquire(&GCCFS);
+                    *guard.inner_mut() = Some(vol);
+                }
+                rcu_dentry_invalidate_all();
+                crate::serial_println!(
+                    "[wmos] gcc disk fat32 ok bus={} label={} mount=/opt/gcc files={}",
+                    info.bus.name(),
+                    lbl,
+                    count
+                );
+                return Some((info, count));
+            }
+        }
+    }
+
+    None
+}
+
+/// Returns `true` if a GNU GCC toolchain FAT32 volume is mounted under `/opt/gcc`.
+pub fn has_gcc_disk() -> bool {
+    let mut guard = IrqGuard::acquire(&GCCFS);
+    guard.inner_mut().is_some()
+}
+
+/// Returns summary metadata for the mounted `/opt/gcc` FAT32 toolchain volume, if present.
+pub fn gcc_disk_info() -> Option<Fat32Info> {
+    let mut guard = IrqGuard::acquire(&GCCFS);
+    guard.inner_mut().as_ref().map(Fat32Volume::info)
+}
+
+/// Returns all mounted GNU GCC toolchain FAT32 files prefixed with `opt/gcc/`.
+pub fn list_gcc() -> Vec<FileEntry> {
+    let mut guard = IrqGuard::acquire(&GCCFS);
+    match guard.inner_mut() {
+        Some(vol) => vol
+            .files
+            .iter()
+            .map(|f| FileEntry {
+                name: f.path.clone(),
+                size: f.size,
+            })
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Lists all files recursively under `dir_path` (or across all mounts when empty/`/`).
+pub fn list_files(dir_path: &str) -> Vec<FileEntry> {
+    let norm = dir_path.trim().trim_matches('/');
+    let prefix = if norm.is_empty() || norm == "." {
+        String::new()
+    } else {
+        format!("{}/", norm)
+    };
+    let mut out: Vec<FileEntry> = Vec::new();
+    let collect_matching = |entries: Vec<FileEntry>, out: &mut Vec<FileEntry>| {
+        for e in entries {
+            if prefix.is_empty() || e.name.starts_with(&prefix) {
+                out.push(e);
+            }
+        }
+    };
+
+    if norm == "opt/gcc" || norm.starts_with("opt/gcc/") {
+        collect_matching(list_gcc(), &mut out);
+        if out.is_empty() {
+            collect_matching(list(), &mut out);
+        }
+    } else if norm == "disk" || norm.starts_with("disk/") {
+        collect_matching(list_disk(), &mut out);
+    } else if norm == "usb" || norm.starts_with("usb/") {
+        collect_matching(list_usb(), &mut out);
+    } else if norm == "ext4" || norm.starts_with("ext4/") {
+        collect_matching(list_ext4(), &mut out);
+    } else {
+        collect_matching(list(), &mut out);
+        if norm.is_empty() || norm == "opt" {
+            collect_matching(list_gcc(), &mut out);
+        }
+        if norm.is_empty() {
+            collect_matching(list_disk(), &mut out);
+            collect_matching(list_usb(), &mut out);
+            collect_matching(list_ext4(), &mut out);
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Lists immediate child directories (with `size = 0`) and files inside `dir_path` across VFS mounts.
+pub fn list_dir(dir_path: &str) -> Vec<FileEntry> {
+    let norm = dir_path.trim().trim_matches('/');
+    let norm = if norm == "." { "" } else { norm };
+    let prefix = if norm.is_empty() {
+        String::new()
+    } else {
+        format!("{}/", norm)
+    };
+    let mut entries: BTreeMap<String, usize> = BTreeMap::new();
+
+    if norm.is_empty() {
+        entries.insert(String::from("opt"), 0);
+        if is_disk_mounted() {
+            entries.insert(String::from("disk"), 0);
+        }
+        if is_usb_mounted() {
+            entries.insert(String::from("usb"), 0);
+        }
+        if is_ext4_mounted() {
+            entries.insert(String::from("ext4"), 0);
+        }
+    } else if norm == "opt" && has_gcc_disk() {
+        entries.insert(String::from("opt/gcc"), 0);
+    }
+
+    for d in list_dirs() {
+        let trimmed = d.trim_matches('/');
+        let rel = if prefix.is_empty() {
+            Some(trimmed)
+        } else {
+            trimmed.strip_prefix(prefix.as_str())
+        };
+        if let Some(rest) = rel {
+            if let Some(seg) = rest.split('/').next() {
+                if !seg.is_empty() {
+                    let full = if prefix.is_empty() {
+                        String::from(seg)
+                    } else {
+                        format!("{}{}", prefix, seg)
+                    };
+                    entries.entry(full).or_insert(0);
+                }
+            }
+        }
+    }
+
+    for f in list_files(norm) {
+        let trimmed = f.name.trim_matches('/');
+        let rel = if prefix.is_empty() {
+            Some(trimmed)
+        } else {
+            trimmed.strip_prefix(prefix.as_str())
+        };
+        if let Some(rest) = rel {
+            if let Some((seg, _)) = rest.split_once('/') {
+                if !seg.is_empty() {
+                    let full = if prefix.is_empty() {
+                        String::from(seg)
+                    } else {
+                        format!("{}{}", prefix, seg)
+                    };
+                    entries.entry(full).or_insert(0);
+                }
+            } else if !rest.is_empty() {
+                let full = if prefix.is_empty() {
+                    String::from(rest)
+                } else {
+                    format!("{}{}", prefix, rest)
+                };
+                entries.insert(full, f.size);
+            }
+        }
+    }
+
+    entries
+        .into_iter()
+        .map(|(name, size)| FileEntry { name, size })
+        .collect()
+}
+
 /// Scans attached non-FAT32 block buses (VirtIO-Blk, NVMe, AHCI, USB) and mounts the first `ext4` volume under `ext4/`.
 pub fn mount_ext4_disk() -> Option<(Ext4Info, usize)> {
     let buses = [
@@ -1622,6 +1915,22 @@ pub fn file_extents_with_bus(
             rec.start_cluster,
             rec.size as u64,
         )
+    } else if norm.starts_with("opt/gcc/") {
+        let mut guard = IrqGuard::acquire(&GCCFS);
+        let vol = guard.inner_mut().as_ref()?;
+        let rec = vol
+            .files
+            .iter()
+            .find(|f| f.path == norm)
+            .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
+        (
+            vol.bus,
+            vol.fat_start_lba,
+            vol.data_start_lba,
+            vol.sectors_per_cluster,
+            rec.start_cluster,
+            rec.size as u64,
+        )
     } else {
         return None;
     };
@@ -1669,6 +1978,35 @@ pub fn read(name: &str) -> Option<Vec<u8>> {
         let vol = guard.inner_mut().as_ref()?;
         return vol.read_file(rel);
     }
+    if norm.starts_with("opt/gcc/") {
+        let meta = {
+            let mut guard = IrqGuard::acquire(&GCCFS);
+            if let Some(vol) = guard.inner_mut().as_ref() {
+                vol.files
+                    .iter()
+                    .find(|f| f.path == norm)
+                    .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))
+                    .map(|rec| {
+                        (
+                            vol.bus,
+                            vol.fat_start_lba,
+                            vol.data_start_lba,
+                            vol.sectors_per_cluster,
+                            rec.start_cluster,
+                            rec.size,
+                        )
+                    })
+            } else {
+                None
+            }
+        };
+        if let Some(m) = meta {
+            return fat32::read_file_region_on(m.0, m.1, m.2, m.3, m.4, m.5);
+        }
+        if has_gcc_disk() {
+            return None;
+        }
+    }
     if norm.starts_with("usb/") {
         let meta = {
             let mut guard = IrqGuard::acquire(&USBFS);
@@ -1689,11 +2027,6 @@ pub fn read(name: &str) -> Option<Vec<u8>> {
         };
         return fat32::read_file_region_on(meta.0, meta.1, meta.2, meta.3, meta.4, meta.5);
     }
-    if let Some(rel) = norm.strip_prefix("ext4/") {
-        let mut guard = IrqGuard::acquire(&EXT4FS);
-        let vol = guard.inner_mut().as_ref()?;
-        return vol.read_file(rel);
-    }
 
     let mut guard = IrqGuard::acquire(&RAMFS);
     let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
@@ -1712,6 +2045,9 @@ pub fn read_to_string(name: &str) -> Option<String> {
 /// Writes `data` to `name` in RAMFS or nested `/disk/` FAT32 storage (with automatic VFAT LFN).
 pub fn write(name: &str, data: &[u8]) -> Result<usize, &'static str> {
     let norm = normalize_name(name)?;
+    if is_gcc_path(&norm) && has_gcc_disk() {
+        return Err("Read-only GCC toolchain mount (/opt/gcc)");
+    }
     if is_disk_path(&norm) {
         if is_disk_readonly() {
             crate::serial_println!("[wmos] fs write blocked (ro)");
@@ -1776,6 +2112,9 @@ pub fn write_file(name: &str, data: &[u8]) -> Result<usize, &'static str> {
 /// Appends `data` to `name` in RAMFS or nested `/disk/` FAT32 storage.
 pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
     let norm = normalize_name(name)?;
+    if is_gcc_path(&norm) && has_gcc_disk() {
+        return Err("Read-only GCC toolchain mount (/opt/gcc)");
+    }
     if is_disk_path(&norm) {
         if is_disk_readonly() {
             crate::serial_println!("[wmos] fs write blocked (ro)");
@@ -1837,6 +2176,9 @@ pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
 /// Creates an empty file at `name` in RAMFS or nested `/disk/` FAT32 storage if absent.
 pub fn touch(name: &str) -> Result<(), &'static str> {
     let norm = normalize_name(name)?;
+    if is_gcc_path(&norm) && has_gcc_disk() {
+        return Err("Read-only GCC toolchain mount (/opt/gcc)");
+    }
     if is_disk_path(&norm) {
         if is_disk_readonly() {
             crate::serial_println!("[wmos] fs write blocked (ro)");
@@ -1901,6 +2243,9 @@ pub fn touch(name: &str) -> Result<(), &'static str> {
 /// Removes `name` from RAMFS or nested `/disk/` FAT32 storage.
 pub fn remove(name: &str) -> Result<(), &'static str> {
     let norm = normalize_name(name)?;
+    if is_gcc_path(&norm) && has_gcc_disk() {
+        return Err("Read-only GCC toolchain mount (/opt/gcc)");
+    }
     if is_disk_path(&norm) {
         if is_disk_readonly() {
             crate::serial_println!("[wmos] fs write blocked (ro)");

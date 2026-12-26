@@ -1,4 +1,4 @@
-//! Wave 2 (`v86.0.0`) Native ARM64 Multi-Touch Gestures, Control Center, Spotlight Calculator,
+//! Wave 2 (`v87.0.0`) Native ARM64 Multi-Touch Gestures, Control Center, Spotlight Calculator,
 //! Notification Center & App Switcher Overlay Engine.
 //!
 //! 100% Stable Rust `#![no_std]` pure-integer Apple Liquid Glass overlay compositor with
@@ -25,7 +25,7 @@ use crate::ui::{
 };
 
 // ============================================================================
-// Locked Public Contract Types (`v86.0.0`)
+// Locked Public Contract Types (`v87.0.0`)
 // ============================================================================
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,7 +175,7 @@ pub const ARM64_APPS: [ArmAppMeta; ARM64_APP_COUNT] = [
 
 pub const ARM64_VFS_CATALOG: [(&str, &str); 8] = [
     ("/etc/hostname", "Host Identity Configuration"),
-    ("/etc/os-release", "WMOS v86.0.0 Release Info"),
+    ("/etc/os-release", "WMOS v87.0.0 Release Info"),
     ("/home/wmos/README.txt", "ARM64 Quickstart Guide"),
     ("/home/wmos/Documents/notes.txt", "User Notes Document"),
     ("/proc/version", "Live ARM64 Kernel Version"),
@@ -2828,7 +2828,7 @@ fn draw_speaker_glyph(
 }
 
 // ============================================================================
-// Wave 2 (`v86.0.0`) End-to-End Self-Test
+// Wave 2 (`v87.0.0`) End-to-End Self-Test
 // ============================================================================
 
 pub fn shell_ux_v75_selftest() -> bool {
@@ -2943,7 +2943,7 @@ pub fn shell_ux_v75_selftest() -> bool {
     ux.set_spotlight_query("(24+16)*3");
 
     ux.push_notification("Wi-Fi", "Connected to WMOS-5G");
-    ux.push_notification("System", "ARM64 v86.0.0 ready");
+    ux.push_notification("System", "ARM64 v87.0.0 ready");
     if ux.notifications.len() != 2 {
         return false;
     }

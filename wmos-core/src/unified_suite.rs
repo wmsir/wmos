@@ -830,7 +830,7 @@ impl UnifiedSuiteState {
             finder_selected: 0,
 
             terminal_lines: vec![
-                String::from("wmos-dual-arch v86.0.0 [x86_64 + aarch64]"),
+                String::from("wmos-dual-arch v87.0.0 [x86_64 + aarch64]"),
                 String::from("$ coretest --suite unified24"),
                 String::from("[ok] 24 apps active, W^X enforced, SBAT v1"),
             ],
@@ -842,7 +842,7 @@ impl UnifiedSuiteState {
             editor_path: String::from("/etc/wmos-release.toml"),
             editor_lines: vec![
                 String::from("[release]"),
-                String::from("version = \"86.0.0\""),
+                String::from("version = \"87.0.0\""),
                 String::from("arch = [\"x86_64\", \"aarch64\"]"),
                 String::from("uefi_ca = \"Microsoft Third-Party UEFI CA\""),
             ],
@@ -1019,7 +1019,7 @@ impl UnifiedSuiteState {
             ],
             mail_sent: vec![MailEntry {
                 peer: String::from("release@wmos.io"),
-                subject: String::from("v86.0.0 Candidate Ready"),
+                subject: String::from("v87.0.0 Candidate Ready"),
                 snippet: String::from("Dual-arch coretest green."),
                 unread: false,
             }],

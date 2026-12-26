@@ -18,6 +18,24 @@
 
 ---
 
+## [v87.0.0] - 2026-12-26 (Real Native & Cross GNU GCC 13.3.0 + GNU Binutils 2.44 Compilation Support: Ring-3 vfork/posix_spawn/execve + Shared Arc Pipes/O_CLOEXEC + Unique FNV-1a st_ino + /proc/self/exe, FAT32 /opt/gcc Auto-Mount & Native gcc/as/ld/ar/make Driver, Static x86-64-v1 musl GCC Toolchain Disk & 10-Stage QEMU CI + 22 Release Assets)
+
+- **变更类型**：`feat` / `arch` / `user` / `fs` / `shell` / `toolchain` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - `G1-Kernel-Execve-GCC-ABI`：`kernel/src/arch/syscall.rs`、`kernel/src/user/{elf,proc}.rs`
+  - `G2-FAT32-OptGcc-Driver`：`kernel/src/fs/{fat32,mod}.rs`、`kernel/src/user/{gnu_gcc,mod}.rs`、`kernel/src/shell.rs`
+  - `G3-Static-Musl-GCC-Builder`：`scripts/build-gnu-gcc.sh`、`user/exec_gcc_test.c`、`user/sdk/{libwmos.c,include/wmos*.h}`
+  - `G4-Host-GCC-SDK-Docs`：`tools/wmos_gnu_gcc_toolchain.py`、`tools/wmos_sdk.py`、`docs/GNU_GCC_GUIDE.md`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`.github/workflows/build.yml`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `87.0.0` / `26M8700`
+- **变更摘要**：
+  - **Ring-3 GNU GCC Linux/POSIX ABI 升级（`syscall.rs`、`elf.rs`、`proc.rs`）**：实现真实 `SYS_VFORK (58)`、`SYS_EXECVE (59)`、`SYS_CLONE (CLONE_VFORK)`、`Arc<PipeLock>` 跨进程共享管道与 `O_CLOEXEC` EOF、`envp` + `AT_EXECFN (31)` 初始栈、每文件唯一 FNV-1a `st_ino`、`O_EXCL`/`EEXIST`、`readlink("/proc/self/exe")`、`chdir`/`fchdir`/真实 `getcwd`、`dup2`/`dup3` 重定向 `fd 0/1/2`、`umask`/`getrusage`/`times`/`statfs`/`waitid` 及 `2 MiB` 栈 / `256 MiB` 动态 `mmap`/`brk` / 8 层嵌套（`posix_execve_gcc_abi_v87_selftest()`）。
+  - **FAT32 `/opt/gcc` 自动挂载与原生 GNU GCC / Binutils / `make` 驱动（`fat32.rs`、`fs/mod.rs`、`gnu_gcc.rs`、`shell.rs`）**：扩展 FAT32 至深度 12 / 2048 文件 / 64 MiB，自动识别卷标 `WMOSGCC` 挂载至 `/opt/gcc`；`gcc` 自动注入 `--sysroot=/opt/gcc`、`-B` 与环境变量，支持真实 `-O2 -Wall -std=gnu11`、`-E`/`-S`/`-c`/`--run`、`as`/`ld`/`ar`/`nm`/`objdump`/`strip`/`ranlib`/`readelf` 及 `make CC=gcc`（未挂扩展盘时无缝回退 TinyCC；新增 `gnu_gcc_driver_v87_selftest()` 与 `h36_v87`）。
+  - **静态纯 `x86-64-v1` `musl` GNU GCC 13.3.0 构建流水线与跨平台交叉编译工具（`build-gnu-gcc.sh`、`exec_gcc_test.c`、`wmos_gnu_gcc_toolchain.py`、`wmos_sdk.py`、`GNU_GCC_GUIDE.md`）**：产出并通过 `objdump` ISA 门禁与宿主机 `-O2` 冒烟的 `dist/wmos-gnu-gcc.img` 与 `dist/wmos-gnu-gcc-toolchain.tar.gz`，CI 升级为 **10 阶段 QEMU 校验**（Stage `[10/10]` 在 WMOS 内实机用 GNU GCC 13.3.0 编译并运行 GNU C11 程序）并发布 **22 项 GitHub Release 资产**。
+- **验证结果**：
+  - 本地双架构门禁、10 阶段云端 CI 与 6 屏视觉终审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+
+---
+
 ## [v86.0.0] - 2026-12-26 (Wave 3 ARM64 UEFI BOOTAA64.EFI Dual Images + wmos-core Shared FAT32/HTTP/PNG/WAV Stack + Full GB2312 6,763-Hanzi WMFNT2 Font Pack & 512-Slot Glyph LRU + /Users/wmos Persistent Home Sync + 9-Stage AAVMF CI & 20 Release Assets)
 
 - **变更类型**：`feat` / `arm64` / `uefi` / `core` / `gfx` / `fs` / `tools` / `ci` / `docs`

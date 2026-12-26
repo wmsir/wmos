@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-WMOS v86.0.0 Native ARM64 UEFI Stub & Disk/ISO Builder.
+WMOS v87.0.0 Native ARM64 UEFI Stub & Disk/ISO Builder.
 
 Stdlib-only Python 3 tool producing:
   1. Standards-compliant PE32+ AArch64 EFI application (`EFI/BOOT/BOOTAA64.EFI`):
@@ -48,7 +48,7 @@ from typing import Dict, List, Optional, Tuple
 # Constants
 # ---------------------------------------------------------------------------
 
-WMOS_VERSION = "86.0.0"
+WMOS_VERSION = "87.0.0"
 KERNEL_LOAD_ADDR = 0x4008_0000
 DEFAULT_BANNER = (
     "[wmos-arm64-uefi] BOOTAA64.EFI Stub OK -> Jumping 0x40080000\r\n"
@@ -1428,7 +1428,7 @@ def run_self_test() -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="WMOS v86.0.0 ARM64 UEFI stub/GPT/ISO builder")
+    parser = argparse.ArgumentParser(description="WMOS v87.0.0 ARM64 UEFI stub/GPT/ISO builder")
     parser.add_argument("--kernel-bin", type=pathlib.Path, help="Flat ARM64 kernel binary payload")
     parser.add_argument("--kernel-elf", type=pathlib.Path, help="ARM64 kernel ELF image")
     parser.add_argument("--out-img", type=pathlib.Path, help="Output GPT+FAT32 ESP image path")

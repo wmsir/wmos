@@ -1,6 +1,6 @@
 //! Automatic `/Users/wmos` persistent profile hydration and checkpoint sync (`fs/home_sync.rs`).
 //!
-//! Pure-Rust `#![no_std]` profile persistence manager for WMOS `v86.0.0`.
+//! Pure-Rust `#![no_std]` profile persistence manager for WMOS `v87.0.0`.
 //! Uses the versioned `WMHOME86` binary manifest format protected by an IEEE 802.3
 //! CRC-32 checksum to persist browser bookmarks/cookies, system settings, notes,
 //! documents, and Wi-Fi profiles across reboots when a writable FAT32 or ext4

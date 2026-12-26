@@ -61,7 +61,7 @@ const DYN_LIB_BASE: u64 = 0x0000_0000_6000_0000;
 #[allow(dead_code)]
 pub const VDSO_USER_BASE: u64 = 0x0000_7FFF_EFE0_0000;
 const USER_STACK_BASE: u64 = 0x0000_7FFF_F000_0000;
-const USER_STACK_PAGES: u64 = 128; // 512 KiB stack for real C/QuickJS/FFmpeg Ring-3 execution
+const USER_STACK_PAGES: u64 = 512; // 2 MiB stack for real GNU GCC cc1 -O2 / QuickJS / FFmpeg Ring-3 execution
 const USER_STACK_TOP: u64 = USER_STACK_BASE + USER_STACK_PAGES * PAGE_SIZE;
 const PAGE_SIZE: u64 = 4096;
 const MAX_SHARED_LIBS: usize = 8;
@@ -80,8 +80,17 @@ const AT_EUID: u64 = 12;
 const AT_GID: u64 = 13;
 const AT_EGID: u64 = 14;
 const AT_RANDOM: u64 = 25;
+/// Linux x86_64 auxiliary vector tag pointing to the executable filename string (`31`).
+pub const AT_EXECFN: u64 = 31;
 /// Linux x86_64 auxiliary vector tag pointing to the Ring-3 `vDSO` ELF64 header (`33`).
 pub const AT_SYSINFO_EHDR: u64 = 33;
+
+const DEFAULT_ENVP: [&str; 4] = [
+    "HOME=/home/wmos",
+    "PATH=/opt/gcc/bin:/disk/bin:/bin:/usr/bin",
+    "TMPDIR=/tmp",
+    "LD_LIBRARY_PATH=/opt/gcc/lib:/disk/lib:/lib",
+];
 
 /// Output captured from a synchronous Ring-3 ELF64 execution.
 pub struct ExecOutput {
@@ -884,12 +893,14 @@ fn map_vdso_page(user_space: &mut UserAddressSpace, hhdm: u64) -> Result<u64, &'
 }
 
 /// Builds a System V AMD64 / Linux `glibc` & `musl` initial stack (`argc`, `argv`, `envp`, `auxv`)
-/// with CSPRNG `AT_RANDOM`, `AT_SYSINFO_EHDR` (`vDSO`), and ASLR jitter.
+/// with CSPRNG `AT_RANDOM`, `AT_EXECFN`, `AT_SYSINFO_EHDR` (`vDSO`), and ASLR jitter.
 #[allow(clippy::too_many_arguments)]
 fn build_initial_stack(
     user_space: &mut UserAddressSpace,
     hhdm: u64,
     args: &[&str],
+    envp: &[&str],
+    exe_path: Option<&str>,
     phdr_va: u64,
     phent: u64,
     phnum: u64,
@@ -897,7 +908,7 @@ fn build_initial_stack(
     base_va: u64,
     vdso_va: u64,
 ) -> Result<u64, &'static str> {
-    let stack_jitter = aslr_page_jitter(8); // 0..28 KiB random stack offset inside 512 KiB stack
+    let stack_jitter = aslr_page_jitter(8); // 0..28 KiB random stack offset inside 2 MiB stack
     let mut sp = USER_STACK_TOP - 16 - stack_jitter;
 
     // 16 cryptographically random bytes for AT_RANDOM
@@ -907,14 +918,34 @@ fn build_initial_stack(
     crypto::csprng_fill(&mut rand_bytes);
     write_user_bytes(user_space, hhdm, rand_va, &rand_bytes)?;
 
-    let env_strs: [&str; 3] = [
-        "HOME=/home/wmos",
-        "PATH=/disk/bin:/bin:/usr/bin",
-        "LD_LIBRARY_PATH=/disk/lib:/lib",
-    ];
+    let execfn_str = exe_path
+        .or_else(|| args.first().copied())
+        .unwrap_or("wmos-app");
+    let execfn_len = execfn_str.len() + 1;
+    if sp < USER_STACK_BASE + 4096 + execfn_len as u64 {
+        return Err("Initial user stack overflow");
+    }
+    sp -= execfn_len as u64;
+    let execfn_va = sp;
+    write_user_bytes(user_space, hhdm, execfn_va, execfn_str.as_bytes())?;
+    write_user_bytes(
+        user_space,
+        hhdm,
+        execfn_va + execfn_str.len() as u64,
+        &[0],
+    )?;
+
+    let env_strs: &[&str] = if envp.is_empty() {
+        &DEFAULT_ENVP
+    } else {
+        envp
+    };
     let mut env_ptrs = Vec::with_capacity(env_strs.len());
-    for &env_s in &env_strs {
+    for &env_s in env_strs {
         let len = env_s.len() + 1;
+        if sp < USER_STACK_BASE + 4096 + len as u64 {
+            return Err("Initial user stack overflow in envp");
+        }
         sp -= len as u64;
         write_user_bytes(user_space, hhdm, sp, env_s.as_bytes())?;
         write_user_bytes(user_space, hhdm, sp + env_s.len() as u64, &[0])?;
@@ -929,13 +960,16 @@ fn build_initial_stack(
     let mut arg_ptrs = Vec::with_capacity(eff_args.len());
     for &arg_s in &eff_args {
         let len = arg_s.len() + 1;
+        if sp < USER_STACK_BASE + 4096 + len as u64 {
+            return Err("Initial user stack overflow in argv");
+        }
         sp -= len as u64;
         write_user_bytes(user_space, hhdm, sp, arg_s.as_bytes())?;
         write_user_bytes(user_space, hhdm, sp + arg_s.len() as u64, &[0])?;
         arg_ptrs.push(sp);
     }
 
-    let mut words: Vec<u64> = Vec::with_capacity(36 + arg_ptrs.len() + env_ptrs.len());
+    let mut words: Vec<u64> = Vec::with_capacity(40 + arg_ptrs.len() + env_ptrs.len());
     words.push(arg_ptrs.len() as u64);
     for p in arg_ptrs {
         words.push(p);
@@ -946,7 +980,7 @@ fn build_initial_stack(
     }
     words.push(0);
 
-    let auxv: [(u64, u64); 13] = [
+    let auxv: [(u64, u64); 14] = [
         (AT_PHDR, phdr_va),
         (AT_PHENT, phent),
         (AT_PHNUM, phnum),
@@ -958,6 +992,7 @@ fn build_initial_stack(
         (AT_GID, 0),
         (AT_EGID, 0),
         (AT_RANDOM, rand_va),
+        (AT_EXECFN, execfn_va),
         (AT_SYSINFO_EHDR, vdso_va),
         (AT_NULL, 0),
     ];
@@ -967,6 +1002,9 @@ fn build_initial_stack(
     }
 
     let total_bytes = (words.len() * 8) as u64;
+    if sp < USER_STACK_BASE + 4096 + total_bytes {
+        return Err("Initial user stack frame overflow");
+    }
     sp = (sp - total_bytes) & !15;
 
     let mut frame = Vec::with_capacity(words.len() * 8);
@@ -1047,8 +1085,15 @@ pub fn inspect_dynamic_elf(bytes: &[u8]) -> Result<ElfDynamicSummary, &'static s
     inspect_elf(bytes)
 }
 
-/// Loads, dynamically links (`.so`), applies W^X & ASLR, and builds the initial stack for an ELF64 binary.
-pub fn prepare_elf(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static str> {
+/// Loads, dynamically links (`.so`), applies W^X & ASLR, and builds the initial stack
+/// with custom `envp` and explicit `AT_EXECFN` executable path.
+pub(crate) fn prepare_elf_image_full(
+    elf_bytes: &[u8],
+    args: &[&str],
+    envp: &[&str],
+    exe_path: Option<&str>,
+) -> Result<PreparedElf, &'static str> {
+    let bytes = elf_bytes;
     if bytes.len() < 64 {
         return Err("ELF header truncated");
     }
@@ -1209,7 +1254,7 @@ pub fn prepare_elf(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static 
     // Map 4 KiB read+execute non-writable `linux-vdso.so.1` ELF64 page (strict W^X enforced)
     let vdso_base = map_vdso_page(&mut user_space, hhdm)?;
 
-    // Allocate 512 KiB non-executable Ring-3 user stack (W^X enforced)
+    // Allocate 2 MiB non-executable Ring-3 user stack (W^X enforced)
     for page_idx in 0..USER_STACK_PAGES {
         user_space.ensure_user_page_perms(USER_STACK_BASE + page_idx * PAGE_SIZE, true, false)?;
     }
@@ -1226,6 +1271,8 @@ pub fn prepare_elf(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static 
         &mut user_space,
         hhdm,
         args,
+        envp,
+        exe_path,
         phdr_va,
         e_phentsize as u64,
         e_phnum as u64,
@@ -1258,23 +1305,50 @@ pub fn prepare_elf(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static 
     })
 }
 
-/// Validates, dynamically links, and executes an ELF64 binary for `pid`/`ppid` under TCC `app_id`.
+/// Loads, dynamically links (`.so`), applies W^X & ASLR, and builds the initial stack with `envp`.
+pub fn prepare_elf_image_with_env(
+    elf_bytes: &[u8],
+    args: &[&str],
+    envp: &[&str],
+) -> Result<PreparedElf, &'static str> {
+    prepare_elf_image_full(elf_bytes, args, envp, None)
+}
+
+/// Loads, dynamically links (`.so`), applies W^X & ASLR, and builds the initial stack with default `envp`.
+#[allow(dead_code)]
+pub fn prepare_elf_image(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static str> {
+    prepare_elf_image_with_env(bytes, args, &[])
+}
+
+/// Loads, dynamically links (`.so`), applies W^X & ASLR, and builds the initial stack for an ELF64 binary.
+pub fn prepare_elf(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static str> {
+    prepare_elf_image_with_env(bytes, args, &[])
+}
+
+/// Validates, dynamically links, and executes an ELF64 binary for `pid`/`ppid` under TCC `app_id`,
+/// passing custom `envp` and explicit `exe_path` into Ring-3 `UserRuntime` and `AT_EXECFN`.
 #[allow(clippy::too_many_arguments)]
-pub fn run_elf_for_app(
+pub fn run_elf_for_app_with_env(
     pid: u32,
     ppid: u32,
     app_id: &str,
     bytes: &[u8],
     args: &[&str],
+    envp: &[&str],
     stdin: &[u8],
     policy: SandboxPolicy,
     log_stdout: bool,
+    exe_path: Option<&str>,
 ) -> Result<ExecOutput, &'static str> {
-    let mut prepared = prepare_elf(bytes, args)?;
-    let (exit_code, stdout) = syscall::enter_user_mode_with_io_app(
+    let eff_exe = exe_path
+        .or_else(|| args.first().copied())
+        .unwrap_or("wmos-app");
+    let mut prepared = prepare_elf_image_full(bytes, args, envp, Some(eff_exe))?;
+    let (exit_code, stdout) = syscall::enter_user_mode_with_io_app_exe(
         pid,
         ppid,
         app_id,
+        eff_exe,
         prepared.entry,
         prepared.user_rsp,
         &mut prepared.user_space,
@@ -1292,6 +1366,32 @@ pub fn run_elf_for_app(
     Ok(ExecOutput { exit_code, stdout })
 }
 
+/// Validates, dynamically links, and executes an ELF64 binary for `pid`/`ppid` under TCC `app_id`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_elf_for_app(
+    pid: u32,
+    ppid: u32,
+    app_id: &str,
+    bytes: &[u8],
+    args: &[&str],
+    stdin: &[u8],
+    policy: SandboxPolicy,
+    log_stdout: bool,
+) -> Result<ExecOutput, &'static str> {
+    run_elf_for_app_with_env(
+        pid,
+        ppid,
+        app_id,
+        bytes,
+        args,
+        &[],
+        stdin,
+        policy,
+        log_stdout,
+        None,
+    )
+}
+
 /// Validates, dynamically links, and executes an x86_64 `ET_EXEC`/`ET_DYN` ELF64 binary for `pid`/`ppid`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_elf_for_pid(
@@ -1306,17 +1406,33 @@ pub fn run_elf_for_pid(
     run_elf_for_app(pid, ppid, "user_elf", bytes, args, stdin, policy, log_stdout)
 }
 
-/// Validates and executes an x86_64 ELF64 binary with `argv`, `stdin`, and `policy`.
-pub fn run_elf_with_io(
-    bytes: &[u8],
+/// Validates and executes an x86_64 ELF64 binary with `argv`, `envp`, `stdin`, `policy`, and optional `exe_path`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_elf_with_io_and_env(
+    elf_bytes: &[u8],
     args: &[&str],
+    envp: &[&str],
     stdin: &[u8],
     policy: SandboxPolicy,
     log_stdout: bool,
+    exe_path: Option<&str>,
 ) -> Result<ExecOutput, &'static str> {
-    let prog = args.first().copied().unwrap_or("wmos-app");
+    let prog = exe_path
+        .or_else(|| args.first().copied())
+        .unwrap_or("wmos-app");
     let pid = crate::user::proc::register_start(1, prog);
-    match run_elf_for_pid(pid, 1, bytes, args, stdin, policy, log_stdout) {
+    match run_elf_for_app_with_env(
+        pid,
+        1,
+        "user_elf",
+        elf_bytes,
+        args,
+        envp,
+        stdin,
+        policy,
+        log_stdout,
+        Some(prog),
+    ) {
         Ok(out) => {
             crate::user::proc::mark_exit(pid, out.exit_code, &out.stdout);
             Ok(out)
@@ -1326,6 +1442,17 @@ pub fn run_elf_with_io(
             Err(e)
         }
     }
+}
+
+/// Validates and executes an x86_64 ELF64 binary with `argv`, `stdin`, and `policy`.
+pub fn run_elf_with_io(
+    bytes: &[u8],
+    args: &[&str],
+    stdin: &[u8],
+    policy: SandboxPolicy,
+    log_stdout: bool,
+) -> Result<ExecOutput, &'static str> {
+    run_elf_with_io_and_env(bytes, args, &[], stdin, policy, log_stdout, None)
 }
 
 /// Validates and executes an x86_64 ELF64 binary under `policy` in Ring-3 user mode.

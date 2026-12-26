@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-WMOS v44.0.0 Cross-Platform Commercial Developer SDK CLI (`tools/wmos_sdk.py`).
+WMOS v87.0.0 Cross-Platform Commercial Developer SDK CLI (`tools/wmos_sdk.py`).
 
 Pure Python 3 standard-library developer toolchain supporting:
   - `init <app_name> [--runtime elf|wasm] [--out <dir>]`:
         Scaffolds a WMOS GUI/Wasm app (`wmos.toml`, `main.c` using `<wmos_ui.h>`, `Makefile`).
-  - `build <dir>`:
-        Builds an x86_64 static ELF64 or WebAssembly 1.0 payload from the project.
+  - `build <dir> [--compiler auto|gcc|tcc]`:
+        Builds an x86_64 static ELF64 (GNU GCC x86-64-v1 / TinyCC / fallback) or
+        WebAssembly 1.0 payload from the project.
   - `pack <dir> --out <file.wapp>`:
         Bundles manifest + payload into the exact `WMOSWAPP` (`WMOS-WAPP1`) binary format
         matching `kernel/src/pkg/wapp.rs` with pure-Python RFC 8032 Ed25519 signing.
@@ -14,7 +15,8 @@ Pure Python 3 standard-library developer toolchain supporting:
         Cryptographically verifies `WMOSWAPP` header, lengths, SHA-256 `WMOS-WAPP1:` digest,
         RFC 8032 Ed25519 signature, manifest fields, and payload magic (`\\x7fELF` / `\\x00asm`).
   - `info`:
-        Displays WMOS SDK version, package spec, developer public key, and detected toolchains.
+        Displays WMOS SDK version, package spec, developer public key, GNU GCC toolchain
+        support (`x86_64-wmos-gcc` / `wmos-gnu-gcc.img` `/opt/gcc`), and detected compilers.
   - `--self-test`:
         Runs RFC 8032 Ed25519 TV1/TV2 checks plus end-to-end `init` -> `build` -> `pack` ->
         `verify` PASS and 1-byte tamper REJECT tests for ELF & Wasm in an isolated temp dir.
@@ -36,10 +38,31 @@ import tempfile
 from typing import Dict, List, Optional, Tuple
 
 
-SDK_VERSION = "44.0.0"
+SDK_VERSION = "87.0.0"
 WAPP_MAGIC = b"WMOSWAPP"
 WAPP_DOMAIN = b"WMOS-WAPP1:"
 WAPP_HDR_LEN = 80
+
+# Baseline x86-64-v1 flags (SSE2-only, zero AVX/AVX2/SSE4/BMI/CET) matching WMOS Ring-3 ABI.
+X86_64_V1_BASELINE_FLAGS: List[str] = [
+    "-march=x86-64",
+    "-mtune=generic",
+    "-msse2",
+    "-mfpmath=sse",
+    "-mno-sse3",
+    "-mno-ssse3",
+    "-mno-sse4.1",
+    "-mno-sse4.2",
+    "-mno-avx",
+    "-mno-avx2",
+    "-mno-bmi",
+    "-mno-bmi2",
+    "-mno-fma",
+    "-mno-popcnt",
+    "-mno-lzcnt",
+    "-mno-movbe",
+    "-fcf-protection=none",
+]
 
 # Exact WMOS Developer Signing Seed matching `kernel/src/pkg/wapp.rs::WMOS_DEV_SIGNING_SEED`.
 WMOS_DEV_SIGNING_SEED = bytes([
@@ -540,7 +563,8 @@ def _render_makefile(app_id: str, runtime: str) -> str:
         f"WMOS_SDK_CRT0 ?= {sdk_crt0}\n"
         f"WMOS_SDK_LIB ?= {sdk_lib}\n"
         f"WMOS_SDK_CLI ?= {sdk_cli}\n"
-        f"CC ?= x86_64-linux-gnu-gcc\n"
+        f"CC ?= x86_64-wmos-gcc\n"
+        f"COMPILER ?= auto\n"
         f"PYTHON ?= python3\n"
         "\n"
         ".PHONY: all build pack verify clean\n"
@@ -548,7 +572,7 @@ def _render_makefile(app_id: str, runtime: str) -> str:
         "all: pack\n"
         "\n"
         "build:\n"
-        "\t$(PYTHON) $(WMOS_SDK_CLI) build .\n"
+        "\t$(PYTHON) $(WMOS_SDK_CLI) build . --compiler $(COMPILER)\n"
         "\n"
         f"pack: build\n"
         f"\t$(PYTHON) $(WMOS_SDK_CLI) pack . --out dist/$(APP_ID).wapp\n"
@@ -558,8 +582,10 @@ def _render_makefile(app_id: str, runtime: str) -> str:
         "\n"
         "native-elf:\n"
         "\tmkdir -p build\n"
-        "\t$(CC) -std=c99 -ffreestanding -nostdlib -nostdinc -fno-pie -no-pie -static \\\n"
-        "\t  -I$(WMOS_SDK_INC) main.c $(WMOS_SDK_CRT0) $(WMOS_SDK_LIB) -o build/$(APP_ID).elf\n"
+        "\t$(CC) -std=c99 -O2 -march=x86-64 -mno-avx -mno-avx2 -mno-sse4.1 -mno-sse4.2 \\\n"
+        "\t  -mno-bmi -mno-bmi2 -fcf-protection=none -ffreestanding -nostdlib -nostdinc \\\n"
+        "\t  -fno-pie -no-pie -static -I$(WMOS_SDK_INC) main.c $(WMOS_SDK_CRT0) $(WMOS_SDK_LIB) \\\n"
+        "\t  -o build/$(APP_ID).elf\n"
         "\n"
         "clean:\n"
         f"\trm -rf build/$(APP_ID).{ext} dist/$(APP_ID).wapp\n"
@@ -599,18 +625,82 @@ def cmd_init(app_name: str, runtime: str, out_dir: Optional[str]) -> Dict[str, o
     }
 
 
-def _find_elf_cross_compiler() -> Optional[str]:
-    candidates = ["x86_64-linux-gnu-gcc", "x86_64-elf-gcc", "x86_64-none-elf-gcc"]
-    if sys.platform.startswith("linux"):
-        candidates.append("gcc")
-    for cand in candidates:
+def _probe_cc_target(cc_path: str) -> str:
+    try:
+        proc = subprocess.run(
+            [cc_path, "-dumpmachine"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip().splitlines()[0].strip().lower()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def _is_elf64_x86_64_compiler(cc_path: str) -> bool:
+    triple = _probe_cc_target(cc_path)
+    if not triple:
+        return False
+    if any(tok in triple for tok in ("mingw", "cygwin", "windows", "msvc", "darwin", "apple")):
+        return False
+    is_x64 = ("x86_64" in triple) or ("amd64" in triple)
+    is_elf = any(tok in triple for tok in ("linux", "musl", "elf", "wmos", "gnu", "none"))
+    return is_x64 and is_elf
+
+
+def _find_gnu_gcc_compiler(musl_only: bool = False) -> Optional[str]:
+    root = _repo_root()
+    ext = ".exe" if os.name == "nt" else ""
+    musl_local = [
+        root / "gnu-gcc-v1" / "cross" / "bin" / f"x86_64-linux-musl-gcc{ext}",
+        root / "gnu-gcc-v1" / "native" / "bin" / f"gcc{ext}",
+        root / "musl-v1" / "out" / "bin" / "musl-gcc",
+    ]
+    for lp in musl_local:
+        if lp.is_file() and _is_elf64_x86_64_compiler(str(lp)):
+            return str(lp)
+
+    musl_path_cands = ["x86_64-wmos-gcc", "x86_64-linux-musl-gcc", "musl-gcc"]
+    for cand in musl_path_cands:
         found = shutil.which(cand)
-        if found:
+        if found and _is_elf64_x86_64_compiler(found):
+            return found
+
+    if musl_only:
+        return None
+
+    other_cands = ["x86_64-linux-gnu-gcc", "x86_64-elf-gcc", "x86_64-none-elf-gcc"]
+    if sys.platform.startswith("linux"):
+        other_cands.append("gcc")
+    for cand in other_cands:
+        found = shutil.which(cand)
+        if found and _is_elf64_x86_64_compiler(found):
             return found
     return None
 
 
-def cmd_build(project_dir: pathlib.Path) -> Dict[str, object]:
+def _find_elf_cross_compiler() -> Optional[str]:
+    return _find_gnu_gcc_compiler(musl_only=False)
+
+
+def _find_tcc_compiler() -> Optional[str]:
+    found = shutil.which("tcc")
+    if not found:
+        return None
+    # On Windows, host tcc usually emits PE/COFF rather than ELF64.
+    if sys.platform == "win32":
+        return None
+    return found
+
+
+def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, object]:
+    if compiler not in ("auto", "gcc", "tcc"):
+        raise ValueError(f"Unsupported compiler '{compiler}' (expected auto, gcc, or tcc)")
+
     toml_path = project_dir / "wmos.toml"
     if not toml_path.exists():
         raise FileNotFoundError(f"wmos.toml not found in {project_dir}")
@@ -641,6 +731,7 @@ def cmd_build(project_dir: pathlib.Path) -> Dict[str, object]:
             "status": "ok",
             "id": app_id,
             "runtime": "wasm",
+            "compiler": compiler,
             "mode": mode,
             "output": str(out_bin),
             "bytes": out_bin.stat().st_size,
@@ -653,15 +744,17 @@ def cmd_build(project_dir: pathlib.Path) -> Dict[str, object]:
     sdk_crt0 = _sdk_dir() / "crt0.S"
     sdk_lib = _sdk_dir() / "libwmos.c"
 
-    cross_cc = _find_elf_cross_compiler()
     mode = "synthetic-elf64"
     syntax_checked = False
+    sdk_ready = entry_c.exists() and sdk_inc.exists() and sdk_crt0.exists() and sdk_lib.exists()
 
-    if cross_cc and entry_c.exists() and sdk_inc.exists() and sdk_crt0.exists() and sdk_lib.exists():
+    def _try_gnu_gcc(cc_bin: str) -> bool:
         proc = subprocess.run(
             [
-                cross_cc,
+                cc_bin,
                 "-std=c99",
+                "-O2",
+                *X86_64_V1_BASELINE_FLAGS,
                 "-ffreestanding",
                 "-nostdlib",
                 "-nostdinc",
@@ -679,9 +772,50 @@ def cmd_build(project_dir: pathlib.Path) -> Dict[str, object]:
             text=True,
             check=False,
         )
-        if proc.returncode == 0 and out_bin.exists() and out_bin.read_bytes()[:4] == b"\x7fELF":
-            mode = f"cross-cc:{pathlib.Path(cross_cc).name}"
-            syntax_checked = True
+        return proc.returncode == 0 and out_bin.exists() and out_bin.read_bytes()[:4] == b"\x7fELF"
+
+    def _try_tcc(tcc_bin: str) -> bool:
+        proc = subprocess.run(
+            [
+                tcc_bin,
+                "-nostdlib",
+                "-nostdinc",
+                "-static",
+                f"-I{sdk_inc}",
+                str(entry_c),
+                str(sdk_crt0),
+                str(sdk_lib),
+                "-o",
+                str(out_bin),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.returncode == 0 and out_bin.exists() and out_bin.read_bytes()[:4] == b"\x7fELF"
+
+    if sdk_ready:
+        if compiler == "gcc":
+            gcc_cc = _find_gnu_gcc_compiler(musl_only=False)
+            if gcc_cc and _try_gnu_gcc(gcc_cc):
+                mode = f"gnu-gcc:{pathlib.Path(gcc_cc).name}"
+                syntax_checked = True
+        elif compiler == "tcc":
+            tcc_cc = _find_tcc_compiler()
+            if tcc_cc and _try_tcc(tcc_cc):
+                mode = f"tcc:{pathlib.Path(tcc_cc).name}"
+                syntax_checked = True
+        else:
+            # auto: prefer musl GNU GCC, then other ELF64 GNU GCC, then TinyCC.
+            gcc_cc = _find_gnu_gcc_compiler(musl_only=True) or _find_gnu_gcc_compiler(musl_only=False)
+            if gcc_cc and _try_gnu_gcc(gcc_cc):
+                mode = f"gnu-gcc:{pathlib.Path(gcc_cc).name}"
+                syntax_checked = True
+            else:
+                tcc_cc = _find_tcc_compiler()
+                if tcc_cc and _try_tcc(tcc_cc):
+                    mode = f"tcc:{pathlib.Path(tcc_cc).name}"
+                    syntax_checked = True
 
     if mode == "synthetic-elf64":
         # Validate C99 syntax against <wmos_ui.h> when a host GCC/Clang is installed.
@@ -692,8 +826,12 @@ def cmd_build(project_dir: pathlib.Path) -> Dict[str, object]:
                 if sys.platform == "win32"
                 else [f"-I{sdk_inc}"]
             )
+            chk_cmd = [host_cc, "-std=c99", "-fsyntax-only", "-Wall", "-Wextra"]
+            if pathlib.Path(host_cc).stem.lower().endswith("gcc"):
+                chk_cmd.extend(X86_64_V1_BASELINE_FLAGS)
+            chk_cmd.extend([*inc_flags, str(entry_c)])
             chk = subprocess.run(
-                [host_cc, "-std=c99", "-fsyntax-only", "-Wall", "-Wextra", *inc_flags, str(entry_c)],
+                chk_cmd,
                 capture_output=True,
                 text=True,
                 check=False,
@@ -707,6 +845,7 @@ def cmd_build(project_dir: pathlib.Path) -> Dict[str, object]:
         "status": "ok",
         "id": app_id,
         "runtime": "elf",
+        "compiler": compiler,
         "mode": mode,
         "syntax_checked": syntax_checked,
         "output": str(out_bin),
@@ -769,6 +908,9 @@ def cmd_verify(wapp_file: pathlib.Path, pubkey_hex: Optional[str] = None) -> Tup
 def cmd_info() -> Dict[str, object]:
     pub = ed25519_public_key(WMOS_DEV_SIGNING_SEED)
     sdk_inc = _sdk_dir() / "include"
+    gnu_gcc = _find_gnu_gcc_compiler(musl_only=False)
+    musl_gcc = _find_gnu_gcc_compiler(musl_only=True)
+    tcc_cc = _find_tcc_compiler()
     return {
         "sdk": "WMOS Commercial Developer SDK",
         "version": SDK_VERSION,
@@ -780,8 +922,24 @@ def cmd_info() -> Dict[str, object]:
         "runtimes": ["elf", "wasm"],
         "sdk_include_dir": str(sdk_inc),
         "wmos_ui_h_present": (sdk_inc / "wmos_ui.h").exists(),
+        "gnu_gcc_toolchain": {
+            "supported_compilers": ["auto", "gcc", "tcc"],
+            "cross_wrapper": "x86_64-wmos-gcc",
+            "aarch64_wrapper": "aarch64-wmos-gcc",
+            "toolchain_cli": "tools/wmos_gnu_gcc_toolchain.py",
+            "on_device_disk_image": "dist/wmos-gnu-gcc.img",
+            "on_device_prefix": "/opt/gcc",
+            "on_device_gcc_version": "13.3.0",
+            "on_device_binutils_version": "2.44",
+            "baseline_isa": "x86-64-v1",
+            "detected_musl_gcc": musl_gcc,
+            "detected_gnu_gcc": gnu_gcc,
+            "detected_tcc": tcc_cc,
+        },
         "detected_compilers": {
-            "elf_cross_cc": _find_elf_cross_compiler(),
+            "elf_cross_cc": gnu_gcc,
+            "musl_gcc": musl_gcc,
+            "tcc": tcc_cc,
             "host_gcc": shutil.which("gcc"),
             "host_clang": shutil.which("clang"),
             "wat2wasm": shutil.which("wat2wasm"),
@@ -827,8 +985,19 @@ def run_self_test() -> bool:
         assert (elf_proj / "Makefile").exists()
         assert "<wmos_ui.h>" in (elf_proj / "main.c").read_text(encoding="utf-8")
 
-        build_res = cmd_build(elf_proj)
+        build_res = cmd_build(elf_proj, compiler="auto")
         assert pathlib.Path(str(build_res["output"])).exists()
+        build_gcc_res = cmd_build(elf_proj, compiler="gcc")
+        assert build_gcc_res["compiler"] == "gcc" and pathlib.Path(str(build_gcc_res["output"])).exists()
+        build_tcc_res = cmd_build(elf_proj, compiler="tcc")
+        assert build_tcc_res["compiler"] == "tcc" and pathlib.Path(str(build_tcc_res["output"])).exists()
+
+        info_res = cmd_info()
+        assert info_res["version"] == "87.0.0"
+        gcc_meta = info_res["gnu_gcc_toolchain"]
+        assert gcc_meta["cross_wrapper"] == "x86_64-wmos-gcc"  # type: ignore[index]
+        assert gcc_meta["on_device_prefix"] == "/opt/gcc"  # type: ignore[index]
+        assert gcc_meta["on_device_disk_image"] == "dist/wmos-gnu-gcc.img"  # type: ignore[index]
 
         wapp_elf = root / "hello_gui.wapp"
         pack_res = cmd_pack(elf_proj, wapp_elf)
@@ -921,6 +1090,12 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_build = sub.add_parser("build", help="Compile/build a WMOS project directory")
     p_build.add_argument("dir", help="Path to project directory containing wmos.toml")
+    p_build.add_argument(
+        "--compiler",
+        choices=("auto", "gcc", "tcc"),
+        default="auto",
+        help="C compiler backend for ELF64 builds (default: auto)",
+    )
 
     p_pack = sub.add_parser("pack", help="Sign and package a WMOS project into a .wapp bundle")
     p_pack.add_argument("dir", help="Path to project directory containing wmos.toml")
@@ -945,7 +1120,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "build":
-        res = cmd_build(pathlib.Path(args.dir))
+        res = cmd_build(pathlib.Path(args.dir), compiler=args.compiler)
         print(json.dumps(res, indent=2))
         return 0
 

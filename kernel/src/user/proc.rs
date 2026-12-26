@@ -13,7 +13,7 @@ use crate::auth;
 use crate::fs;
 use crate::user::elf::{self, SandboxPolicy};
 
-const MAX_PROCS: usize = 32;
+const MAX_PROCS: usize = 128;
 const MAX_STORED_STDOUT: usize = 4096;
 
 /// Lifecycle state of a tracked Ring-3 POSIX process.
@@ -219,6 +219,14 @@ pub fn switch_fx_state(outgoing_pid: u32, incoming_pid: u32) -> bool {
     false
 }
 
+/// Updates the recorded executable path for an existing process (used by `SYS_EXECVE`).
+pub fn update_program(pid: u32, program: &str) {
+    let mut g = Guard::acquire(&PROCS);
+    if let Some(entry) = g.table_mut().iter_mut().find(|p| p.info.pid == pid) {
+        entry.info.program = String::from(program);
+    }
+}
+
 /// Updates process `pid` with its exit code and captured stdout.
 pub fn mark_exit(pid: u32, exit_code: i64, stdout: &str) {
     let now = pit::ticks();
@@ -242,8 +250,15 @@ pub fn mark_exit(pid: u32, exit_code: i64, stdout: &str) {
     }
 }
 
-/// Reaps a completed child process matching `target_pid` (`-1` or `0` matches any unreaped child of `ppid`).
-pub fn wait_child(target_pid: i32, ppid: u32) -> Option<(u32, i64)> {
+/// Records process `pid` exit status without replacing existing captured stdout.
+#[allow(dead_code)]
+pub fn register_exit(pid: u32, exit_code: i64) {
+    mark_exit(pid, exit_code, "");
+}
+
+/// Inspects or reaps a completed child process matching `target_pid`
+/// (`-1` or `0` or `< -1` matches any unreaped child of `ppid`).
+pub fn wait_child_ex(target_pid: i32, ppid: u32, consume: bool) -> Option<(u32, i64)> {
     let mut g = Guard::acquire(&PROCS);
     let tab = g.table_mut();
     let idx = if target_pid <= 0 {
@@ -257,8 +272,15 @@ pub fn wait_child(target_pid: i32, ppid: u32) -> Option<(u32, i64)> {
         })
     }?;
 
-    tab[idx].info.reaped = true;
+    if consume {
+        tab[idx].info.reaped = true;
+    }
     Some((tab[idx].info.pid, tab[idx].info.exit_code))
+}
+
+/// Reaps a completed child process matching `target_pid` (`-1` or `0` matches any unreaped child of `ppid`).
+pub fn wait_child(target_pid: i32, ppid: u32) -> Option<(u32, i64)> {
+    wait_child_ex(target_pid, ppid, true)
 }
 
 /// Marks a tracked process as killed/reaped by PID (for `kill <pid>` and `SYS_KILL`).

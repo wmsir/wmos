@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-WMOS v86.0.0 GB2312-80 Full 6,763-Hanzi 16x16 2-bpp Font Pack Generator.
+WMOS v87.0.0 GB2312-80 Full 6,763-Hanzi 16x16 2-bpp Font Pack Generator.
 
 Outputs a compact little-endian `WMFNT2` binary font pack (`dist/fonts/gb2312_6763.wmfnt`,
 459,912 bytes / ~449 KiB) containing all 6,763 GB2312-80 Hanzi:

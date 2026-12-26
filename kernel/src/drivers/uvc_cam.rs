@@ -1165,7 +1165,7 @@ impl UvcCameraSession {
     }
 }
 
-/// WMOS v86.0.0 UVC live capture, Q8 color controls, and Photo Booth BMP24 snapshot self-test.
+/// WMOS v87.0.0 UVC live capture, Q8 color controls, and Photo Booth BMP24 snapshot self-test.
 #[allow(dead_code)]
 pub fn uvc_v76_selftest() -> bool {
     const W: usize = 28; // Divisible by 7 bars and even for YUY2 4:2:2
@@ -1269,7 +1269,7 @@ pub fn uvc_v76_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 2 (`v86.0.0`): USB 3.x High-Speed Isochronous 1080p30/60 MJPEG & H.264
+// Wave 2 (`v87.0.0`): USB 3.x High-Speed Isochronous 1080p30/60 MJPEG & H.264
 // UVC 1.5 Probe/Commit Negotiation, CT/PU Controls & Payload Reassembler
 // ============================================================================
 
@@ -2526,7 +2526,7 @@ pub fn generate_test_mjpeg_1080p_frame(frame_seq: u32) -> Vec<u8> {
     bp.finish()
 }
 
-/// Wave 2 (`v86.0.0`) UVC 1.5 High-Speed Isochronous `1920x1080` MJPEG/YUY2/H.264 + CT/PU Control Self-Test.
+/// Wave 2 (`v87.0.0`) UVC 1.5 High-Speed Isochronous `1920x1080` MJPEG/YUY2/H.264 + CT/PU Control Self-Test.
 #[allow(dead_code)]
 pub fn uvc_isoc_1080p_v82_selftest() -> bool {
     // 1. Verify UVC 1.5 48-byte `UvcProbeCommitControl` serialization & 30/60fps + 3*1024 B/uframe limits.

@@ -20,6 +20,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <time.h>
+#define _WMOS_LIBC_BUILD 1
 #include <wmos.h>
 
 /* Linux x86_64 syscall numbers implemented in kernel/src/arch/syscall.rs */

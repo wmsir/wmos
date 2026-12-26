@@ -12,11 +12,24 @@ const MS_BASIC_DATA_GUID: [u8; 16] = [
     0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7,
 ];
 
-const MAX_DIR_DEPTH: usize = 4;
-const MAX_FAT_FILES: usize = 256;
-const MAX_CLUSTER_HOPS: usize = 65536;
-const MAX_READ_BYTES: usize = 32 * 1024 * 1024;
+const MAX_DIR_DEPTH: usize = 12;
+const MAX_FAT_FILES: usize = 2048;
+const MAX_CLUSTER_HOPS: usize = 262_144;
+const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
 const FAT_EOC: u32 = 0x0FFF_FFFF;
+
+/// Summary metadata for a mounted FAT32 volume.
+#[allow(dead_code)]
+#[derive(Clone)]
+pub struct Fat32Info {
+    pub bus: block::BlockBus,
+    pub mount_prefix: &'static str,
+    pub volume_label: String,
+    pub sectors_per_cluster: u64,
+    pub total_clusters: u32,
+    pub file_count: usize,
+    pub dir_count: usize,
+}
 
 /// Indexed FAT32 file location on disk.
 #[derive(Clone)]
@@ -30,6 +43,7 @@ pub struct FatFileRecord {
 pub struct Fat32Volume {
     pub bus: block::BlockBus,
     pub mount_prefix: &'static str,
+    pub volume_label: String,
     pub sectors_per_cluster: u64,
     pub fat_start_lba: u64,
     pub data_start_lba: u64,
@@ -39,6 +53,50 @@ pub struct Fat32Volume {
     pub total_clusters: u32,
     pub files: Vec<FatFileRecord>,
     pub dirs: Vec<String>,
+}
+
+impl Fat32Volume {
+    /// Returns summary metadata for this mounted FAT32 volume.
+    pub fn info(&self) -> Fat32Info {
+        Fat32Info {
+            bus: self.bus,
+            mount_prefix: self.mount_prefix,
+            volume_label: self.volume_label.clone(),
+            sectors_per_cluster: self.sectors_per_cluster,
+            total_clusters: self.total_clusters,
+            file_count: self.files.len(),
+            dir_count: self.dirs.len(),
+        }
+    }
+
+    /// Returns `true` if this volume carries the `WMOSGCC` volume label or a `<prefix>/bin/gcc` binary.
+    pub fn is_gcc_toolchain_volume(&self) -> bool {
+        if self.volume_label.eq_ignore_ascii_case("WMOSGCC") {
+            return true;
+        }
+        let expected = format!("{}/bin/gcc", self.mount_prefix);
+        self.files
+            .iter()
+            .any(|f| f.path == expected || f.path.eq_ignore_ascii_case(&expected))
+    }
+}
+
+fn decode_volume_label(raw: &[u8]) -> String {
+    let mut s = String::new();
+    for &b in raw.iter().take(11) {
+        if b == 0 {
+            break;
+        }
+        if (0x20..=0x7E).contains(&b) {
+            s.push(b as char);
+        }
+    }
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("NO NAME") {
+        String::new()
+    } else {
+        String::from(trimmed)
+    }
 }
 
 #[inline]
@@ -372,6 +430,9 @@ fn read_chain(
         let need = (max_bytes - out.len()).min(run_bytes);
         out.extend_from_slice(&run_buf[..need]);
 
+        if (hops & 0xFF) == 0 {
+            crate::task::wdt_kick();
+        }
         if out.len() >= max_bytes {
             break;
         }
@@ -634,6 +695,7 @@ fn build_lfn_entries(name: &str, short: &[u8; 11]) -> Vec<[u8; 32]> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk_dir(
     bus: block::BlockBus,
     mount_prefix: &str,
@@ -645,10 +707,12 @@ fn walk_dir(
     depth: usize,
     files: &mut Vec<FatFileRecord>,
     dirs: &mut Vec<String>,
+    root_label: &mut Option<String>,
 ) {
     if depth > MAX_DIR_DEPTH || files.len() >= MAX_FAT_FILES {
         return;
     }
+    crate::task::wdt_kick();
 
     let Some(dir_data) = read_chain(
         bus,
@@ -702,6 +766,12 @@ fn walk_dir(
         lfn_mask = 0;
 
         if (attr & 0x08) != 0 {
+            if depth == 0 && root_label.is_none() {
+                let lbl = decode_volume_label(&ent[0..11]);
+                if !lbl.is_empty() {
+                    *root_label = Some(lbl);
+                }
+            }
             continue;
         }
 
@@ -735,6 +805,7 @@ fn walk_dir(
                     depth + 1,
                     files,
                     dirs,
+                    root_label,
                 );
             }
         } else if files.len() < MAX_FAT_FILES {
@@ -1037,6 +1108,7 @@ fn resolve_existing_dir(vol: &Fat32Volume, segments: &[&str]) -> Result<u32, &'s
 fn refresh_index(vol: &mut Fat32Volume) {
     vol.files.clear();
     vol.dirs.clear();
+    let mut root_label: Option<String> = None;
     walk_dir(
         vol.bus,
         vol.mount_prefix,
@@ -1048,7 +1120,11 @@ fn refresh_index(vol: &mut Fat32Volume) {
         0,
         &mut vol.files,
         &mut vol.dirs,
+        &mut root_label,
     );
+    if let Some(lbl) = root_label {
+        vol.volume_label = lbl;
+    }
     vol.files.sort_by(|a, b| a.path.cmp(&b.path));
     vol.dirs.sort();
 }
@@ -1062,6 +1138,14 @@ pub fn scan_disk() -> Option<Fat32Volume> {
 /// Scans a specific storage bus (`ahci`, `nvme`, `virtio-blk`, or `usb`) for a FAT32 partition.
 pub fn scan_bus(bus: block::BlockBus) -> Option<Fat32Volume> {
     scan_bus_with_prefix(bus, "disk")
+}
+
+/// Mounts a FAT32 volume on `bus` under a custom VFS mount prefix (e.g. `"disk"`, `"usb"`, `"opt/gcc"`).
+pub fn mount_volume_with_prefix(
+    bus: block::BlockBus,
+    mount_prefix: &'static str,
+) -> Option<Fat32Volume> {
+    scan_bus_with_prefix(bus, mount_prefix)
 }
 
 /// Scans a specific storage bus for a GPT/MBR/superfloppy FAT32 partition mounted under `mount_prefix`.
@@ -1081,6 +1165,7 @@ pub fn scan_bus_with_prefix(
     let total_sectors_32 = u32::from_le_bytes([bpb[32], bpb[33], bpb[34], bpb[35]]) as u64;
     let sectors_per_fat = u32::from_le_bytes([bpb[36], bpb[37], bpb[38], bpb[39]]) as u64;
     let root_cluster = u32::from_le_bytes([bpb[44], bpb[45], bpb[46], bpb[47]]);
+    let bpb_label = decode_volume_label(&bpb[71..82]);
 
     if bytes_per_sector != 512
         || sectors_per_cluster == 0
@@ -1111,6 +1196,7 @@ pub fn scan_bus_with_prefix(
     let mut vol = Fat32Volume {
         bus,
         mount_prefix,
+        volume_label: bpb_label,
         sectors_per_cluster,
         fat_start_lba,
         data_start_lba,
@@ -1244,7 +1330,7 @@ pub fn mkdir_path(vol: &mut Fat32Volume, rel_path: &str) -> Result<(), &'static 
         .filter(|s| !s.is_empty())
         .collect();
     if parts.is_empty() || parts.len() > MAX_DIR_DEPTH {
-        return Err("Invalid FAT32 directory depth (1..=4)");
+        return Err("Invalid FAT32 directory depth (1..=12)");
     }
     let mut cur = vol.root_cluster;
     for seg in parts {

@@ -891,7 +891,7 @@ pub fn acpi_ec_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 2 (v86.0.0): Live 256-Byte EC-AML Bridge, 5-Point Hysteresis PWM Fan
+// Wave 2 (v87.0.0): Live 256-Byte EC-AML Bridge, 5-Point Hysteresis PWM Fan
 // Controller, `_Qxx` SCI Hotkey Dispatcher, and S3/S0ix VRAM Shadow Vault
 // ============================================================================
 
@@ -1790,7 +1790,7 @@ impl S3VramShadowVault {
 }
 
 // ----------------------------------------------------------------------------
-// Realistic Multi-Method Laptop DSDT Builder & Wave 2 (`v86.0.0`) Self-Test
+// Realistic Multi-Method Laptop DSDT Builder & Wave 2 (`v87.0.0`) Self-Test
 // ----------------------------------------------------------------------------
 
 // EC register offsets used inside the synthetic laptop DSDT `OperationRegion(ECOR, EmbeddedControl, 0, 0xFF)`:
@@ -2054,7 +2054,7 @@ pub fn build_laptop_dsdt_v79_aml() -> Vec<u8> {
     aml_wrap_dsdt(&root_aml)
 }
 
-/// Wave 2 (`v86.0.0`) end-to-end self-test verifying:
+/// Wave 2 (`v87.0.0`) end-to-end self-test verifying:
 /// 1. Live laptop DSDT AML `OperationRegion(ECOR, EmbeddedControl, 0, 0xFF)` + `Field` dynamic evaluation
 /// 2. Live `_BST` (`mV`, `mWh`, `soc_percent`, `est_minutes_remaining`), `_PSR`, and `_LID` across EC register mutations
 /// 3. `_TMP` / `_CRT` thermal evaluation + 5-point hysteresis PWM Fan Curve (`EcFanThermalController`)

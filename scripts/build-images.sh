@@ -206,6 +206,7 @@ echo "Building Ring-3 VM, Preemption, CoW fork, Pthread & Signal test binaries"
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/preempt_worker.c -o dist/preempt_worker.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/tcc_test.c -o dist/tcc_test.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/fork_test.c -o dist/fork_test.elf
+"${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/exec_gcc_test.c -o dist/exec_gcc_test.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie -DWMOS_HOST_MUSL user/thread_test.c -o dist/thread_test.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/sig_test.c -o dist/sig_test.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/wl_demo.c -o dist/wl_demo.elf
@@ -214,8 +215,8 @@ echo "Building Ring-3 VM, Preemption, CoW fork, Pthread & Signal test binaries"
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/oss_busybox_sql.c -o dist/wmos_sql.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/oss_posix_cert.c -o dist/oss_posix_cert.elf
 "${MUSL_GCC}" ${BASELINE_CFLAGS} -static -no-pie user/oss_unix_utils.c -o dist/oss_unix_utils.elf
-strip --strip-unneeded dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf dist/wmos_sql.elf dist/oss_posix_cert.elf dist/oss_unix_utils.elf || true
-for v37bin in dist/libwmos_math.so dist/dyn_demo.elf dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf dist/wmos_sql.elf dist/oss_posix_cert.elf dist/oss_unix_utils.elf; do
+strip --strip-unneeded dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/exec_gcc_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf dist/wmos_sql.elf dist/oss_posix_cert.elf dist/oss_unix_utils.elf || true
+for v37bin in dist/libwmos_math.so dist/dyn_demo.elf dist/vm_test.elf dist/preempt_worker.elf dist/tcc_test.elf dist/fork_test.elf dist/exec_gcc_test.elf dist/thread_test.elf dist/sig_test.elf dist/wl_demo.elf dist/linux_abi_suite.elf dist/sdk_gui_stress.elf dist/wmos_sql.elf dist/oss_posix_cert.elf dist/oss_unix_utils.elf; do
     BAD_V37_INSNS="$(objdump -d --no-show-raw-insn "${v37bin}" \
         | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
         | grep -vE '^(verr|verw)$' \
@@ -806,7 +807,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=86.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=87.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -860,7 +861,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v86.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v87.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -984,7 +985,7 @@ wasm_b64 = base64.b64encode(wasm_mvp_fib_add).decode("ascii")
 
 manifest = {
     "engine": "WMOS Native Engine v81",
-    "version": "86.0.0",
+    "version": "87.0.0",
     "label": "Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)",
     "vtx_required": False,
     "capabilities": [
@@ -1088,6 +1089,7 @@ cp dist/vm_test.elf iso_root/bin/vm_test.elf
 cp dist/preempt_worker.elf iso_root/bin/preempt_worker.elf
 cp dist/tcc_test.elf iso_root/bin/tcc_test.elf
 cp dist/fork_test.elf iso_root/bin/fork_test.elf
+cp dist/exec_gcc_test.elf iso_root/bin/exec_gcc_test.elf
 cp dist/thread_test.elf iso_root/bin/thread_test.elf
 cp dist/sig_test.elf iso_root/bin/sig_test.elf
 cp dist/wl_demo.elf iso_root/bin/wl_demo.elf
@@ -1165,6 +1167,7 @@ mcopy -i dist/wmos.img@@2M dist/vm_test.elf ::/bin/vm_test.elf
 mcopy -i dist/wmos.img@@2M dist/preempt_worker.elf ::/bin/preempt_worker.elf
 mcopy -i dist/wmos.img@@2M dist/tcc_test.elf ::/bin/tcc_test.elf
 mcopy -i dist/wmos.img@@2M dist/fork_test.elf ::/bin/fork_test.elf
+mcopy -i dist/wmos.img@@2M dist/exec_gcc_test.elf ::/bin/exec_gcc_test.elf
 mcopy -i dist/wmos.img@@2M dist/thread_test.elf ::/bin/thread_test.elf
 mcopy -i dist/wmos.img@@2M dist/sig_test.elf ::/bin/sig_test.elf
 mcopy -i dist/wmos.img@@2M dist/wl_demo.elf ::/bin/wl_demo.elf
@@ -1257,7 +1260,7 @@ ENT_OPS_OUT="$(python3 tools/wmos_enterprise_ops.py --self-test | tr '\n' ' ')"
 echo "Enterprise Ops self-test: ${ENT_OPS_OUT}"
 echo "${ENT_OPS_OUT}" | grep -qF "WMOS_ENTERPRISE_OPS_SELFTEST_PASS"
 
-# Build standard ARM64 UEFI BOOTAA64.EFI GPT+FAT32 ESP disk & El Torito 0xEF ISO (v86.0.0)
+# Build standard ARM64 UEFI BOOTAA64.EFI GPT+FAT32 ESP disk & El Torito 0xEF ISO (v87.0.0)
 if [[ -f dist/wmos-aarch64.bin && -f dist/wmos-aarch64.elf ]]; then
     python3 "${REPO_ROOT}/tools/wmos_arm64_uefi_builder.py" \
         --kernel-bin dist/wmos-aarch64.bin \
@@ -1284,6 +1287,12 @@ fi
     fi
     if [[ -f wmos-arm64.iso ]]; then
         sum_files+=(wmos-arm64.iso)
+    fi
+    if [[ -f wmos-gnu-gcc.img ]]; then
+        sum_files+=(wmos-gnu-gcc.img)
+    fi
+    if [[ -f wmos-gnu-gcc-toolchain.tar.gz ]]; then
+        sum_files+=(wmos-gnu-gcc-toolchain.tar.gz)
     fi
     sha256sum "${sum_files[@]}" > SHA256SUMS.txt
 )
