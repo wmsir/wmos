@@ -78,7 +78,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v84.0.0)");
+    serial_println!("[wmos] boot ok (v85.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -541,7 +541,7 @@ pub extern "C" fn kmain() -> ! {
         linux_boot_ok
     );
 
-    // v84.0.0 Commercial Visual Fidelity Selftest: studio 4K/FHD SOF0 JPEGs + n=4 squircle + JPEG box/chroma quality
+    // v85.0.0 Commercial Visual Fidelity Selftest: studio 4K/FHD SOF0 JPEGs + n=4 squircle + JPEG box/chroma quality
     let studio_4k = gfx::wallpaper::STUDIO_SEQUOIA_4K_JPG;
     let studio_silk = gfx::wallpaper::STUDIO_IOS18_SILK_JPG;
     let studio_sonoma = gfx::wallpaper::STUDIO_SONOMA_JPG;
@@ -629,7 +629,7 @@ pub extern "C" fn kmain() -> ! {
         png_gif_ok
     );
 
-    // v84.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
+    // v85.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
     let microvm_v2_ok = arch::chrome_microvm::microvm_v62_selftest();
     let glass_cache_ok = gfx::fb::glass_cache_selftest();
     let ttf_iso_ok = gfx::ttf::ttf_v62_selftest();
@@ -655,7 +655,7 @@ pub extern "C" fn kmain() -> ! {
         nic_hw_ok
     );
 
-    // v84.0.0 Persistent Linux MicroVM Session Selftest
+    // v85.0.0 Persistent Linux MicroVM Session Selftest
     let microvm_v63_ok = arch::chrome_microvm::microvm_v63_selftest();
     serial_println!(
         "[wmos] h14_v63 selftest {} microvm_session={}",
@@ -668,7 +668,7 @@ pub extern "C" fn kmain() -> ! {
         microvm_v63_ok
     );
 
-    // v84.0.0 Commercial OS Foundation Selftest: MicroVM NAT + Persistent Prefs + Desktop Right-Click/Assoc + Live AppStore + Crash UX
+    // v85.0.0 Commercial OS Foundation Selftest: MicroVM NAT + Persistent Prefs + Desktop Right-Click/Assoc + Live AppStore + Crash UX
     let nat_ok = arch::chrome_microvm::microvm_v64_nat_selftest();
     let prefs_ok = prefs::prefs_selftest();
     let desktop_v64_ok = gfx::desktop::desktop_v64_selftest();
@@ -998,7 +998,7 @@ pub extern "C" fn kmain() -> ! {
         let _ = prefs::load_from_disk();
     }
 
-    // v84.0.0 Deep Integration Selftest: MicroVM NAT Stats/RAM Pref + Boot Net Prefs + Box-Filter Decoders + Desktop/Finder/.wapp UX
+    // v85.0.0 Deep Integration Selftest: MicroVM NAT Stats/RAM Pref + Boot Net Prefs + Box-Filter Decoders + Desktop/Finder/.wapp UX
     let microvm_v66_ok = arch::chrome_microvm::microvm_v66_selftest();
     let net_prefs_ok = net::net_prefs_v66_selftest();
     let img_box_ok = gfx::wallpaper::image_box_v66_selftest();
@@ -1024,7 +1024,7 @@ pub extern "C" fn kmain() -> ! {
         desktop_v66_ok
     );
 
-    // v84.0.0 Apple Release-Grade UI & Micro-Interaction Selftest: Sequoia Chrome/8-Edge Resize/Cursors + 7-Slot Menu/iPadOS/iOS HIG + Desktop Zoom/Snap/Switcher/Spotlight
+    // v85.0.0 Apple Release-Grade UI & Micro-Interaction Selftest: Sequoia Chrome/8-Edge Resize/Cursors + 7-Slot Menu/iPadOS/iOS HIG + Desktop Zoom/Snap/Switcher/Spotlight
     let ui_apple_ok = gfx::ui::ui_apple_v67_selftest();
     let plugin_apple_ok = gfx::plugin::plugin_apple_v67_selftest();
     let desktop_apple_ok = gfx::desktop::desktop_apple_v67_selftest();
@@ -1047,7 +1047,7 @@ pub extern "C" fn kmain() -> ! {
         desktop_apple_ok
     );
 
-    // v84.0.0 Golden Master Daily-Driver Apps, Global Shortcuts & Multi-Surface Polish Selftest
+    // v85.0.0 Golden Master Daily-Driver Apps, Global Shortcuts & Multi-Surface Polish Selftest
     let kbd_v68_ok = drivers::keyboard::keyboard_v68_selftest();
     let daily_apps_ok = gfx::chat::daily_apps_v68_selftest();
     let input_oobe_ok = gfx::vkb::input_oobe_v68_selftest();
@@ -1073,7 +1073,7 @@ pub extern "C" fn kmain() -> ! {
         desktop_gm_ok
     );
 
-    // v84.0.0 Apple Built-In Apps Pro Suite (Calendar/Clock/Reminders, Productivity, Media/Comms, Activity Monitor) Selftest
+    // v85.0.0 Apple Built-In Apps Pro Suite (Calendar/Clock/Reminders, Productivity, Media/Comms, Activity Monitor) Selftest
     let cal_v69_ok = gfx::calendar::calendar_v69_selftest();
     let prod_v69_ok = gfx::apps::productivity_apps_v69_selftest();
     let media_v69_ok = gfx::image_editor::media_comms_v69_selftest();
@@ -1099,7 +1099,7 @@ pub extern "C" fn kmain() -> ! {
         mon_v69_ok
     );
 
-    // v84.0.0 System Default Built-In Text Editor Pro (Multi-Tab, Partial Selection, Syntax, SaveAs/Open, Shell edit/nano/vi)
+    // v85.0.0 System Default Built-In Text Editor Pro (Multi-Tab, Partial Selection, Syntax, SaveAs/Open, Shell edit/nano/vi)
     let ed_core_ok = gfx::apps::text_editor_v70_selftest();
     let ed_desk_ok = gfx::desktop::editor_v70_desktop_selftest();
     serial_println!(
@@ -1115,7 +1115,7 @@ pub extern "C" fn kmain() -> ! {
         ed_desk_ok
     );
 
-    // v84.0.0 Apple-Level Analytical SDF Icon & Micro-Glyph Craft Selftest
+    // v85.0.0 Apple-Level Analytical SDF Icon & Micro-Glyph Craft Selftest
     let sdf_v71_ok = gfx::fb::fb_sdf_v71_selftest();
     let icons_v71_ok = gfx::icons::icons_v71_selftest();
     let chrome_v71_ok = gfx::desktop::chrome_icons_v71_selftest();
@@ -1134,7 +1134,7 @@ pub extern "C" fn kmain() -> ! {
         chrome_v71_ok
     );
 
-    // v84.0.0 Full macOS & Linux Command Line Compatibility Suite Selftest
+    // v85.0.0 Full macOS & Linux Command Line Compatibility Suite Selftest
     let p_v72_ok = shell_compat::parser::parser_v72_selftest();
     let t_v72_ok = shell_compat::text_utils::text_utils_v72_selftest();
     let f_v72_ok = shell_compat::fs_utils::fs_utils_v72_selftest();
@@ -1159,7 +1159,7 @@ pub extern "C" fn kmain() -> ! {
         m_v72_ok
     );
 
-    // v84.0.0 Apple Release-Grade UI Icons, Backgrounds & Interactive UX Selftest
+    // v85.0.0 Apple Release-Grade UI Icons, Backgrounds & Interactive UX Selftest
     let ic_v73_ok = gfx::icons::icons_v73_selftest();
     let wk_v73_ok = gfx::wallpaper::wallpaper_kiosk_v73_selftest();
     let pd_v73_ok = gfx::plugin::plugin_dock_v73_selftest();
@@ -1209,7 +1209,7 @@ pub extern "C" fn kmain() -> ! {
         ai_v74_ok
     );
 
-    // v84.0.0 Wave 3 Bare-Metal Hardware Daily-Driver, Multi-Display HiDPI, USB Hotplug/UVC/Audio & Cloud/Web Parity Selftest
+    // v85.0.0 Wave 3 Bare-Metal Hardware Daily-Driver, Multi-Display HiDPI, USB Hotplug/UVC/Audio & Cloud/Web Parity Selftest
     let wb_v76_ok = drivers::wifi_hw::wifi_bt_v76_selftest();
     let dp_v76_ok = gfx::compositor_v2::hw_display_power_v76_selftest();
     let um_v76_ok = drivers::xhci::usb_media_hw_v76_selftest();
@@ -1231,7 +1231,7 @@ pub extern "C" fn kmain() -> ! {
         wc_v76_ok
     );
 
-    // v84.0.0 Chrome-Authentic Browser 2D Layout + PNG RGBA, Built-in MP3/MP4 & Clean Studio Assets Selftest
+    // v85.0.0 Chrome-Authentic Browser 2D Layout + PNG RGBA, Built-in MP3/MP4 & Clean Studio Assets Selftest
     let css_v77_ok = gfx::web_engine::browser_css_v77_selftest();
     let chrome_v77_ok = gfx::browser::browser_chrome_v77_selftest();
     let media_v77_ok = gfx::player::media_builtin_v77_selftest();
@@ -1278,7 +1278,7 @@ pub extern "C" fn kmain() -> ! {
         ha_v78_ok
     );
 
-    // v84.0.0 Wave 2 Bare-Metal Silicon Display (Intel Xe/AMD DCN VSync + HW Cursor + DP/CEA-861 HPD),
+    // v85.0.0 Wave 2 Bare-Metal Silicon Display (Intel Xe/AMD DCN VSync + HW Cursor + DP/CEA-861 HPD),
     // Wi-Fi/BT DMA Firmware & WPA2/WPA3 4-Way EAPOL, and Real Laptop DSDT AML + S3 VRAM Shadow Vault Selftest
     let gpu_v79_ok = gfx::compositor_v2::gpu_vsync_hpd_v79_selftest();
     let wf_v79_ok = drivers::wifi_hw::wifi_dma_fw_v79_selftest();
@@ -1298,7 +1298,7 @@ pub extern "C" fn kmain() -> ! {
         ec_v79_ok
     );
 
-    // v84.0.0 Wave 3 Linux ABI (io_uring/inotify/SCM_RIGHTS+memfd/AF_NETLINK), Cross-Ecosystem Win64 PE32+ & Android APK/DEX VM,
+    // v85.0.0 Wave 3 Linux ABI (io_uring/inotify/SCM_RIGHTS+memfd/AF_NETLINK), Cross-Ecosystem Win64 PE32+ & Android APK/DEX VM,
     // Real Internet Protocol Apps (SMTP/IMAP4rev1, CalDAV/.ics, Open-Meteo, OSM Tiles, Multi-Account Chat), and NTFS/JBD2 Power-Loss Hardening
     let abi_v80_ok = arch::syscall::linux_abi_v80_selftest();
     let pe_v80_ok = user::pe_apk::pe_apk_container_v80_selftest();
@@ -1342,7 +1342,7 @@ pub extern "C" fn kmain() -> ! {
         web_v81_ok
     );
 
-    // v84.0.0 Wave 2: Bare-Metal Intel Xe GuC / AMD RDNA PM4 3D Ring + SPIR-V Q16 Shader + DMA-BUF Zero-Copy,
+    // v85.0.0 Wave 2: Bare-Metal Intel Xe GuC / AMD RDNA PM4 3D Ring + SPIR-V Q16 Shader + DMA-BUF Zero-Copy,
     // 4K60 VA-API QuickSync/VCN + Pure-Integer HEVC/AV1/HDR10 Scanline Pipeline, Built-In WMFWBND1 Firmware + OEM BIOS AML _OSI/LPS0,
     // and USB 3.x 1080p Isochronous UVC 1.5 Camera + RFC 8010/8011 IPP/2.0 AirPrint/CUPS Driverless Printing
     let gpu3d_v82_ok = gfx::compositor_v2::gpu_3d_spirv_dmabuf_v82_selftest();
@@ -1366,7 +1366,7 @@ pub extern "C" fn kmain() -> ! {
         uvc_v82_ok
     );
 
-    // v84.0.0 Wave 3: Linux glibc/musl PT_INTERP Sysroot + Ring-3 W^X vDSO + Binary Wayland wl_shm/xdg_wm_base Compositor,
+    // v85.0.0 Wave 3: Linux glibc/musl PT_INTERP Sysroot + Ring-3 W^X vDSO + Binary Wayland wl_shm/xdg_wm_base Compositor,
     // Deep Win64 Wine Multi-DLL (GS TEB/PEB + NTDLL/Registry/USER32/GDI32 + D3D11/DXGI Q16 3D) & Android ART .oat / Binder IPC / SurfaceFlinger Canvas,
     // Multi-Core Lockless Epoch-RCU / SeqLock / Per-CPU Magazines / RCU VFS Dentry Cache / MSI-X IrqWaitQueue,
     // and Cross-Arch wmos-core 24-App Commercial Application Suite Unification
@@ -1414,6 +1414,30 @@ pub extern "C" fn kmain() -> ! {
         xplat_v84_ok,
         booth_v84_ok,
         ipp_v84_ok
+    );
+
+    // v85.0.0 Wave 2: Ring-3 FXSAVE64/FXRSTOR64 + shared musl runtime, Win64 GS/ABI/UNWIND +
+    // Android AXML/ARSC/Dalvik exceptions, IA32_PAT WC framebuffer fast path, and xHCI
+    // USBLEGSUP handoff + 3-tier USB Hub enumeration
+    let r3fx_v85_ok = user::r3sched::ring3_fxsave_musl_v85_selftest();
+    let win_axml_v85_ok = user::pe_apk::win64_abi_android_axml_v85_selftest();
+    let pat_wc_v85_ok = mem::vmm::pat_wc_fb_v85_selftest();
+    let xhci_hub_v85_ok = drivers::xhci::xhci_handoff_hub_v85_selftest();
+    serial_println!(
+        "[wmos] h34_v85 selftest {} ring3_fxsave={} win64_axml={} pat_wc={} xhci_hub={}",
+        if r3fx_v85_ok && win_axml_v85_ok && pat_wc_v85_ok && xhci_hub_v85_ok { "ok" } else { "fail" },
+        if r3fx_v85_ok { "ok" } else { "fail" },
+        if win_axml_v85_ok { "ok" } else { "fail" },
+        if pat_wc_v85_ok { "ok" } else { "fail" },
+        if xhci_hub_v85_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        r3fx_v85_ok && win_axml_v85_ok && pat_wc_v85_ok && xhci_hub_v85_ok,
+        "h34_v85 selftest failed (ring3_fxsave={} win64_axml={} pat_wc={} xhci_hub={})",
+        r3fx_v85_ok,
+        win_axml_v85_ok,
+        pat_wc_v85_ok,
+        xhci_hub_v85_ok
     );
 
     net::httpd::init();

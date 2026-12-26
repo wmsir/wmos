@@ -1331,3 +1331,388 @@ pub fn winpe_selftest() -> bool {
 
     true
 }
+
+// ============================================================================
+// v85.0.0: Win64 GS_BASE TEB Guard, MS-x64 <-> SysV Trampoline & .pdata/.xdata
+// ============================================================================
+
+/// x86_64 MSR holding the active `GS` segment base address (`IA32_GS_BASE`).
+pub const IA32_GS_BASE: u32 = 0xC000_0101;
+/// x86_64 MSR holding the swapped kernel `GS` segment base (`IA32_KERNEL_GS_BASE`).
+pub const IA32_KERNEL_GS_BASE: u32 = 0xC000_0102;
+/// PE32+ DataDirectory index for the Exception Table (`.pdata`).
+const DATA_DIR_EXCEPTION_INDEX: usize = 3;
+/// Size in bytes of one PE32+ `RUNTIME_FUNCTION` entry (`Begin`, `End`, `UnwindData`).
+const RUNTIME_FUNCTION_SIZE: usize = 12;
+/// Maximum number of `.pdata` entries parsed from a single PE32+ image.
+const MAX_PDATA_ENTRIES: usize = 16_384;
+/// Minimum required home/shadow space bytes for Microsoft x64 ABI calls.
+pub const MSX64_SHADOW_SPACE_BYTES: usize = 32;
+
+/// Software-shadowed guard for Win64 `TEB` `GS_BASE` transitions.
+///
+/// Validates 48-bit canonical user-space addresses before updating shadow MSR
+/// state, ensuring bogus non-canonical bases are never applied to hardware MSRs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Win64GsBaseGuard {
+    saved_gs_base: u64,
+    saved_kernel_gs_base: u64,
+    active_gs_base: u64,
+    active_kernel_gs_base: u64,
+    entered: bool,
+}
+
+impl Win64GsBaseGuard {
+    /// Creates a new guard initialized with the caller's shadow `GS_BASE` and
+    /// `KERNEL_GS_BASE` MSR values.
+    #[allow(dead_code)]
+    pub const fn new(initial_gs_base: u64, initial_kernel_gs_base: u64) -> Self {
+        Self {
+            saved_gs_base: initial_gs_base,
+            saved_kernel_gs_base: initial_kernel_gs_base,
+            active_gs_base: initial_gs_base,
+            active_kernel_gs_base: initial_kernel_gs_base,
+            entered: false,
+        }
+    }
+
+    /// Returns `true` when `va` is a 48-bit sign-extended canonical x86_64 virtual address.
+    #[allow(dead_code)]
+    pub const fn is_canonical_va(va: u64) -> bool {
+        let top = va >> 47;
+        top == 0 || top == 0x1_FFFF
+    }
+
+    /// Returns `true` when `teb_va` is a non-zero, 16-byte aligned canonical user-space VA.
+    #[allow(dead_code)]
+    pub const fn is_valid_user_teb(teb_va: u64) -> bool {
+        teb_va != 0 && (teb_va & 0xF) == 0 && (teb_va >> 47) == 0
+    }
+
+    /// Enters a Win64 TEB context by saving the prior shadow `IA32_GS_BASE` and
+    /// installing `teb_va` after strict canonical user-space validation.
+    #[allow(dead_code)]
+    pub fn enter_win64_teb(&mut self, teb_va: u64) -> Result<u64, &'static str> {
+        if self.entered {
+            return Err("Win64 GS_BASE guard already active");
+        }
+        if !Self::is_canonical_va(teb_va) {
+            return Err("Win64 TEB address is non-canonical");
+        }
+        if !Self::is_valid_user_teb(teb_va) {
+            return Err("Win64 TEB address must be non-zero, 16-byte aligned user VA");
+        }
+        self.saved_gs_base = self.active_gs_base;
+        self.saved_kernel_gs_base = self.active_kernel_gs_base;
+        self.active_gs_base = teb_va;
+        self.entered = true;
+        Ok(self.saved_gs_base)
+    }
+
+    /// Restores the saved shadow `IA32_GS_BASE` and `IA32_KERNEL_GS_BASE` state.
+    #[allow(dead_code)]
+    pub fn leave_win64_teb(&mut self) -> Result<u64, &'static str> {
+        if !self.entered {
+            return Err("Win64 GS_BASE guard is not active");
+        }
+        self.active_gs_base = self.saved_gs_base;
+        self.active_kernel_gs_base = self.saved_kernel_gs_base;
+        self.entered = false;
+        Ok(self.active_gs_base)
+    }
+
+    /// Returns the currently active shadow `IA32_GS_BASE` value.
+    #[allow(dead_code)]
+    pub const fn active_gs_base(&self) -> u64 {
+        self.active_gs_base
+    }
+
+    /// Returns the saved outer `IA32_GS_BASE` value.
+    #[allow(dead_code)]
+    pub const fn saved_gs_base(&self) -> u64 {
+        self.saved_gs_base
+    }
+
+    /// Returns the saved outer `IA32_KERNEL_GS_BASE` value.
+    #[allow(dead_code)]
+    pub const fn saved_kernel_gs_base(&self) -> u64 {
+        self.saved_kernel_gs_base
+    }
+
+    /// Returns `true` while a Win64 TEB context is active on this guard.
+    #[allow(dead_code)]
+    pub const fn is_active(&self) -> bool {
+        self.entered
+    }
+}
+
+impl Drop for Win64GsBaseGuard {
+    fn drop(&mut self) {
+        if self.entered {
+            self.active_gs_base = self.saved_gs_base;
+            self.active_kernel_gs_base = self.saved_kernel_gs_base;
+            self.entered = false;
+        }
+    }
+}
+
+/// Incoming Microsoft x64 ABI argument snapshot (`RCX, RDX, R8, R9` + stack slots).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Msx64CallFrame {
+    pub rcx: u64,
+    pub rdx: u64,
+    pub r8: u64,
+    pub r9: u64,
+    pub stack_arg5: u64,
+    pub stack_arg6: u64,
+    pub shadow_space_bytes: usize,
+}
+
+/// Translated System V AMD64 ABI register snapshot (`RDI, RSI, RDX, RCX, R8, R9`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SysvCallFrame {
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rdx: u64,
+    pub rcx: u64,
+    pub r8: u64,
+    pub r9: u64,
+    pub stack_aligned_16: bool,
+}
+
+/// Translates up to 6 integer/pointer arguments from Microsoft x64 calling convention
+/// (`RCX, RDX, R8, R9, [RSP+0x28], [RSP+0x30]`) to System V AMD64 (`RDI, RSI, RDX, RCX, R8, R9`).
+#[allow(dead_code)]
+pub fn marshal_msx64_to_sysv(ms: &Msx64CallFrame) -> Result<SysvCallFrame, &'static str> {
+    if ms.shadow_space_bytes < MSX64_SHADOW_SPACE_BYTES {
+        return Err("MS-x64 call frame requires at least 32 bytes of shadow space");
+    }
+    Ok(SysvCallFrame {
+        rdi: ms.rcx,
+        rsi: ms.rdx,
+        rdx: ms.r8,
+        rcx: ms.r9,
+        r8: ms.stack_arg5,
+        r9: ms.stack_arg6,
+        stack_aligned_16: true,
+    })
+}
+
+/// Emits x86_64 machine-code thunk bytes translating a Microsoft x64 call
+/// (`RCX, RDX, R8, R9` + 32-byte shadow space + stack args 5/6) into a System V AMD64
+/// call (`RDI, RSI, RDX, RCX, R8, R9`) targeting `target_sysv_addr`.
+///
+/// Preserves MS-x64 callee-saved `RDI` and `RSI`, keeps `RSP` 16-byte aligned at
+/// `call rax` (`entry RSP = 16n-8`, minus `push rdi`/`push rsi`/`sub rsp, 8` = `16n-32`),
+/// and returns the SysV `RAX` return value directly to the caller.
+#[allow(dead_code)]
+pub fn emit_msx64_to_sysv_trampoline(target_sysv_addr: u64, arg_count: usize) -> Vec<u8> {
+    let mut code = Vec::with_capacity(48);
+
+    // Prologue: save MS-x64 non-volatile RDI/RSI and align RSP to 16 bytes.
+    code.push(0x57); // push rdi
+    code.push(0x56); // push rsi
+    code.extend_from_slice(&[0x48, 0x83, 0xEC, 0x08]); // sub rsp, 0x08
+
+    // Total displacement below entry RSP is 0x18 (24 bytes), so:
+    //   MS-x64 arg5 [entry_rsp + 0x28] -> [rsp + 0x40]
+    //   MS-x64 arg6 [entry_rsp + 0x30] -> [rsp + 0x48]
+    if arg_count >= 1 {
+        code.extend_from_slice(&[0x48, 0x89, 0xCF]); // mov rdi, rcx
+    }
+    if arg_count >= 2 {
+        code.extend_from_slice(&[0x48, 0x89, 0xD6]); // mov rsi, rdx
+    }
+    if arg_count >= 3 {
+        code.extend_from_slice(&[0x4C, 0x89, 0xC2]); // mov rdx, r8
+    }
+    if arg_count >= 4 {
+        code.extend_from_slice(&[0x4C, 0x89, 0xC9]); // mov rcx, r9
+    }
+    if arg_count >= 5 {
+        code.extend_from_slice(&[0x4C, 0x8B, 0x44, 0x24, 0x40]); // mov r8, [rsp + 0x40]
+    }
+    if arg_count >= 6 {
+        code.extend_from_slice(&[0x4C, 0x8B, 0x4C, 0x24, 0x48]); // mov r9, [rsp + 0x48]
+    }
+
+    // mov rax, imm64; call rax
+    code.extend_from_slice(&[0x48, 0xB8]);
+    code.extend_from_slice(&target_sysv_addr.to_le_bytes());
+    code.extend_from_slice(&[0xFF, 0xD0]); // call rax
+
+    // Epilogue: restore stack alignment and callee-saved RSI/RDI.
+    code.extend_from_slice(&[0x48, 0x83, 0xC4, 0x08]); // add rsp, 0x08
+    code.push(0x5E); // pop rsi
+    code.push(0x5F); // pop rdi
+    code.push(0xC3); // ret
+
+    code
+}
+
+/// Decoded PE32+ `.xdata` `UNWIND_CODE` slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeUnwindCode {
+    pub code_offset: u8,
+    pub unwind_op: u8,
+    pub op_info: u8,
+    pub raw: u16,
+}
+
+/// Decoded PE32+ `.xdata` `UNWIND_INFO` structure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeUnwindInfo {
+    pub version: u8,
+    pub flags: u8,
+    pub size_of_prolog: u8,
+    pub count_of_codes: u8,
+    pub frame_register: u8,
+    pub frame_offset: u8,
+    pub codes: Vec<PeUnwindCode>,
+}
+
+/// Decoded PE32+ `.pdata` `RUNTIME_FUNCTION` entry paired with its resolved `.xdata` `UNWIND_INFO`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeRuntimeFunction {
+    pub begin_address: u32,
+    pub end_address: u32,
+    pub unwind_data_rva: u32,
+    pub unwind_info: PeUnwindInfo,
+}
+
+/// Parses PE32+ DataDirectory `[3]` (`.pdata` `RUNTIME_FUNCTION` array) and resolves each
+/// entry's `.xdata` `UNWIND_INFO` header and `UNWIND_CODE` slots with strict bounds checks.
+#[allow(dead_code)]
+pub fn parse_pe_pdata_xdata(pe_bytes: &[u8]) -> Result<Vec<PeRuntimeFunction>, &'static str> {
+    let pe = Pe32PlusImage::parse(pe_bytes).map_err(PeError::as_str)?;
+
+    let lfanew = read_u32_le(pe_bytes, 0x3C).ok_or("Truncated PE e_lfanew")? as usize;
+    let coff_off = lfanew
+        .checked_add(4)
+        .ok_or("PE COFF header offset overflow")?;
+    let opt_hdr_size = read_u16_le(pe_bytes, coff_off + 16)
+        .ok_or("Truncated PE SizeOfOptionalHeader")? as usize;
+    let opt_off = coff_off
+        .checked_add(COFF_HEADER_SIZE)
+        .ok_or("PE OptionalHeader offset overflow")?;
+    let num_rva_and_sizes = read_u32_le(pe_bytes, opt_off + 108)
+        .ok_or("Truncated PE NumberOfRvaAndSizes")? as usize;
+    let max_dirs = (opt_hdr_size.saturating_sub(OPT_HEADER64_FIXED_SIZE)) / DATA_DIR_ENTRY_SIZE;
+    let effective_dirs = num_rva_and_sizes.min(max_dirs).min(16);
+
+    if effective_dirs <= DATA_DIR_EXCEPTION_INDEX {
+        return Ok(Vec::new());
+    }
+
+    let dir_off = opt_off + OPT_HEADER64_FIXED_SIZE + DATA_DIR_EXCEPTION_INDEX * DATA_DIR_ENTRY_SIZE;
+    let pdata_rva = read_u32_le(pe_bytes, dir_off).ok_or("Truncated PE exception directory RVA")?;
+    let pdata_size =
+        read_u32_le(pe_bytes, dir_off + 4).ok_or("Truncated PE exception directory size")?;
+    if pdata_rva == 0 || pdata_size == 0 {
+        return Ok(Vec::new());
+    }
+    let pdata_size_usize = pdata_size as usize;
+    if (pdata_size_usize % RUNTIME_FUNCTION_SIZE) != 0 {
+        return Err("PE .pdata size is not a multiple of 12-byte RUNTIME_FUNCTION");
+    }
+    let entry_count = pdata_size_usize / RUNTIME_FUNCTION_SIZE;
+    if entry_count > MAX_PDATA_ENTRIES {
+        return Err("PE .pdata entry count exceeds parser limit");
+    }
+
+    let pdata_off = pe
+        .rva_to_file_offset(pdata_rva, pe_bytes.len())
+        .ok_or("PE .pdata RVA does not map to any section")?;
+    let pdata_end = pdata_off
+        .checked_add(pdata_size_usize)
+        .ok_or("PE .pdata file offset overflow")?;
+    if pdata_end > pe_bytes.len() {
+        return Err("PE .pdata section truncated");
+    }
+
+    let mut functions = Vec::with_capacity(entry_count);
+    for idx in 0..entry_count {
+        let entry_off = pdata_off + idx * RUNTIME_FUNCTION_SIZE;
+        let begin_address =
+            read_u32_le(pe_bytes, entry_off).ok_or("Truncated .pdata BeginAddress")?;
+        let end_address =
+            read_u32_le(pe_bytes, entry_off + 4).ok_or("Truncated .pdata EndAddress")?;
+        let unwind_data_rva =
+            read_u32_le(pe_bytes, entry_off + 8).ok_or("Truncated .pdata UnwindData")?;
+
+        if begin_address == 0 && end_address == 0 && unwind_data_rva == 0 {
+            continue;
+        }
+        if begin_address >= end_address {
+            return Err("PE .pdata RUNTIME_FUNCTION BeginAddress >= EndAddress");
+        }
+        let target_rva = unwind_data_rva & !1u32;
+        if target_rva == 0 {
+            return Err("PE .pdata RUNTIME_FUNCTION missing UnwindData RVA");
+        }
+
+        let xdata_off = pe
+            .rva_to_file_offset(target_rva, pe_bytes.len())
+            .ok_or("PE .xdata UNWIND_INFO RVA does not map to any section")?;
+        let hdr_end = xdata_off
+            .checked_add(4)
+            .ok_or("PE .xdata UNWIND_INFO offset overflow")?;
+        if hdr_end > pe_bytes.len() {
+            return Err("PE .xdata UNWIND_INFO header truncated");
+        }
+
+        let ver_flags = pe_bytes[xdata_off];
+        let version = ver_flags & 0x07;
+        let flags = (ver_flags >> 3) & 0x1F;
+        let size_of_prolog = pe_bytes[xdata_off + 1];
+        let count_of_codes = pe_bytes[xdata_off + 2];
+        let frame_byte = pe_bytes[xdata_off + 3];
+        let frame_register = frame_byte & 0x0F;
+        let frame_offset = (frame_byte >> 4) & 0x0F;
+
+        if version != 1 && version != 2 {
+            return Err("PE .xdata unsupported UNWIND_INFO version");
+        }
+
+        let codes_bytes = (count_of_codes as usize)
+            .checked_mul(2)
+            .ok_or("PE .xdata UNWIND_CODE size overflow")?;
+        let codes_end = hdr_end
+            .checked_add(codes_bytes)
+            .ok_or("PE .xdata UNWIND_CODE offset overflow")?;
+        if codes_end > pe_bytes.len() {
+            return Err("PE .xdata UNWIND_CODE array truncated");
+        }
+
+        let mut codes = Vec::with_capacity(count_of_codes as usize);
+        for c_idx in 0..(count_of_codes as usize) {
+            let c_off = hdr_end + c_idx * 2;
+            let code_offset = pe_bytes[c_off];
+            let op_byte = pe_bytes[c_off + 1];
+            let raw = u16::from_le_bytes([code_offset, op_byte]);
+            codes.push(PeUnwindCode {
+                code_offset,
+                unwind_op: op_byte & 0x0F,
+                op_info: (op_byte >> 4) & 0x0F,
+                raw,
+            });
+        }
+
+        functions.push(PeRuntimeFunction {
+            begin_address,
+            end_address,
+            unwind_data_rva,
+            unwind_info: PeUnwindInfo {
+                version,
+                flags,
+                size_of_prolog,
+                count_of_codes,
+                frame_register,
+                frame_offset,
+                codes,
+            },
+        });
+    }
+
+    Ok(functions)
+}

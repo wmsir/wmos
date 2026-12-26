@@ -1,4 +1,4 @@
-//! Wave 2 (`v84.0.0`) Native RFC 8010/8011 IPP/2.0 (AirPrint / CUPS Driverless Network & USB Printing)
+//! Wave 2 (`v85.0.0`) Native RFC 8010/8011 IPP/2.0 (AirPrint / CUPS Driverless Network & USB Printing)
 //! Subsystem (`net/ipp_cups.rs`).
 //!
 //! Implements:
@@ -2224,7 +2224,7 @@ pub fn with_global_spooler<R>(f: impl FnOnce(&mut CupsPrintSpooler) -> R) -> R {
 }
 
 // ============================================================================
-// 5. Wave 2 (`v84.0.0`) Combined UVC 1080p Isochronous + IPP/2.0 AirPrint/CUPS Self-Test
+// 5. Wave 2 (`v85.0.0`) Combined UVC 1080p Isochronous + IPP/2.0 AirPrint/CUPS Self-Test
 // ============================================================================
 
 fn build_synthetic_mdns_airprint_packet() -> Vec<u8> {
@@ -2295,7 +2295,7 @@ fn build_synthetic_mdns_airprint_packet() -> Vec<u8> {
     pkt
 }
 
-/// Wave 2 (`v84.0.0`) Self-Test verifying:
+/// Wave 2 (`v85.0.0`) Self-Test verifying:
 /// 1. `uvc_cam::uvc_isoc_1080p_v82_selftest()` (UVC 1.5 48B Probe/Commit, multi-packet `FID`/`EOF`/`PTS`/`SCR`
 ///    `1920x1080` MJPEG reassembly & decode, `ERR` corrupt-frame drop, CT/PU controls).
 /// 2. RFC 8010/8011 Binary IPP/2.0 `Get-Printer-Attributes`, `Validate-Job`, `Print-Job`,
@@ -2534,7 +2534,7 @@ pub fn uvc1080_ipp_print_v82_selftest() -> bool {
 }
 
 // ============================================================================
-// 6. Wave 1 (`v84.0.0`) Live TCP `:631` HTTP/1.1 IPP/2.0 & Persistent Spool Queue
+// 6. Wave 1 (`v85.0.0`) Live TCP `:631` HTTP/1.1 IPP/2.0 & Persistent Spool Queue
 // ============================================================================
 
 static NEXT_CUPS_SPOOL_ID: AtomicU32 = AtomicU32::new(1);
@@ -2982,7 +2982,7 @@ pub fn submit_ipp_job_tcp(
     }
 }
 
-/// Wave 1 (`v84.0.0`) Boot Self-Test verifying:
+/// Wave 1 (`v85.0.0`) Boot Self-Test verifying:
 /// 1. `build_http_ipp_post_request` formats valid HTTP/1.1 `POST /ipp/print` with
 ///    `Content-Type: application/ipp` and exact `Content-Length`.
 /// 2. `parse_http_ipp_response` decodes `HTTP/1.1 200 OK` + IPP/2.0 `0x0000` (`job-id = 42`,

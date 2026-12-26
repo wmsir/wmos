@@ -1363,7 +1363,7 @@ pub fn render_preset_swatch(fb: &mut Framebuffer, preset: &str, x: usize, y: usi
     draw_sequoia_aurora_rect(fb, x, y, w, h, 5);
 }
 
-/// Self-test verifying `v84.0.0` studio photographic preset thumbnail decode & caching.
+/// Self-test verifying `v85.0.0` studio photographic preset thumbnail decode & caching.
 pub fn gallery_thumb_selftest() -> bool {
     match jpeg::decode_jpeg_to_dims(STUDIO_OCEAN_JPG, 96, 54) {
         Ok(im) => im.width == 96 && im.height == 54 && im.pixels.len() == 96 * 54,
@@ -1371,7 +1371,7 @@ pub fn gallery_thumb_selftest() -> bool {
     }
 }
 
-/// Self-test verifying `v84.0.0` pure-integer area/box downsampling in PNG, GIF, and BMP decoders
+/// Self-test verifying `v85.0.0` pure-integer area/box downsampling in PNG, GIF, and BMP decoders
 /// (16x16 high-contrast 220/36 checkerboard -> 8x8 averages cleanly to mid-gray `96..=160`).
 #[allow(dead_code)]
 pub fn image_box_v66_selftest() -> bool {
@@ -1689,7 +1689,7 @@ pub fn draw_album_art_thumb(
     true
 }
 
-/// Self-test verifying `v84.0.0` protective scrim, cached album-art thumbnail, Kiosk luxury
+/// Self-test verifying `v85.0.0` protective scrim, cached album-art thumbnail, Kiosk luxury
 /// layout & luminance uniformity, and Media Player segmented control / Unicode ellipsis polish.
 #[allow(dead_code)]
 pub fn wallpaper_kiosk_v73_selftest() -> bool {
@@ -1853,7 +1853,7 @@ fn parse_jpeg_sof0_dims(bytes: &[u8]) -> Option<(u16, u16)> {
     dims
 }
 
-/// Self-test verifying `v84.0.0` Clean Studio Photo System:
+/// Self-test verifying `v85.0.0` Clean Studio Photo System:
 /// - Zero crude/dithered/low-res/duplicate pictures exist in `home/wmos/Pictures/`
 /// - All 6 crisp Full-HD / 4K UHD Baseline SOF0 studio `.jpg` masters exist and are `>= 1920px` wide
 #[allow(dead_code)]

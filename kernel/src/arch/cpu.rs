@@ -3,8 +3,16 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
 const IA32_EFER: u32 = 0xC000_0080;
 const EFER_NXE: u64 = 1 << 11;
+const CR0_MP: u64 = 1 << 1;
+const CR0_EM: u64 = 1 << 2;
+const CR0_TS: u64 = 1 << 3;
+const CR0_NE: u64 = 1 << 5;
+const CR4_OSFXSR: u64 = 1 << 9;
+const CR4_OSXMMEXCPT: u64 = 1 << 10;
 const CR4_SMEP: u64 = 1 << 20;
 const CR4_SMAP: u64 = 1 << 21;
+const CPUID1_EDX_FXSR: u32 = 1 << 24;
+const CPUID1_EDX_SSE: u32 = 1 << 25;
 const RFLAGS_AC: u64 = 1 << 18;
 const KASLR_BITS: u8 = 28;
 const KASLR_PAGE_MASK: u64 = (1u64 << KASLR_BITS) - 1;
@@ -14,8 +22,149 @@ static SMEP_ENABLED: AtomicBool = AtomicBool::new(false);
 static SMAP_HW: AtomicBool = AtomicBool::new(false);
 static SMAP_ENABLED: AtomicBool = AtomicBool::new(false);
 static UMIP_HW: AtomicBool = AtomicBool::new(false);
+static FXSAVE_ENABLED: AtomicBool = AtomicBool::new(false);
 static KASLR_SLIDE: AtomicU64 = AtomicU64::new(0);
 static KASLR_ENTROPY_BITS: AtomicU8 = AtomicU8::new(0);
+
+/// 16-byte-aligned 512-byte x86-64 `FXSAVE64`/`FXRSTOR64` SIMD/FPU context buffer
+/// used for strict per-process and per-thread Ring-3 register isolation.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct Ring3FxSaveArea(pub [u8; 512]);
+
+impl Default for Ring3FxSaveArea {
+    fn default() -> Self {
+        Self::default_user_state()
+    }
+}
+
+impl Ring3FxSaveArea {
+    /// Initializes a clean x86-64 Ring-3 FPU/SSE context (`FCW = 0x037F`, `MXCSR = 0x1F80`).
+    pub const fn default_user_state() -> Self {
+        let mut buf = [0u8; 512];
+        // x87 FPU Control Word (offset 0..2): 0x037F (all exceptions masked, default precision).
+        buf[0] = 0x7F;
+        buf[1] = 0x03;
+        // MXCSR (offset 24..28): 0x1F80 (all SIMD exceptions masked, round to nearest).
+        buf[24] = 0x80;
+        buf[25] = 0x1F;
+        Self(buf)
+    }
+
+    /// Reads the saved x87 FPU control word (`FCW`, offset `0..2`).
+    #[allow(dead_code)]
+    pub const fn fcw(&self) -> u16 {
+        u16::from_le_bytes([self.0[0], self.0[1]])
+    }
+
+    /// Reads the saved SIMD control/status register (`MXCSR`, offset `24..28`).
+    #[allow(dead_code)]
+    pub const fn mxcsr(&self) -> u32 {
+        u32::from_le_bytes([self.0[24], self.0[25], self.0[26], self.0[27]])
+    }
+
+    /// Reads `XMM{reg_idx}` (`0..16`) as a little-endian `u128` from offset `160 + reg_idx * 16`.
+    #[allow(dead_code)]
+    pub fn get_xmm_u128(&self, reg_idx: usize) -> Option<u128> {
+        if reg_idx >= 16 {
+            return None;
+        }
+        let off = 160 + reg_idx * 16;
+        let bytes: [u8; 16] = self.0[off..off + 16].try_into().ok()?;
+        Some(u128::from_le_bytes(bytes))
+    }
+
+    /// Writes `XMM{reg_idx}` (`0..16`) as a little-endian `u128` at offset `160 + reg_idx * 16`.
+    #[allow(dead_code)]
+    pub fn set_xmm_u128(&mut self, reg_idx: usize, val: u128) -> bool {
+        if reg_idx >= 16 {
+            return false;
+        }
+        let off = 160 + reg_idx * 16;
+        self.0[off..off + 16].copy_from_slice(&val.to_le_bytes());
+        true
+    }
+}
+
+/// Probes `CPUID.1:EDX` for `FXSR` (bit 24) and `SSE` (bit 25) and enables `CR0`/`CR4`
+/// bits required to execute `fxsave64`, `fxrstor64`, and Ring-3 SSE instructions safely.
+pub fn enable_user_fxsave_sse() -> bool {
+    let (max_std, _, _, _) = cpuid_raw(0, 0);
+    if max_std < 1 {
+        FXSAVE_ENABLED.store(false, Ordering::Release);
+        return false;
+    }
+    let (_, _, _, edx) = cpuid_raw(1, 0);
+    if (edx & (CPUID1_EDX_FXSR | CPUID1_EDX_SSE)) != (CPUID1_EDX_FXSR | CPUID1_EDX_SSE) {
+        FXSAVE_ENABLED.store(false, Ordering::Release);
+        return false;
+    }
+    unsafe {
+        let mut cr0: u64;
+        asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+        cr0 &= !(CR0_EM | CR0_TS);
+        cr0 |= CR0_MP | CR0_NE;
+        asm!("mov cr0, {}", in(reg) cr0, options(nomem, nostack, preserves_flags));
+
+        let mut cr4: u64;
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+        cr4 |= CR4_OSFXSR | CR4_OSXMMEXCPT;
+        asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack, preserves_flags));
+    }
+    FXSAVE_ENABLED.store(true, Ordering::Release);
+    true
+}
+
+#[inline]
+fn ensure_fx_ready() {
+    unsafe {
+        let mut cr0: u64;
+        asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
+        if (cr0 & (CR0_EM | CR0_TS)) != 0 || (cr0 & CR0_MP) == 0 {
+            cr0 &= !(CR0_EM | CR0_TS);
+            cr0 |= CR0_MP | CR0_NE;
+            asm!("mov cr0, {}", in(reg) cr0, options(nomem, nostack, preserves_flags));
+        }
+    }
+}
+
+/// Saves the current CPU x87/MMX/XMM/MXCSR state into `area` using `fxsave64`.
+pub fn fxsave64_to(area: &mut Ring3FxSaveArea) {
+    assert!(
+        (area.0.as_ptr() as usize) & 0xF == 0,
+        "Ring3FxSaveArea must be 16-byte aligned for fxsave64"
+    );
+    if !FXSAVE_ENABLED.load(Ordering::Acquire) && !enable_user_fxsave_sse() {
+        return;
+    }
+    ensure_fx_ready();
+    unsafe {
+        asm!(
+            "fxsave64 [{ptr}]",
+            ptr = in(reg) area.0.as_mut_ptr(),
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+/// Restores CPU x87/MMX/XMM/MXCSR state from `area` using `fxrstor64`.
+pub fn fxrstor64_from(area: &Ring3FxSaveArea) {
+    assert!(
+        (area.0.as_ptr() as usize) & 0xF == 0,
+        "Ring3FxSaveArea must be 16-byte aligned for fxrstor64"
+    );
+    if !FXSAVE_ENABLED.load(Ordering::Acquire) && !enable_user_fxsave_sse() {
+        return;
+    }
+    ensure_fx_ready();
+    unsafe {
+        asm!(
+            "fxrstor64 [{ptr}]",
+            ptr = in(reg) area.0.as_ptr(),
+            options(nostack, preserves_flags)
+        );
+    }
+}
 
 /// Hardware CPU privilege & memory-execution hardening state.
 #[derive(Clone, Copy)]

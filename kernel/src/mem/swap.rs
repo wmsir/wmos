@@ -590,7 +590,7 @@ pub fn self_test() -> Result<(usize, u32), &'static str> {
 }
 
 // ============================================================================
-// v84.0.0 Pillar 1b: 4 GiB Two-Level Sparse Swap Table & Compressed ZswapPool
+// v85.0.0 Pillar 1b: 4 GiB Two-Level Sparse Swap Table & Compressed ZswapPool
 // ============================================================================
 
 /// Virtual swap slot capacity of the 2-level sparse radix directory (`1,048,576 × 4 KiB = 4 GiB`).
@@ -1911,7 +1911,7 @@ fn fill_incompressible_high_entropy_page(seed: u64, buf: &mut [u8; SWAP_PAGE_SIZ
     }
 }
 
-/// Runs the v84.0.0 4 GiB Two-Level Sparse Swap & `ZswapPool` self-test suite:
+/// Runs the v85.0.0 4 GiB Two-Level Sparse Swap & `ZswapPool` self-test suite:
 /// - Verifies empty 4 GiB (`1,048,576`-slot) directory consumes `< 8 KiB` RAM (`~2 KiB` L1 table);
 /// - Verifies pure-integer `WZR1` 4 KiB compression (`64..2048 B` slabs, `>= 3x` ratio) &
 ///   bit-exact decompression across zero, sparse, and structured code/struct pages;

@@ -1948,7 +1948,7 @@ pub fn hw_display_power_v76_selftest() -> bool {
 }
 
 // ============================================================================
-// Tear-Free VSync Pacer, Hardware Cursor Plane Fast-Path & Hotplug (v84.0.0)
+// Tear-Free VSync Pacer, Hardware Cursor Plane Fast-Path & Hotplug (v85.0.0)
 // ============================================================================
 
 /// Desktop dirty-tile side dimension in pixels (`64x64` tiles; `64 * 32 = 2048` tiles cover 4K UHD).
@@ -2444,7 +2444,7 @@ pub fn gpu_vsync_hpd_v79_selftest() -> bool {
 
 // ============================================================================
 // Bare-Metal SPIR-V (0x07230203) Binary Validator, Pure-Integer Q16.16 Fixed-Point
-// Shader Lowering Engine & 64x64 Tile DMA-BUF 3D Offload Compositor (v84.0.0)
+// Shader Lowering Engine & 64x64 Tile DMA-BUF 3D Offload Compositor (v85.0.0)
 // ============================================================================
 
 /// Fractional bit shift for Q16.16 signed fixed-point shader arithmetic (`65536 = 1.0`).

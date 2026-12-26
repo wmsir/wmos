@@ -1,6 +1,6 @@
-# WMOS (`v84.0.0` — Async Non-Blocking Live-Web Browser + HTTP/Brotli/RFC 6265 Cookies + Live Win64/APK/Wayland Desktop Windows + Photo Booth 6-Filter UVC Camera & Live TCP `:631` IPP/2.0 Spooler) — Dual-Arch Universal Commercial OS
+# WMOS (`v85.0.0` — Ring-3 `FXSAVE64` SIMD Isolation + Shared `musl 1.2.5` + Win64 ABI/UNWIND & Android AXML/Dalvik Exceptions + `IA32_PAT` WC Framebuffer & xHCI `USBLEGSUP` 3-Tier Hub Enumeration) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v84.0.0` 落地异步实时网页浏览器与桌面全功能活接线**：原生 Chrome 新增分帧非阻塞异步加载状态机与进度条、多跳 `301/302/303/307/308` 重定向、`chunked`/`deflate`/`Brotli` (`br`) 解码、完整 RFC 6265 Cookie Jar、响应式 `@media`、外链 `<script src>` 与 `chrome://linux-vm` `.wmvm` 扩展包检查面板；桌面新增 `XPlatformWindowManager` 支持可拖动/聚焦/交互的 Win64 Wine GDI/D3D11、Android APK `SurfaceFlinger`/Binder 手机框与 Wayland `wl_shm`/`xdg_toplevel` 独立浮窗，并打通访达双击 `.exe`/`.apk` 与 `wine-gui`/`apk-gui`/`wayland-win` 命令；苹果实用工具新增 **Photo Booth** 6 滤镜实时相机与 BMP24 相册直存；打印弹窗接入 TCP `:631` HTTP/1.1 IPP/2.0 真机网络投递与离线 `/tmp/spool/cups/` 假脱机队列，配套 `tools/wmos_chromium_bundle_mgr.py` `.wmvm` 扩展镜像工具；完整继承 `v81`–`v83` 256 GiB/32 GiB 大内存、双架构 24 应用与 `WMOS-Launcher.apk v84.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v85.0.0` 落地用户态 SIMD 隔离、动态 `musl`、跨生态二进制 ABI 与裸金属显示/USB 硬件升级**：新增 16 字节对齐 `Ring3FxSaveArea`（`FXSAVE64`/`FXRSTOR64`）用户态 SSE/x87 上下文隔离与随盘共享 `musl 1.2.5` 运行时（`/lib/ld-musl-x86_64.so.1`）；Win64 Wine 补齐 `GS_BASE` TEB 守卫、MS-x64↔SysV 跳板与 PE32+ `.pdata`/`.xdata` `UNWIND_INFO` 解析，Android 容器新增二进制 `AXML`/`resources.arsc` 解析与 Dalvik 数组/异常展开；裸金属显示新增 `IA32_PAT` `PA4=WC` 页表重映射与 64 字节展开 `sfence` 扫描线刷新；xHCI 新增 `CapID=1` `USBLEGSUP` BIOS→OS 交接与三级 USB 2.0/3.0 Hub 20-bit `Route String` 级联枚举；`wmos_pack_linux_fw.py` 支持 `--harvest-upstream` 上游微码收割与覆盖率报告；完整继承 `v84.0.0` 异步非阻塞浏览器、跨生态桌面活窗口、Photo Booth 与 TCP `:631` IPP/2.0 打印及 `WMOS-Launcher.apk v85.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v84.0.0`：异步非阻塞实时网页浏览器、跨生态桌面活窗口、Photo Booth 相机与 TCP `:631` IPP/2.0 打印）
+## 核心特性（`v85.0.0`：Ring-3 `FXSAVE64` / 动态 `musl`、Win64 ABI/Android AXML 异常展开、`IA32_PAT` WC 帧缓冲与 xHCI USB 集线器级联）
 
-- **异步非阻塞现代浏览器与协议长尾（`v84.0.0` 新增，`kernel/src/gfx/{browser,web_engine}.rs`、`kernel/src/net/cookie.rs`、`tools/wmos_chromium_bundle_mgr.py`）**：
+- **Ring-3 `FXSAVE64`/`FXRSTOR64` 隔离、共享 `musl 1.2.5` 与跨生态二进制 ABI 升级（`v85.0.0` 新增，`kernel/src/arch/cpu.rs`、`kernel/src/user/{proc,r3sched,compat_win,pe_apk}.rs`、`scripts/build-images.sh`）**：
+  - 16 字节对齐 `Ring3FxSaveArea([u8; 512])` 零内核浮点保存/恢复每进程用户态 SSE/x87 上下文；随盘内置基线 `x86-64-v1` 共享 `musl 1.2.5`（`/lib/ld-musl-x86_64.so.1` 与 `/bin/musl_dyn_app.elf`）；Win64 Wine 新增 `GS_BASE` TEB 守卫、MS-x64↔SysV 跳板与 `.pdata`/`.xdata` `UNWIND_INFO`；Android 新增二进制 `AXML`/`resources.arsc` 与 Dalvik 数组/`try_item` 异常展开。
+- **裸金属 `IA32_PAT` WC 帧缓冲加速、xHCI `USBLEGSUP` 交接与三级 Hub 枚举（`v85.0.0` 新增，`kernel/src/mem/vmm.rs`、`kernel/src/gfx/fb.rs`、`kernel/src/drivers/xhci.rs`、`tools/wmos_pack_linux_fw.py`）**：
+  - `IA32_PAT` (`0x277`) 将 `PA4` 编程为 `WC (0x01)` 并提供 64 字节展开 `sfence` 扫描线刷新；xHCI 在 `HCRST` 前执行 `CapID=1` `USBLEGSUP` BIOS→OS 信号量交接并支持 20-bit `Route String` 三级 USB 2.0/3.0 Hub Class (`0x09`) 级联枚举（新增 `h34_v85` 聚合自检）；`wmos_pack_linux_fw.py` 支持 `--harvest-upstream` 与 `--coverage-report`。
+
+- **异步非阻塞现代浏览器与协议长尾（`v84.0.0`，`kernel/src/gfx/{browser,web_engine}.rs`、`kernel/src/net/cookie.rs`、`tools/wmos_chromium_bundle_mgr.py`）**：
   - 分帧 `AsyncNavJob` 非阻塞加载状态机与顶部 3px 进度条、最多 8 跳 `301/302/303/307/308` 跨域名/升级重定向、`Transfer-Encoding: chunked`、`deflate`/`zlib` 与纯整数 RFC 7932 `Brotli` (`br`) 解码、完整 RFC 6265 Cookie Jar、视口响应式 `@media`、外链 `<script src>` 以及 `chrome://linux-vm` `.wmvm` 扩展镜像包管理器。
 - **跨生态桌面活窗口、Photo Booth 6 滤镜相机与 TCP `:631` IPP/2.0 打印（`v84.0.0` 新增，`kernel/src/gfx/{xplatform_win,desktop,apple_utils,sys_overlays}.rs`、`kernel/src/drivers/uvc_cam.rs`、`kernel/src/net/ipp_cups.rs`、`kernel/src/shell.rs`）**：
   - 新增 `XPlatformWindowManager` 在桌面原生渲染可交互的 Win64 Wine、Android APK 手机框与 Wayland `xdg_toplevel` 顶层窗口（支持双击 `.exe`/`.apk` 与 `wine-gui`/`apk-gui`/`wayland-win`）；新增第 7 个实用工具标签页 `Photo Booth`（6 滤镜实时预览、快门闪光与 BMP24 相册直存）；打印弹窗接入 TCP `:631` HTTP/1.1 `POST /ipp/print` 与 `/tmp/spool/cups/` 假脱机队列（新增 `h33_v84` 聚合自检）。

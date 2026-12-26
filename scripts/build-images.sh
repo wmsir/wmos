@@ -50,6 +50,81 @@ if [[ ! -x "${MUSL_GCC}" ]]; then
     )
 fi
 
+# Build baseline x86-64-v1 shared musl 1.2.5 dynamic runtime (ld-musl-x86_64.so.1)
+# and dynamically linked PT_INTERP test app (dist/musl_dyn_app.elf).
+MUSL_SHARED_PREFIX="${REPO_ROOT}/musl-v1/out-shared"
+MUSL_SHARED_LIBC="${MUSL_SHARED_PREFIX}/lib/libc.so"
+MUSL_SHARED_GCC="${MUSL_SHARED_PREFIX}/bin/musl-gcc"
+if [[ ! -f "${MUSL_SHARED_LIBC}" || ! -x "${MUSL_SHARED_GCC}" ]]; then
+    if [[ -f "${REPO_ROOT}/musl-v1/src/configure" ]]; then
+        echo "Building baseline x86-64-v1 musl 1.2.5 shared libc -> ${MUSL_SHARED_PREFIX}"
+        mkdir -p "${REPO_ROOT}/musl-v1/build-shared"
+        (
+            cd "${REPO_ROOT}/musl-v1/build-shared"
+            CFLAGS="${BASELINE_CFLAGS}" "${REPO_ROOT}/musl-v1/src/configure" \
+                --prefix="${MUSL_SHARED_PREFIX}" \
+                --syslibdir="${MUSL_SHARED_PREFIX}/lib" \
+                --enable-shared \
+                --disable-static
+            make -j"$(nproc)"
+            make install
+        )
+    else
+        echo "WARNING: musl-v1/src/configure not found; skipping shared musl 1.2.5 build" >&2
+    fi
+fi
+if [[ -f "${MUSL_SHARED_LIBC}" ]]; then
+    cp "${MUSL_SHARED_LIBC}" dist/ld-musl-x86_64.so.1
+    strip --strip-unneeded dist/ld-musl-x86_64.so.1 || true
+    cp dist/ld-musl-x86_64.so.1 dist/libc.musl-x86_64.so.1
+    BAD_MUSL_SO_INSNS="$(objdump -d --no-show-raw-insn dist/ld-musl-x86_64.so.1 \
+        | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
+        | grep -vE '^(verr|verw)$' \
+        | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' \
+        | sort | uniq -c | head -n 20 || true)"
+    if [[ -n "${BAD_MUSL_SO_INSNS}" ]]; then
+        echo "ERROR: dist/ld-musl-x86_64.so.1 contains non-baseline x86-64-v1 instructions:" >&2
+        echo "${BAD_MUSL_SO_INSNS}" >&2
+        exit 1
+    fi
+    echo "ISA check passed: dist/ld-musl-x86_64.so.1 is pure x86-64-v1 ($(du -h dist/ld-musl-x86_64.so.1 | awk '{print $1}'))"
+
+    if [[ -x "${MUSL_SHARED_GCC}" ]]; then
+        mkdir -p dist/musl_dyn_src
+        cat > dist/musl_dyn_src/musl_dyn_app.c <<'CEOF'
+#include <stdio.h>
+
+int main(int argc, char **argv) {
+    int sum = 0;
+    for (int i = 1; i <= 10; i++) {
+        sum += i * i;
+    }
+    printf("WMOS_MUSL_DYN_OK argc=%d sum=%d argv0=%s\n",
+        argc, sum, (argc > 0 && argv[0]) ? argv[0] : "musl_dyn_app");
+    return 0;
+}
+CEOF
+        echo "Building dynamically linked PT_INTERP musl test binary -> dist/musl_dyn_app.elf"
+        "${MUSL_SHARED_GCC}" ${BASELINE_CFLAGS} -Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1 \
+            dist/musl_dyn_src/musl_dyn_app.c -o dist/musl_dyn_app.elf
+        strip --strip-unneeded dist/musl_dyn_app.elf || true
+        rm -rf dist/musl_dyn_src
+        readelf -l dist/musl_dyn_app.elf | grep -qF "INTERP"
+        echo "PT_INTERP check passed: $(readelf -l dist/musl_dyn_app.elf | grep -A1 -F 'INTERP' | tr '\n' ' ')"
+        BAD_MUSL_APP_INSNS="$(objdump -d --no-show-raw-insn dist/musl_dyn_app.elf \
+            | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
+            | grep -vE '^(verr|verw)$' \
+            | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' \
+            | sort | uniq -c | head -n 20 || true)"
+        if [[ -n "${BAD_MUSL_APP_INSNS}" ]]; then
+            echo "ERROR: dist/musl_dyn_app.elf contains non-baseline x86-64-v1 instructions:" >&2
+            echo "${BAD_MUSL_APP_INSNS}" >&2
+            exit 1
+        fi
+        echo "ISA check passed: dist/musl_dyn_app.elf is pure x86-64-v1 ($(du -h dist/musl_dyn_app.elf | awk '{print $1}'))"
+    fi
+fi
+
 # Cross-compile official Fabrice Bellard QuickJS ES2023 engine as static baseline x86-64-v1 musl Ring-3 ELF64 (dist/qjs.elf)
 if [[ ! -f "quickjs/quickjs.c" ]]; then
     rm -rf quickjs
@@ -731,7 +806,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=84.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=85.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -785,7 +860,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v84.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v85.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -909,7 +984,7 @@ wasm_b64 = base64.b64encode(wasm_mvp_fib_add).decode("ascii")
 
 manifest = {
     "engine": "WMOS Native Engine v81",
-    "version": "84.0.0",
+    "version": "85.0.0",
     "label": "Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)",
     "vtx_required": False,
     "capabilities": [
@@ -1027,6 +1102,13 @@ cp dist/oss_ltp_stress.elf iso_root/bin/oss_ltp_stress.elf
 cp dist/wmos_git.elf iso_root/bin/wmos_git.elf
 cp user/oss_lua_test.lua iso_root/apps/oss_lua_test.lua
 cp dist/libwmos_math.so iso_root/lib/libwmos_math.so
+if [[ -f dist/ld-musl-x86_64.so.1 ]]; then
+    cp dist/ld-musl-x86_64.so.1 iso_root/lib/ld-musl-x86_64.so.1
+    cp dist/libc.musl-x86_64.so.1 iso_root/lib/libc.musl-x86_64.so.1
+fi
+if [[ -f dist/musl_dyn_app.elf ]]; then
+    cp dist/musl_dyn_app.elf iso_root/bin/musl_dyn_app.elf
+fi
 cp dist/wmos-linux-fw.wmfw iso_root/lib/firmware/wmos-linux-fw.wmfw
 cp dist/system.ttf iso_root/fonts/system.ttf
 cp dist/wmos-wifi-ref.fw iso_root/firmware/wmos-wifi-ref.fw
@@ -1094,6 +1176,13 @@ mcopy -i dist/wmos.img@@2M dist/oss_ltp_stress.elf ::/bin/oss_ltp_stress.elf
 mcopy -i dist/wmos.img@@2M dist/wmos_git.elf ::/bin/wmos_git.elf
 mcopy -i dist/wmos.img@@2M user/oss_lua_test.lua ::/apps/oss_lua_test.lua
 mcopy -i dist/wmos.img@@2M dist/libwmos_math.so ::/lib/libwmos_math.so
+if [[ -f dist/ld-musl-x86_64.so.1 ]]; then
+    mcopy -i dist/wmos.img@@2M dist/ld-musl-x86_64.so.1 ::/lib/ld-musl-x86_64.so.1
+    mcopy -i dist/wmos.img@@2M dist/libc.musl-x86_64.so.1 ::/lib/libc.musl-x86_64.so.1
+fi
+if [[ -f dist/musl_dyn_app.elf ]]; then
+    mcopy -i dist/wmos.img@@2M dist/musl_dyn_app.elf ::/bin/musl_dyn_app.elf
+fi
 mcopy -i dist/wmos.img@@2M dist/wmos-linux-fw.wmfw ::/lib/firmware/wmos-linux-fw.wmfw
 mcopy -i dist/wmos.img@@2M dist/system.ttf ::/fonts/system.ttf
 mcopy -i dist/wmos.img@@2M dist/wmos-wifi-ref.fw ::/firmware/wmos-wifi-ref.fw

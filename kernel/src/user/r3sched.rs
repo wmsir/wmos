@@ -11,6 +11,7 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::arch::cpu::{self, Ring3FxSaveArea};
 use crate::arch::gdt;
 use crate::arch::idt::InterruptFrame;
 use crate::arch::syscall::{self, SandboxPolicy, UserRuntime};
@@ -21,9 +22,6 @@ use crate::user::elf;
 use crate::user::proc;
 
 const DEFAULT_QUANTUM_TICKS: u64 = 2; // 20 ms hardware slice at 100 Hz PIT
-
-#[repr(C, align(16))]
-struct FxSaveArea([u8; 512]);
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -125,7 +123,7 @@ struct PreemptTask {
     preemptions: u64,
     ticks_used: u64,
     regs: Box<SavedUserRegs>,
-    fx: Box<FxSaveArea>,
+    fx: Box<Ring3FxSaveArea>,
     user_space: Box<UserAddressSpace>,
     runtime: Box<UserRuntime>,
     finished_stdout: String,
@@ -217,7 +215,7 @@ pub fn on_timer_irq(frame: &mut InterruptFrame) {
     {
         let cur = &mut st.tasks[cur_idx];
         cur.regs.save_from_frame(frame);
-        unsafe { syscall::fx_save(cur.fx.0.as_mut_ptr()) };
+        cpu::fxsave64_to(&mut cur.fx);
         cur.runtime.fs_base = syscall::read_fs_base();
         cur.state = R3State::Ready;
         cur.preemptions = cur.preemptions.saturating_add(1);
@@ -237,8 +235,8 @@ pub fn on_timer_irq(frame: &mut InterruptFrame) {
     syscall::set_active_runtime_ptr(next_rt_ptr);
     unsafe {
         vmm::write_cr3(next_cr3);
-        syscall::fx_restore(nxt.fx.0.as_ptr());
     }
+    cpu::fxrstor64_from(&nxt.fx);
     syscall::write_fs_base(next_fs);
     nxt.regs.restore_to_frame(frame);
 }
@@ -257,6 +255,7 @@ pub fn on_active_task_exit(code: i64) -> ! {
         cur.state = R3State::Exited;
         cur.exit_code = code;
         cur.finished_stdout = cur.runtime.finish_and_take_stdout();
+        proc::save_fx_state(cur.pid, &cur.fx);
         proc::mark_exit(cur.pid, code, &cur.finished_stdout);
     }
 
@@ -299,6 +298,7 @@ pub fn run_concurrent_batch(
     }
 
     let cur_user = auth::current_user();
+    let _ = cpu::enable_user_fxsave_sse();
     let mut tasks = Vec::with_capacity(specs.len());
 
     for &(elf_bytes, args) in specs {
@@ -316,8 +316,9 @@ pub fn run_concurrent_batch(
             &[],
             log_stdout,
         ));
-        let mut fx = Box::new(FxSaveArea([0u8; 512]));
+        let mut fx = Box::new(Ring3FxSaveArea::default_user_state());
         syscall::init_fx_state(fx.0.as_mut_ptr());
+        let _ = proc::reset_fx_state(pid);
         let regs = Box::new(SavedUserRegs::from_entry(prepared.entry, prepared.user_rsp));
 
         tasks.push(PreemptTask {
@@ -382,4 +383,109 @@ pub fn run_concurrent_batch(
         DEFAULT_QUANTUM_TICKS * 10
     );
     Ok((results, batch_preempts))
+}
+
+#[allow(dead_code)]
+fn verify_musl_pt_interp_resolution() -> bool {
+    let Some(musl_so) = crate::user::wayland_sysroot::resolve_sysroot_so("ld-musl-x86_64.so.1")
+    else {
+        return false;
+    };
+    if musl_so.len() < 64 || &musl_so[0..4] != b"\x7FELF" || musl_so[4] != 2 || musl_so[5] != 1 {
+        return false;
+    }
+
+    // Minimal valid ELF64 header + single PT_INTERP program header referencing musl dynamic linker.
+    const INTERP_BYTES: &[u8] = b"/lib/ld-musl-x86_64.so.1\0";
+    let mut probe = [0u8; 160];
+    probe[0..4].copy_from_slice(b"\x7FELF");
+    probe[4] = 2; // ELFCLASS64
+    probe[5] = 1; // ELFDATA2LSB
+    probe[6] = 1; // EV_CURRENT
+    probe[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
+    probe[18..20].copy_from_slice(&62u16.to_le_bytes()); // EM_X86_64
+    probe[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff = 64
+    probe[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize = 64
+    probe[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize = 56
+    probe[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum = 1
+    // Phdr[0]: PT_INTERP at file offset 120
+    probe[64..68].copy_from_slice(&elf::PT_INTERP.to_le_bytes());
+    probe[68..72].copy_from_slice(&4u32.to_le_bytes()); // PF_R
+    probe[72..80].copy_from_slice(&120u64.to_le_bytes()); // p_offset
+    probe[96..104].copy_from_slice(&(INTERP_BYTES.len() as u64).to_le_bytes()); // p_filesz
+    probe[104..112].copy_from_slice(&(INTERP_BYTES.len() as u64).to_le_bytes()); // p_memsz
+    probe[120..120 + INTERP_BYTES.len()].copy_from_slice(INTERP_BYTES);
+
+    matches!(
+        elf::extract_pt_interp(&probe),
+        Ok(Some(ref path)) if path == "/lib/ld-musl-x86_64.so.1"
+    )
+}
+
+/// Boot self-test (`v85.0.0` H1) verifying 16-byte-aligned Ring-3 `FXSAVE64`/`FXRSTOR64`
+/// default state, live hardware `XMM0`/`XMM1` isolation between two simulated thread contexts,
+/// and `musl 1.2.5` `PT_INTERP` sysroot resolution (`ld-musl-x86_64.so.1`).
+#[allow(dead_code)]
+pub fn ring3_fxsave_musl_v85_selftest() -> bool {
+    if !cpu::enable_user_fxsave_sse() {
+        return false;
+    }
+
+    let mut def = Ring3FxSaveArea::default_user_state();
+    let aligned_ok = ((def.0.as_ptr() as usize) & 0xF) == 0;
+    let defaults_ok = def.fcw() == 0x037F && def.mxcsr() == 0x1F80;
+    let bounds_ok = def.get_xmm_u128(16).is_none() && !def.set_xmm_u128(16, 0);
+    if !aligned_ok || !defaults_ok || !bounds_ok {
+        return false;
+    }
+
+    const PAT_A0: u128 = 0x1122_3344_5566_7788_99AA_BBCC_DDEE_FF01;
+    const PAT_A1: u128 = 0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210;
+    const PAT_B0: u128 = 0xAABB_CCDD_EEFF_0011_2233_4455_6677_8899;
+    const PAT_B1: u128 = 0xDECA_FBAD_CAFE_BABE_1357_9BDF_2468_ACE0;
+
+    let mut ctx_a = Ring3FxSaveArea::default_user_state();
+    let mut ctx_b = Ring3FxSaveArea::default_user_state();
+    if !ctx_a.set_xmm_u128(0, PAT_A0)
+        || !ctx_a.set_xmm_u128(1, PAT_A1)
+        || !ctx_b.set_xmm_u128(0, PAT_B0)
+        || !ctx_b.set_xmm_u128(1, PAT_B1)
+    {
+        return false;
+    }
+
+    let mut saved_caller = Ring3FxSaveArea::default_user_state();
+    let mut out_a = Ring3FxSaveArea::default_user_state();
+    let mut out_b = Ring3FxSaveArea::default_user_state();
+    let mut out_a2 = Ring3FxSaveArea::default_user_state();
+
+    // Preserve caller hardware XMM/x87/MXCSR state across the live round-trip isolation check.
+    cpu::fxsave64_to(&mut saved_caller);
+    cpu::fxrstor64_from(&ctx_a);
+    cpu::fxsave64_to(&mut out_a);
+    cpu::fxrstor64_from(&ctx_b);
+    cpu::fxsave64_to(&mut out_b);
+    cpu::fxrstor64_from(&out_a);
+    cpu::fxsave64_to(&mut out_a2);
+    cpu::fxrstor64_from(&saved_caller);
+
+    let xmm_ok = out_a.get_xmm_u128(0) == Some(PAT_A0)
+        && out_a.get_xmm_u128(1) == Some(PAT_A1)
+        && out_b.get_xmm_u128(0) == Some(PAT_B0)
+        && out_b.get_xmm_u128(1) == Some(PAT_B1)
+        && out_a2.get_xmm_u128(0) == Some(PAT_A0)
+        && out_a2.get_xmm_u128(1) == Some(PAT_A1)
+        && out_a.get_xmm_u128(0) != out_b.get_xmm_u128(0);
+    if !xmm_ok {
+        return false;
+    }
+
+    if !verify_musl_pt_interp_resolution() {
+        return false;
+    }
+
+    serial_println!(
+        "[wmos] ring3_fxsave_v85 selftest ok fxsave64_ctx=ok xmm_isolation=ok musl_pt_interp=ok"
+    );
+    true
 }

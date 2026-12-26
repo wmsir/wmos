@@ -1302,6 +1302,21 @@ pub fn init() -> Option<XhciInfo> {
     let ctx_size = if (hccparams1 & (1 << 2)) != 0 { 64 } else { 32 };
     let op_base = mmio + cap_len;
 
+    // 0. Take HC ownership from BIOS/SMM via USBLEGSUP (CapID=0x01) and mask legacy SMIs before HCRST
+    let handoff = perform_usblegsup_handoff(mmio);
+    if let XhciHandoffState::Completed {
+        cap_offset,
+        bios_was_owned: true,
+        timed_out,
+    } = handoff
+    {
+        serial_println!(
+            "[wmos] xhci usblegsup handoff cap=0x{:x} timed_out={}",
+            cap_offset,
+            timed_out
+        );
+    }
+
     // 1. Wait for CNR == 0, halt controller, reset controller
     for _ in 0..2_000_000 {
         if (unsafe { r32(op_base + 0x04) } & (1 << 11)) == 0 {
@@ -2164,7 +2179,7 @@ fn xhci_hotplug_v76_selftest() -> bool {
     true
 }
 
-/// WMOS v84.0.0 Wave 3 H3 Hardware Self-Test:
+/// WMOS v85.0.0 Wave 3 H3 Hardware Self-Test:
 /// Verifies xHCI PSC hotplug auto-mount/safe-eject, UVC live capture + Photo Booth BMP24,
 /// and CoreAudio dynamic multi-sink crossfade + MicCaptureRing RIFF/WAVE round-trip.
 #[allow(dead_code)]
@@ -2180,4 +2195,1014 @@ pub fn usb_media_hw_v76_selftest() -> bool {
     } else {
         false
     }
+}
+
+// ---------------------------------------------------------------------------
+// v85.0.0 Wave 2 (H4): USBLEGSUP BIOS->OS Handoff & Multi-Tier USB Hub Class
+// ---------------------------------------------------------------------------
+
+/// xHCI Extended Capability ID for USB Legacy Support (`USBLEGSUP`).
+#[allow(dead_code)]
+pub const XHCI_EXT_CAP_LEGACY: u8 = 0x01;
+/// `USBLEGSUP` HC BIOS Owned Semaphore (bit 16).
+#[allow(dead_code)]
+pub const USBLEGSUP_BIOS_OWNED: u32 = 1 << 16;
+/// `USBLEGSUP` HC OS Owned Semaphore (bit 24).
+#[allow(dead_code)]
+pub const USBLEGSUP_OS_OWNED: u32 = 1 << 24;
+/// Byte offset of `USBLEGCTLSTS` relative to `USBLEGSUP`.
+#[allow(dead_code)]
+pub const USBLEGCTLSTS_OFFSET: u64 = 0x04;
+/// `USBLEGCTLSTS` RW SMI enable bits (0, 4, 13, 14, 15).
+#[allow(dead_code)]
+pub const USBLEGCTLSTS_SMI_ENABLE_MASK: u32 = 0x0000_E011;
+/// `USBLEGCTLSTS` RW1C pending SMI status bits (29..=31).
+#[allow(dead_code)]
+pub const USBLEGCTLSTS_SMI_W1C_MASK: u32 = 0xE000_0000;
+
+const XHCI_EXT_CAP_MAX_HOPS: usize = 64;
+const XHCI_HANDOFF_POLL_LIMIT: u32 = 1_000_000;
+
+/// Pure state machine state for xHCI `USBLEGSUP` BIOS->OS ownership handoff.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XhciHandoffState {
+    /// No `USBLEGSUP` extended capability found in `HCCPARAMS1.xECP` chain.
+    NotPresent,
+    /// Initial state after locating `USBLEGSUP` at `cap_offset`.
+    RequestOsOwnership { cap_offset: u32, polls: u32 },
+    /// `HC OS Owned Semaphore` asserted; waiting for BIOS bit 16 to clear.
+    WaitingBiosRelease { cap_offset: u32, polls: u32 },
+    /// Ownership resolved; ready to clear SMI enables and W1C status bits in `USBLEGCTLSTS`.
+    MaskingLegacySmis {
+        cap_offset: u32,
+        bios_was_owned: bool,
+        timed_out: bool,
+    },
+    /// Handoff complete; legacy SMIs disabled and controller ready for `HCRST`.
+    Completed {
+        cap_offset: u32,
+        bios_was_owned: bool,
+        timed_out: bool,
+    },
+}
+
+/// Register write action emitted by one step of `perform_bios_os_handoff_step`.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum XhciHandoffAction {
+    /// Keep polling `USBLEGSUP`.
+    Poll,
+    /// Write value to `USBLEGSUP` (offset `+0x00`).
+    WriteLegSup(u32),
+    /// Write value to `USBLEGCTLSTS` (offset `+0x04`).
+    WriteLegCtlSts(u32),
+    /// Handoff state machine reached a terminal state.
+    Done {
+        bios_was_owned: bool,
+        timed_out: bool,
+    },
+}
+
+/// Walks the `HCCPARAMS1.xECP` extended capability list with strict hop, alignment,
+/// bounds, and cycle guards to locate the byte offset of capability `want_id`.
+#[allow(dead_code)]
+pub fn find_xhci_ext_cap<F>(
+    hccparams1: u32,
+    max_bytes: usize,
+    want_id: u8,
+    mut read_u32: F,
+) -> Option<u32>
+where
+    F: FnMut(u32) -> u32,
+{
+    let xecp_dwords = (hccparams1 >> 16) & 0xFFFF;
+    if xecp_dwords == 0 {
+        return None;
+    }
+    let mut cur_off = xecp_dwords.checked_mul(4)?;
+    let mut seen = [0u32; XHCI_EXT_CAP_MAX_HOPS];
+
+    for hop in 0..XHCI_EXT_CAP_MAX_HOPS {
+        if (cur_off & 0x3) != 0 {
+            return None;
+        }
+        let end = (cur_off as usize).checked_add(8)?;
+        if end > max_bytes {
+            return None;
+        }
+        if seen[..hop].contains(&cur_off) {
+            return None;
+        }
+        seen[hop] = cur_off;
+
+        let cap = read_u32(cur_off);
+        let cap_id = (cap & 0xFF) as u8;
+        if cap_id == want_id {
+            return Some(cur_off);
+        }
+
+        let next_dwords = (cap >> 8) & 0xFF;
+        if next_dwords == 0 {
+            return None;
+        }
+        let delta = next_dwords.checked_mul(4)?;
+        cur_off = cur_off.checked_add(delta)?;
+    }
+    None
+}
+
+/// Advances the pure xHCI `USBLEGSUP` BIOS->OS ownership handoff state machine by one step.
+///
+/// Clears all SMI enable bits in `USBLEGCTLSTS` (writing `0`) and W1C-clears pending SMI
+/// status bits `29..=31` (writing `1`) before returning `Completed`.
+#[allow(dead_code)]
+pub fn perform_bios_os_handoff_step(
+    state: XhciHandoffState,
+    legsup: u32,
+    _legctlsts: u32,
+    max_polls: u32,
+) -> (XhciHandoffState, XhciHandoffAction) {
+    let limit = max_polls.max(1);
+    match state {
+        XhciHandoffState::NotPresent => (
+            XhciHandoffState::NotPresent,
+            XhciHandoffAction::Done {
+                bios_was_owned: false,
+                timed_out: false,
+            },
+        ),
+        XhciHandoffState::RequestOsOwnership { cap_offset, polls } => {
+            if (legsup & USBLEGSUP_BIOS_OWNED) == 0 {
+                (
+                    XhciHandoffState::MaskingLegacySmis {
+                        cap_offset,
+                        bios_was_owned: false,
+                        timed_out: false,
+                    },
+                    XhciHandoffAction::WriteLegCtlSts(USBLEGCTLSTS_SMI_W1C_MASK),
+                )
+            } else {
+                (
+                    XhciHandoffState::WaitingBiosRelease { cap_offset, polls },
+                    XhciHandoffAction::WriteLegSup(legsup | USBLEGSUP_OS_OWNED),
+                )
+            }
+        }
+        XhciHandoffState::WaitingBiosRelease { cap_offset, polls } => {
+            if (legsup & USBLEGSUP_BIOS_OWNED) == 0 {
+                (
+                    XhciHandoffState::MaskingLegacySmis {
+                        cap_offset,
+                        bios_was_owned: true,
+                        timed_out: false,
+                    },
+                    XhciHandoffAction::WriteLegCtlSts(USBLEGCTLSTS_SMI_W1C_MASK),
+                )
+            } else {
+                let next_polls = polls.saturating_add(1);
+                if next_polls >= limit {
+                    (
+                        XhciHandoffState::MaskingLegacySmis {
+                            cap_offset,
+                            bios_was_owned: true,
+                            timed_out: true,
+                        },
+                        XhciHandoffAction::WriteLegCtlSts(USBLEGCTLSTS_SMI_W1C_MASK),
+                    )
+                } else {
+                    (
+                        XhciHandoffState::WaitingBiosRelease {
+                            cap_offset,
+                            polls: next_polls,
+                        },
+                        XhciHandoffAction::Poll,
+                    )
+                }
+            }
+        }
+        XhciHandoffState::MaskingLegacySmis {
+            cap_offset,
+            bios_was_owned,
+            timed_out,
+        } => (
+            XhciHandoffState::Completed {
+                cap_offset,
+                bios_was_owned,
+                timed_out,
+            },
+            XhciHandoffAction::Done {
+                bios_was_owned,
+                timed_out,
+            },
+        ),
+        XhciHandoffState::Completed {
+            bios_was_owned,
+            timed_out,
+            ..
+        } => (
+            state,
+            XhciHandoffAction::Done {
+                bios_was_owned,
+                timed_out,
+            },
+        ),
+    }
+}
+
+/// Performs hardware xHCI `USBLEGSUP` (`CapID = 0x01`) BIOS->OS ownership handoff and
+/// masks legacy SMIs in `USBLEGCTLSTS` prior to issuing `HCRST`.
+#[allow(dead_code)]
+pub fn perform_usblegsup_handoff(mmio_base: u64) -> XhciHandoffState {
+    if mmio_base == 0 {
+        return XhciHandoffState::NotPresent;
+    }
+    let hccparams1 = unsafe { r32(mmio_base + 0x10) };
+    let mapped_bytes = (XHCI_MMIO_PAGES * 4096) as usize;
+    let Some(cap_offset) = find_xhci_ext_cap(hccparams1, mapped_bytes, XHCI_EXT_CAP_LEGACY, |off| {
+        unsafe { r32(mmio_base + off as u64) }
+    }) else {
+        return XhciHandoffState::NotPresent;
+    };
+
+    let cap_addr = mmio_base + cap_offset as u64;
+    let mut state = XhciHandoffState::RequestOsOwnership {
+        cap_offset,
+        polls: 0,
+    };
+
+    for _ in 0..(XHCI_HANDOFF_POLL_LIMIT as usize + 4) {
+        let legsup = unsafe { r32(cap_addr) };
+        let legctlsts = unsafe { r32(cap_addr + USBLEGCTLSTS_OFFSET) };
+        let (next_state, action) =
+            perform_bios_os_handoff_step(state, legsup, legctlsts, XHCI_HANDOFF_POLL_LIMIT);
+        state = next_state;
+        match action {
+            XhciHandoffAction::Poll => core::hint::spin_loop(),
+            XhciHandoffAction::WriteLegSup(val) => unsafe { w32(cap_addr, val) },
+            XhciHandoffAction::WriteLegCtlSts(val) => {
+                unsafe { w32(cap_addr + USBLEGCTLSTS_OFFSET, val) }
+            }
+            XhciHandoffAction::Done { .. } => return state,
+        }
+    }
+    state
+}
+
+// --- Multi-Tier USB 2.0 / 3.0 Hub Class (0x09) Cascaded Port Enumeration ---
+
+/// USB 2.0 Hub Descriptor type (`0x29`).
+#[allow(dead_code)]
+pub const USB_DESC_HUB_2: u8 = 0x29;
+/// USB 3.0 SuperSpeed Hub Descriptor type (`0x2A`).
+#[allow(dead_code)]
+pub const USB_DESC_HUB_3_SS: u8 = 0x2A;
+/// USB Hub Class `GET_STATUS` request (`0x00`).
+#[allow(dead_code)]
+pub const USB_HUB_REQ_GET_STATUS: u8 = 0x00;
+/// USB Hub Class `SET_FEATURE` request (`0x03`).
+#[allow(dead_code)]
+pub const USB_HUB_REQ_SET_FEATURE: u8 = 0x03;
+/// USB Hub port feature selector: `PORT_RESET` (`4`).
+#[allow(dead_code)]
+pub const USB_HUB_FEAT_PORT_RESET: u16 = 4;
+/// USB Hub port feature selector: `PORT_POWER` (`8`).
+#[allow(dead_code)]
+pub const USB_HUB_FEAT_PORT_POWER: u16 = 8;
+/// Maximum USB 3.0 Route String tier depth per Section 8.9.
+#[allow(dead_code)]
+pub const USB_ROUTE_MAX_TIERS: usize = 5;
+/// Maximum cascaded hub enumeration depth enforced by `enumerate_hub_tree`.
+#[allow(dead_code)]
+pub const USB_HUB_ENUM_MAX_DEPTH: u8 = 3;
+
+/// Encodes an xHCI 20-bit USB 3.0 Route String (USB 3.0 Spec Section 8.9).
+///
+/// `root_port` is 1-based (`1..=255`). Each downstream hub tier in `tiers` occupies
+/// one 4-bit nibble (`1..=15`) from LSB (`tiers[0]`) upward, up to 5 tiers.
+#[allow(dead_code)]
+pub fn encode_route_string(root_port: u8, tiers: &[u8]) -> Result<u32, &'static str> {
+    if root_port == 0 {
+        return Err("xHCI root hub port must be 1..=255");
+    }
+    if tiers.len() > USB_ROUTE_MAX_TIERS {
+        return Err("USB route string depth exceeds 5 tiers");
+    }
+    let mut route = 0u32;
+    for (idx, &port) in tiers.iter().enumerate() {
+        if port == 0 || port > 15 {
+            return Err("USB hub port number must be in 1..=15");
+        }
+        route |= (port as u32) << (idx * 4);
+    }
+    Ok(route)
+}
+
+/// xHCI Slot Context builder fields supporting single devices and cascaded USB Hubs.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct XhciSlotContextConfig {
+    pub route_string: u32,
+    pub speed_id: u8,
+    pub context_entries: u8,
+    pub root_hub_port: u8,
+    pub hub_flag: bool,
+    pub num_ports: u8,
+    pub tt_hub_slot_id: u8,
+    pub tt_port_num: u8,
+    pub mtt: bool,
+}
+
+#[allow(dead_code)]
+impl XhciSlotContextConfig {
+    /// Encodes Slot Context DW0..DW3 per xHCI Specification Table 6-4.
+    pub const fn encode_dwords(self) -> [u32; 4] {
+        let dw0 = (self.route_string & 0x000F_FFFF)
+            | (((self.speed_id & 0x0F) as u32) << 20)
+            | (if self.mtt { 1u32 << 25 } else { 0 })
+            | (if self.hub_flag { 1u32 << 26 } else { 0 })
+            | (((self.context_entries & 0x1F) as u32) << 27);
+        let dw1 = ((self.root_hub_port as u32) << 16)
+            | (if self.hub_flag {
+                (self.num_ports as u32) << 24
+            } else {
+                0
+            });
+        let dw2 = (self.tt_hub_slot_id as u32) | ((self.tt_port_num as u32) << 8);
+        [dw0, dw1, dw2, 0]
+    }
+}
+
+/// Parsed USB 2.0 (`0x29`) or USB 3.0 SuperSpeed (`0x2A`) Hub Class Descriptor.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UsbHubDescriptor {
+    pub is_superspeed: bool,
+    pub num_ports: u8,
+    pub characteristics: u16,
+    pub power_on_2ms: u8,
+    pub controller_current_ma: u16,
+    pub header_decode_latency: u8,
+    pub hub_delay_ns: u16,
+    pub device_removable_mask: u16,
+}
+
+/// Parses a USB 2.0 Hub Descriptor (`bDescriptorType = 0x29`).
+#[allow(dead_code)]
+pub fn parse_usb2_hub_descriptor(buf: &[u8]) -> Result<UsbHubDescriptor, &'static str> {
+    if buf.len() < 7 {
+        return Err("USB 2.0 hub descriptor too short");
+    }
+    let desc_len = buf[0] as usize;
+    if desc_len < 7 || desc_len > buf.len() {
+        return Err("USB 2.0 hub descriptor length out of bounds");
+    }
+    if buf[1] != USB_DESC_HUB_2 {
+        return Err("Invalid USB 2.0 hub descriptor type (expected 0x29)");
+    }
+    let num_ports = buf[2];
+    if num_ports == 0 || num_ports > 127 {
+        return Err("Invalid USB 2.0 hub port count");
+    }
+    let mask_bytes = (num_ports as usize + 8) / 8;
+    if desc_len < 7 + mask_bytes {
+        return Err("USB 2.0 hub descriptor missing DeviceRemovable bitmap");
+    }
+    let characteristics = u16::from_le_bytes([buf[3], buf[4]]);
+    let power_on_2ms = buf[5];
+    let controller_current_ma = buf[6] as u16;
+    let removable_lo = buf[7] as u16;
+    let removable_hi = if mask_bytes >= 2 {
+        (buf[8] as u16) << 8
+    } else {
+        0
+    };
+    Ok(UsbHubDescriptor {
+        is_superspeed: false,
+        num_ports,
+        characteristics,
+        power_on_2ms,
+        controller_current_ma,
+        header_decode_latency: 0,
+        hub_delay_ns: 0,
+        device_removable_mask: removable_lo | removable_hi,
+    })
+}
+
+/// Parses a USB 3.0 SuperSpeed Hub Descriptor (`bDescriptorType = 0x2A`).
+#[allow(dead_code)]
+pub fn parse_usb3_ss_hub_descriptor(buf: &[u8]) -> Result<UsbHubDescriptor, &'static str> {
+    if buf.len() < 12 {
+        return Err("USB 3.0 SS hub descriptor too short");
+    }
+    let desc_len = buf[0] as usize;
+    if desc_len < 12 || desc_len > buf.len() {
+        return Err("USB 3.0 SS hub descriptor length out of bounds");
+    }
+    if buf[1] != USB_DESC_HUB_3_SS {
+        return Err("Invalid USB 3.0 SS hub descriptor type (expected 0x2A)");
+    }
+    let num_ports = buf[2];
+    if num_ports == 0 || num_ports > 15 {
+        return Err("Invalid USB 3.0 SS hub port count (expected 1..=15)");
+    }
+    let characteristics = u16::from_le_bytes([buf[3], buf[4]]);
+    let power_on_2ms = buf[5];
+    let controller_current_ma = (buf[6] as u16) * 4;
+    let header_decode_latency = buf[7];
+    let hub_delay_ns = u16::from_le_bytes([buf[8], buf[9]]);
+    let device_removable_mask = u16::from_le_bytes([buf[10], buf[11]]);
+    Ok(UsbHubDescriptor {
+        is_superspeed: true,
+        num_ports,
+        characteristics,
+        power_on_2ms,
+        controller_current_ma,
+        header_decode_latency,
+        hub_delay_ns,
+        device_removable_mask,
+    })
+}
+
+/// Decoded 4-byte response to USB Hub Class `GET_PORT_STATUS`.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UsbHubPortStatus {
+    pub status: u16,
+    pub change: u16,
+}
+
+#[allow(dead_code)]
+impl UsbHubPortStatus {
+    pub const fn from_bytes(raw: [u8; 4]) -> Self {
+        Self {
+            status: u16::from_le_bytes([raw[0], raw[1]]),
+            change: u16::from_le_bytes([raw[2], raw[3]]),
+        }
+    }
+
+    pub const fn is_connected(self) -> bool {
+        (self.status & (1 << 0)) != 0
+    }
+
+    pub const fn is_enabled(self) -> bool {
+        (self.status & (1 << 1)) != 0
+    }
+
+    pub const fn is_reset(self) -> bool {
+        (self.status & (1 << 4)) != 0
+    }
+
+    pub const fn is_powered(self) -> bool {
+        (self.status & (1 << 8)) != 0
+    }
+
+    pub const fn is_low_speed(self) -> bool {
+        (self.status & (1 << 9)) != 0
+    }
+
+    pub const fn is_high_speed(self) -> bool {
+        (self.status & (1 << 10)) != 0
+    }
+
+    pub const fn inferred_speed_id(self, parent_superspeed: bool) -> u8 {
+        if parent_superspeed {
+            4
+        } else if self.is_low_speed() {
+            2
+        } else if self.is_high_speed() {
+            3
+        } else {
+            1
+        }
+    }
+}
+
+/// High-level USB device role discovered during cascaded hub enumeration.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubDeviceKind {
+    Hub {
+        num_ports: u8,
+        superspeed: bool,
+        mtt: bool,
+    },
+    HidKeyboard,
+    HidMouse,
+    UvcCamera,
+    MassStorage,
+    Other {
+        class_code: u8,
+    },
+}
+
+/// Metadata returned when a downstream port is probed after power/reset.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProbedHubChild {
+    pub slot_id: u8,
+    pub speed_id: u8,
+    pub kind: HubDeviceKind,
+}
+
+/// Discovered USB device node within a cascaded multi-tier hub topology tree.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HubTopologyNode {
+    pub slot_id: u8,
+    pub root_port: u8,
+    pub tier: u8,
+    pub route_string: u32,
+    pub speed_id: u8,
+    pub parent_hub_slot: u8,
+    pub parent_port: u8,
+    pub kind: HubDeviceKind,
+    pub slot_ctx: XhciSlotContextConfig,
+    pub children: Vec<HubTopologyNode>,
+}
+
+/// Transport abstraction for USB Hub Class control requests during cascaded enumeration.
+#[allow(dead_code)]
+pub trait UsbHubBus {
+    /// Emits `SET_FEATURE(feature)` (e.g. `PORT_POWER = 8`, `PORT_RESET = 4`) on `(hub_slot, port)`.
+    fn set_port_feature(&mut self, hub_slot: u8, port: u8, feature: u16) -> bool;
+    /// Emits `GET_PORT_STATUS` on `(hub_slot, port)`.
+    fn get_port_status(&mut self, hub_slot: u8, port: u8) -> Option<UsbHubPortStatus>;
+    /// Assigns a slot and reads descriptors for the enabled device attached to `(hub_slot, port)`.
+    fn probe_downstream(
+        &mut self,
+        root_port: u8,
+        route_string: u32,
+        speed_id: u8,
+        parent_hub_slot: u8,
+        parent_port: u8,
+    ) -> Option<ProbedHubChild>;
+}
+
+fn enumerate_hub_node_recursive<B: UsbHubBus>(
+    bus: &mut B,
+    hub_slot: u8,
+    root_port: u8,
+    hub_speed_id: u8,
+    hub_num_ports: u8,
+    hub_superspeed: bool,
+    hub_mtt: bool,
+    tier_path: &mut Vec<u8>,
+    parent_tt_hub_slot: u8,
+    parent_tt_port_num: u8,
+    out_children: &mut Vec<HubTopologyNode>,
+) {
+    let next_tier = (tier_path.len() as u8).saturating_add(2);
+    if next_tier > USB_HUB_ENUM_MAX_DEPTH {
+        return;
+    }
+
+    let capped_ports = hub_num_ports.min(15);
+    for port in 1..=capped_ports {
+        // 1. Power on downstream port: SET_FEATURE(PORT_POWER = 8)
+        if !bus.set_port_feature(hub_slot, port, USB_HUB_FEAT_PORT_POWER) {
+            continue;
+        }
+        // 2. Check initial connection status: GET_PORT_STATUS
+        let Some(initial_st) = bus.get_port_status(hub_slot, port) else {
+            continue;
+        };
+        if !initial_st.is_connected() {
+            continue;
+        }
+        // 3. Reset downstream port: SET_FEATURE(PORT_RESET = 4)
+        if !bus.set_port_feature(hub_slot, port, USB_HUB_FEAT_PORT_RESET) {
+            continue;
+        }
+        // 4. Re-read status post-reset: GET_PORT_STATUS
+        let Some(after_st) = bus.get_port_status(hub_slot, port) else {
+            continue;
+        };
+        if !after_st.is_connected() || !after_st.is_enabled() {
+            continue;
+        }
+
+        tier_path.push(port);
+        let Ok(route_string) = encode_route_string(root_port, tier_path) else {
+            tier_path.pop();
+            continue;
+        };
+
+        let speed_hint = after_st.inferred_speed_id(hub_superspeed);
+        let Some(child) = bus.probe_downstream(root_port, route_string, speed_hint, hub_slot, port)
+        else {
+            tier_path.pop();
+            continue;
+        };
+
+        let (tt_hub_slot_id, tt_port_num) = if child.speed_id == 1 || child.speed_id == 2 {
+            if hub_speed_id == 3 {
+                (hub_slot, port)
+            } else {
+                (parent_tt_hub_slot, parent_tt_port_num)
+            }
+        } else {
+            (0, 0)
+        };
+
+        let (is_hub, child_ports, child_ss, child_mtt) = match child.kind {
+            HubDeviceKind::Hub {
+                num_ports,
+                superspeed,
+                mtt,
+            } => (true, num_ports, superspeed, mtt),
+            _ => (false, 0, false, false),
+        };
+
+        let slot_ctx = XhciSlotContextConfig {
+            route_string,
+            speed_id: child.speed_id,
+            context_entries: if is_hub { 3 } else { 1 },
+            root_hub_port: root_port,
+            hub_flag: is_hub,
+            num_ports: child_ports,
+            tt_hub_slot_id,
+            tt_port_num,
+            mtt: is_hub && child_mtt,
+        };
+
+        let mut grandchildren = Vec::new();
+        if is_hub && next_tier < USB_HUB_ENUM_MAX_DEPTH {
+            enumerate_hub_node_recursive(
+                bus,
+                child.slot_id,
+                root_port,
+                child.speed_id,
+                child_ports,
+                child_ss,
+                child_mtt || hub_mtt,
+                tier_path,
+                tt_hub_slot_id,
+                tt_port_num,
+                &mut grandchildren,
+            );
+        }
+
+        tier_path.pop();
+        out_children.push(HubTopologyNode {
+            slot_id: child.slot_id,
+            root_port,
+            tier: next_tier,
+            route_string,
+            speed_id: child.speed_id,
+            parent_hub_slot: hub_slot,
+            parent_port: port,
+            kind: child.kind,
+            slot_ctx,
+            children: grandchildren,
+        });
+    }
+}
+
+/// Recursively enumerates a Root Hub-attached USB 2.0/3.0 Hub (Class `0x09`) up to
+/// `USB_HUB_ENUM_MAX_DEPTH` (3 tiers), issuing `SET_FEATURE(PORT_POWER=8)`,
+/// `SET_FEATURE(PORT_RESET=4)`, and `GET_PORT_STATUS` on each downstream port.
+#[allow(dead_code)]
+pub fn enumerate_hub_tree<B: UsbHubBus>(
+    bus: &mut B,
+    root_port: u8,
+    root_hub_slot: u8,
+    root_hub_speed_id: u8,
+    root_hub_desc: &UsbHubDescriptor,
+    root_hub_mtt: bool,
+) -> Result<HubTopologyNode, &'static str> {
+    let route_string = encode_route_string(root_port, &[])?;
+    let slot_ctx = XhciSlotContextConfig {
+        route_string,
+        speed_id: root_hub_speed_id,
+        context_entries: 3,
+        root_hub_port: root_port,
+        hub_flag: true,
+        num_ports: root_hub_desc.num_ports,
+        tt_hub_slot_id: 0,
+        tt_port_num: 0,
+        mtt: root_hub_mtt,
+    };
+
+    let mut tier_path = Vec::new();
+    let mut children = Vec::new();
+    enumerate_hub_node_recursive(
+        bus,
+        root_hub_slot,
+        root_port,
+        root_hub_speed_id,
+        root_hub_desc.num_ports,
+        root_hub_desc.is_superspeed,
+        root_hub_mtt,
+        &mut tier_path,
+        0,
+        0,
+        &mut children,
+    );
+
+    Ok(HubTopologyNode {
+        slot_id: root_hub_slot,
+        root_port,
+        tier: 1,
+        route_string,
+        speed_id: root_hub_speed_id,
+        parent_hub_slot: 0,
+        parent_port: root_port,
+        kind: HubDeviceKind::Hub {
+            num_ports: root_hub_desc.num_ports,
+            superspeed: root_hub_desc.is_superspeed,
+            mtt: root_hub_mtt,
+        },
+        slot_ctx,
+        children,
+    })
+}
+
+fn collect_hub_leaf_kinds(node: &HubTopologyNode, out: &mut Vec<(u32, u8, HubDeviceKind)>) {
+    out.push((node.route_string, node.tier, node.kind));
+    for child in &node.children {
+        collect_hub_leaf_kinds(child, out);
+    }
+}
+
+/// WMOS v85.0.0 Wave 2 (H4) Boot Self-Test:
+/// Verifies `USBLEGSUP` BIOS->OS handoff state machine (including stuck-BIOS timeout fallback
+/// and `USBLEGCTLSTS` SMI masking), xHCI 20-bit Route String encoding, USB 2.0/3.0 Hub Descriptor
+/// parsing, and 3-tier cascaded hub enumeration discovering HID Keyboard/Mouse + UVC Camera.
+#[allow(dead_code)]
+pub fn xhci_handoff_hub_v85_selftest() -> bool {
+    // 1. USBLEGSUP extended capability list walk & BIOS->OS ownership handoff state machine.
+    let mut sim_regs = [0u32; 64];
+    // Cap at offset 0x20 (dword 8): non-legacy CapID=0x02, next=4 dwords (0x30)
+    sim_regs[8] = 0x0000_0402;
+    // Cap at offset 0x30 (dword 12): USBLEGSUP CapID=0x01, next=0, BIOS Owned=1
+    sim_regs[12] = (USBLEGSUP_BIOS_OWNED) | (XHCI_EXT_CAP_LEGACY as u32);
+    // USBLEGCTLSTS at offset 0x34 (dword 13): all SMI enables + pending W1C status bits set
+    sim_regs[13] = USBLEGCTLSTS_SMI_ENABLE_MASK | USBLEGCTLSTS_SMI_W1C_MASK;
+
+    let hccparams1 = 8u32 << 16; // xECP = 8 dwords (byte offset 0x20)
+    let Some(cap_off) = find_xhci_ext_cap(hccparams1, sim_regs.len() * 4, XHCI_EXT_CAP_LEGACY, |o| {
+        sim_regs[(o as usize) / 4]
+    }) else {
+        return false;
+    };
+    if cap_off != 0x30 {
+        return false;
+    }
+
+    // Verify self-looping / out-of-range xECP tables terminate safely without hanging.
+    let loop_regs = [0x0000_0102u32, 0x0000_0102u32];
+    if find_xhci_ext_cap(0, 64, XHCI_EXT_CAP_LEGACY, |o| loop_regs[(o as usize) / 4]).is_some() {
+        return false;
+    }
+    if find_xhci_ext_cap(0x0100u32 << 16, 64, XHCI_EXT_CAP_LEGACY, |_| 0).is_some() {
+        return false;
+    }
+
+    // Run normal BIOS->OS release sequence on simulated MMIO registers.
+    let cap_idx = (cap_off as usize) / 4;
+    let mut st = XhciHandoffState::RequestOsOwnership {
+        cap_offset: cap_off,
+        polls: 0,
+    };
+    let mut step_count = 0u32;
+    let mut saw_os_owned = false;
+    let mut saw_smi_mask = false;
+    while step_count < 16 {
+        step_count += 1;
+        let (next_st, act) =
+            perform_bios_os_handoff_step(st, sim_regs[cap_idx], sim_regs[cap_idx + 1], 8);
+        st = next_st;
+        match act {
+            XhciHandoffAction::WriteLegSup(v) => {
+                sim_regs[cap_idx] = v;
+                if (v & USBLEGSUP_OS_OWNED) != 0 {
+                    saw_os_owned = true;
+                    // Simulate BIOS releasing ownership after OS semaphore assertion.
+                    sim_regs[cap_idx] &= !USBLEGSUP_BIOS_OWNED;
+                }
+            }
+            XhciHandoffAction::WriteLegCtlSts(v) => {
+                if (v & USBLEGCTLSTS_SMI_ENABLE_MASK) != 0 || (v & USBLEGCTLSTS_SMI_W1C_MASK) != USBLEGCTLSTS_SMI_W1C_MASK {
+                    return false;
+                }
+                sim_regs[cap_idx + 1] = 0; // Hardware clears enables and W1Cs status bits 29..=31
+                saw_smi_mask = true;
+            }
+            XhciHandoffAction::Poll => {}
+            XhciHandoffAction::Done {
+                bios_was_owned,
+                timed_out,
+            } => {
+                if !bios_was_owned || timed_out {
+                    return false;
+                }
+                break;
+            }
+        }
+    }
+    if !saw_os_owned || !saw_smi_mask || sim_regs[cap_idx + 1] != 0 {
+        return false;
+    }
+
+    // Verify bounded timeout fallback when BIOS refuses to clear bit 16.
+    let mut stuck_st = XhciHandoffState::RequestOsOwnership {
+        cap_offset: 0x30,
+        polls: 0,
+    };
+    let mut stuck_legsup = USBLEGSUP_BIOS_OWNED | (XHCI_EXT_CAP_LEGACY as u32);
+    let mut stuck_timed_out = false;
+    let mut stuck_masked = false;
+    for _ in 0..16 {
+        let (ns, act) = perform_bios_os_handoff_step(stuck_st, stuck_legsup, 0xFFFF_FFFF, 3);
+        stuck_st = ns;
+        match act {
+            XhciHandoffAction::WriteLegSup(v) => stuck_legsup = v,
+            XhciHandoffAction::WriteLegCtlSts(v) => {
+                stuck_masked = (v & USBLEGCTLSTS_SMI_ENABLE_MASK) == 0
+                    && (v & USBLEGCTLSTS_SMI_W1C_MASK) == USBLEGCTLSTS_SMI_W1C_MASK;
+            }
+            XhciHandoffAction::Poll => {}
+            XhciHandoffAction::Done {
+                bios_was_owned,
+                timed_out,
+            } => {
+                stuck_timed_out = bios_was_owned && timed_out;
+                break;
+            }
+        }
+    }
+    if !stuck_timed_out || !stuck_masked {
+        return false;
+    }
+
+    // 2. xHCI 20-bit Route String encoder checks (Tier-1..Tier-3 & invalid input rejection).
+    if encode_route_string(1, &[]) != Ok(0x00000)
+        || encode_route_string(1, &[2]) != Ok(0x00002)
+        || encode_route_string(1, &[2, 3]) != Ok(0x00032)
+        || encode_route_string(0, &[]).is_ok()
+        || encode_route_string(1, &[0]).is_ok()
+        || encode_route_string(1, &[16]).is_ok()
+        || encode_route_string(1, &[1, 2, 3, 4, 5, 6]).is_ok()
+    {
+        return false;
+    }
+
+    // 3. USB 2.0 (0x29) and USB 3.0 SuperSpeed (0x2A) Hub Descriptor parsers.
+    let usb2_desc_bytes: [u8; 9] = [9, USB_DESC_HUB_2, 4, 0x09, 0x00, 50, 100, 0x02, 0xFF];
+    let Ok(usb2_desc) = parse_usb2_hub_descriptor(&usb2_desc_bytes) else {
+        return false;
+    };
+    if usb2_desc.is_superspeed
+        || usb2_desc.num_ports != 4
+        || usb2_desc.controller_current_ma != 100
+        || (usb2_desc.device_removable_mask & 0x02) == 0
+    {
+        return false;
+    }
+
+    let usb3_desc_bytes: [u8; 12] = [12, USB_DESC_HUB_3_SS, 4, 0x09, 0x00, 25, 40, 2, 0x20, 0x01, 0x04, 0x00];
+    let Ok(usb3_desc) = parse_usb3_ss_hub_descriptor(&usb3_desc_bytes) else {
+        return false;
+    };
+    if !usb3_desc.is_superspeed
+        || usb3_desc.num_ports != 4
+        || usb3_desc.controller_current_ma != 160
+        || usb3_desc.hub_delay_ns != 0x0120
+        || usb3_desc.device_removable_mask != 0x0004
+    {
+        return false;
+    }
+
+    // 4. 3-tier cascaded Hub enumeration simulation:
+    //    Root Hub (slot 1, Tier-1) -> port 2: Tier-2 USB Hub (slot 2)
+    //      -> port 1: Tier-3 HID Keyboard (slot 3, route=0x00012)
+    //      -> port 2: Tier-3 HID Mouse (slot 4, route=0x00022)
+    //      -> port 3: Tier-3 UVC Camera (slot 5, route=0x00032)
+    struct SimHubBus {
+        power_calls: u32,
+        reset_calls: u32,
+        status_calls: u32,
+    }
+    impl UsbHubBus for SimHubBus {
+        fn set_port_feature(&mut self, _hub_slot: u8, _port: u8, feature: u16) -> bool {
+            if feature == USB_HUB_FEAT_PORT_POWER {
+                self.power_calls += 1;
+                true
+            } else if feature == USB_HUB_FEAT_PORT_RESET {
+                self.reset_calls += 1;
+                true
+            } else {
+                false
+            }
+        }
+
+        fn get_port_status(&mut self, hub_slot: u8, port: u8) -> Option<UsbHubPortStatus> {
+            self.status_calls += 1;
+            let connected = (hub_slot == 1 && port == 2) || (hub_slot == 2 && (1..=3).contains(&port));
+            if !connected {
+                return Some(UsbHubPortStatus {
+                    status: 1 << 8,
+                    change: 0,
+                });
+            }
+            let speed_bits = if hub_slot == 2 && (port == 1 || port == 2) {
+                1u16 << 9 // Low speed HID
+            } else {
+                1u16 << 10 // High speed Hub / UVC Camera
+            };
+            Some(UsbHubPortStatus {
+                status: (1 << 0) | (1 << 1) | (1 << 8) | speed_bits,
+                change: 0,
+            })
+        }
+
+        fn probe_downstream(
+            &mut self,
+            _root_port: u8,
+            route_string: u32,
+            _speed_id: u8,
+            parent_hub_slot: u8,
+            parent_port: u8,
+        ) -> Option<ProbedHubChild> {
+            match (parent_hub_slot, parent_port, route_string) {
+                (1, 2, 0x00002) => Some(ProbedHubChild {
+                    slot_id: 2,
+                    speed_id: 3,
+                    kind: HubDeviceKind::Hub {
+                        num_ports: 4,
+                        superspeed: false,
+                        mtt: true,
+                    },
+                }),
+                (2, 1, 0x00012) => Some(ProbedHubChild {
+                    slot_id: 3,
+                    speed_id: 2,
+                    kind: HubDeviceKind::HidKeyboard,
+                }),
+                (2, 2, 0x00022) => Some(ProbedHubChild {
+                    slot_id: 4,
+                    speed_id: 2,
+                    kind: HubDeviceKind::HidMouse,
+                }),
+                (2, 3, 0x00032) => Some(ProbedHubChild {
+                    slot_id: 5,
+                    speed_id: 3,
+                    kind: HubDeviceKind::UvcCamera,
+                }),
+                _ => None,
+            }
+        }
+    }
+
+    let mut bus = SimHubBus {
+        power_calls: 0,
+        reset_calls: 0,
+        status_calls: 0,
+    };
+    let Ok(tree) = enumerate_hub_tree(&mut bus, 1, 1, 3, &usb2_desc, true) else {
+        return false;
+    };
+    if bus.power_calls != 8 || bus.reset_calls != 4 || bus.status_calls < 12 {
+        return false;
+    }
+
+    let mut flat = Vec::new();
+    collect_hub_leaf_kinds(&tree, &mut flat);
+    let has_t2_hub = flat.iter().any(|&(r, t, k)| {
+        r == 0x00002 && t == 2 && matches!(k, HubDeviceKind::Hub { num_ports: 4, .. })
+    });
+    let has_t3_kbd = flat
+        .iter()
+        .any(|&(r, t, k)| r == 0x00012 && t == 3 && k == HubDeviceKind::HidKeyboard);
+    let has_t3_mouse = flat
+        .iter()
+        .any(|&(r, t, k)| r == 0x00022 && t == 3 && k == HubDeviceKind::HidMouse);
+    let has_t3_uvc = flat
+        .iter()
+        .any(|&(r, t, k)| r == 0x00032 && t == 3 && k == HubDeviceKind::UvcCamera);
+    if !has_t2_hub || !has_t3_kbd || !has_t3_mouse || !has_t3_uvc {
+        return false;
+    }
+
+    // Confirm Slot Context TT fields propagated for LS HID Keyboard behind Tier-2 HS hub.
+    let Some(t2_hub) = tree.children.iter().find(|n| n.slot_id == 2) else {
+        return false;
+    };
+    let Some(t3_kbd) = t2_hub.children.iter().find(|n| n.slot_id == 3) else {
+        return false;
+    };
+    let kbd_dwords = t3_kbd.slot_ctx.encode_dwords();
+    if t3_kbd.slot_ctx.tt_hub_slot_id != 2
+        || t3_kbd.slot_ctx.tt_port_num != 1
+        || (kbd_dwords[0] & 0x000F_FFFF) != 0x00012
+        || (kbd_dwords[2] & 0xFFFF) != ((1u32 << 8) | 2)
+    {
+        return false;
+    }
+
+    serial_println!(
+        "[wmos] xhci_hub_v85 selftest ok bios_handoff=ok route_string_tier3=ok hub_ports=ok"
+    );
+    true
 }

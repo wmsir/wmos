@@ -1,6 +1,6 @@
 use core::arch::asm;
 use core::ptr::{copy_nonoverlapping, read_volatile, write_volatile};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::cpu;
 use crate::mem::pmm;
@@ -21,6 +21,26 @@ pub const HUGE_PAGE: u64 = 1 << 7;
 /// Size in bytes of an x86_64 Page-Directory 2 MiB HugePage (`512` x 4 KiB).
 #[allow(dead_code)]
 pub const HUGE_PAGE_2M_SIZE: u64 = 2 * 1024 * 1024;
+/// Architectural MSR number for `IA32_PAT` (Page Attribute Table).
+pub const IA32_PAT_MSR: u32 = 0x0000_0277;
+/// `IA32_PAT` memory-type encoding: Write-Back (`WB`).
+#[allow(dead_code)]
+pub const PAT_TYPE_WB: u8 = 0x06;
+/// `IA32_PAT` memory-type encoding: Write-Through (`WT`).
+#[allow(dead_code)]
+pub const PAT_TYPE_WT: u8 = 0x04;
+/// `IA32_PAT` memory-type encoding: Uncached-Minus (`UC-`).
+#[allow(dead_code)]
+pub const PAT_TYPE_UC_MINUS: u8 = 0x07;
+/// `IA32_PAT` memory-type encoding: Uncacheable (`UC`).
+#[allow(dead_code)]
+pub const PAT_TYPE_UC: u8 = 0x00;
+/// `IA32_PAT` memory-type encoding: Write-Combining (`WC`).
+pub const PAT_TYPE_WC: u8 = 0x01;
+/// 4 KiB leaf PTE PAT bit (bit 7; combined with `PCD=0, PWT=0` selects slot `PA4`).
+pub const PTE_PAT_4K: u64 = 1 << 7;
+/// 2 MiB leaf PDE (and 1 GiB leaf PDPTE) PAT bit (bit 12; `PS` occupies bit 7).
+pub const PDE_PAT_2M: u64 = 1 << 12;
 
 const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 const HUGE_2M_ADDR_MASK: u64 = 0x000F_FFFF_FFE0_0000;
@@ -28,11 +48,120 @@ const PAGE_SIZE: u64 = 4096;
 
 static HHDM_OFFSET: AtomicU64 = AtomicU64::new(0);
 static COW_FAULTS: AtomicU64 = AtomicU64::new(0);
+static PAT_WC_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Initializes the virtual memory manager with Limine's HHDM offset and activates `4..256 GiB` PMM zones.
+/// Sets `IA32_PAT` slot `PA4` (bits `32..40`, selected by `PAT=1, PCD=0, PWT=0`) to
+/// [`PAT_TYPE_WC`] (`0x01`) while preserving slots `PA0..PA3` and `PA5..PA7`.
+#[inline]
+pub const fn patch_pat_msr_slot4_wc(current: u64) -> u64 {
+    (current & !(0xFFu64 << 32)) | ((PAT_TYPE_WC as u64) << 32)
+}
+
+#[inline]
+fn cpuid_pat_supported() -> bool {
+    let max_std: u32;
+    unsafe {
+        asm!(
+            "push rbx",
+            "cpuid",
+            "pop rbx",
+            inout("eax") 0u32 => max_std,
+            inout("ecx") 0u32 => _,
+            lateout("edx") _,
+            options(preserves_flags)
+        );
+    }
+    if max_std < 1 {
+        return false;
+    }
+    let edx: u32;
+    unsafe {
+        asm!(
+            "push rbx",
+            "cpuid",
+            "pop rbx",
+            inout("eax") 1u32 => _,
+            inout("ecx") 0u32 => _,
+            lateout("edx") edx,
+            options(preserves_flags)
+        );
+    }
+    (edx & (1 << 16)) != 0
+}
+
+#[inline]
+unsafe fn rdmsr(msr: u32) -> u64 {
+    let lo: u32;
+    let hi: u32;
+    unsafe {
+        asm!(
+            "rdmsr",
+            in("ecx") msr,
+            out("eax") lo,
+            out("edx") hi,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    ((hi as u64) << 32) | (lo as u64)
+}
+
+#[inline]
+unsafe fn wrmsr(msr: u32, val: u64) {
+    let lo = (val & 0xFFFF_FFFF) as u32;
+    let hi = (val >> 32) as u32;
+    unsafe {
+        asm!(
+            "wrmsr",
+            in("ecx") msr,
+            in("eax") lo,
+            in("edx") hi,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+}
+
+/// Programs `IA32_PAT` slot `PA4` (`PAT=1, PCD=0, PWT=0`) to Write-Combining (`WC`) when
+/// supported by `CPUID.1:EDX[16]`. Safe to call repeatedly.
+pub fn init_pat_write_combining() -> bool {
+    if !cpuid_pat_supported() {
+        PAT_WC_ACTIVE.store(false, Ordering::Release);
+        return false;
+    }
+    let current = unsafe { rdmsr(IA32_PAT_MSR) };
+    let patched = patch_pat_msr_slot4_wc(current);
+    if patched != current {
+        unsafe {
+            wrmsr(IA32_PAT_MSR, patched);
+            asm!("mfence", options(nostack, preserves_flags));
+            write_cr3(kernel_cr3());
+        }
+    }
+    let verify = unsafe { rdmsr(IA32_PAT_MSR) };
+    let ok = ((verify >> 32) & 0xFF) == (PAT_TYPE_WC as u64);
+    PAT_WC_ACTIVE.store(ok, Ordering::Release);
+    ok
+}
+
+/// Returns `true` when `IA32_PAT` slot `PA4` is active as Write-Combining (`WC`).
+#[inline]
+pub fn pat_wc_active() -> bool {
+    PAT_WC_ACTIVE.load(Ordering::Acquire)
+}
+
+/// Returns the 4 KiB PTE PAT flag selecting slot `PA4` (`PAT=1, PCD=0, PWT=0`).
+/// Callers updating existing entries should clear [`WRITE_THROUGH`] and [`CACHE_DISABLE`].
+#[allow(dead_code)]
+#[inline]
+pub const fn pat_wc_pte_flags() -> u64 {
+    PTE_PAT_4K
+}
+
+/// Initializes the virtual memory manager with Limine's HHDM offset, activates `4..256 GiB` PMM
+/// zones, and programs `IA32_PAT` slot `PA4` for Write-Combining (`WC`) when supported.
 pub fn init(hhdm_offset: u64) {
     HHDM_OFFSET.store(hhdm_offset, Ordering::Release);
     let _ = pmm::activate_high_zones(hhdm_offset);
+    let _ = init_pat_write_combining();
 }
 
 /// Returns the total number of Copy-on-Write page faults resolved since boot.
@@ -873,4 +1002,275 @@ pub fn self_test() -> bool {
 
     pmm::free_frame(phys);
     passed
+}
+
+/// Walks the active 4-level page tables over `[virt_base .. virt_base + byte_len)` and switches
+/// present 4 KiB PTEs (`PTE_PAT_4K`) and 2 MiB PDEs (`PDE_PAT_2M`) to `IA32_PAT` slot `PA4`
+/// (`PAT=1, PCD=0, PWT=0`, Write-Combining), issuing `invlpg` per remapped entry.
+///
+/// Returns `Ok(remapped_entry_count)` on success or `Err` if `PAT WC` is inactive, the range
+/// overflows, a 1 GiB huge page is encountered, or any page in the range is unmapped.
+pub fn remap_range_write_combining(virt_base: u64, byte_len: usize) -> Result<usize, &'static str> {
+    if !pat_wc_active() {
+        return Err("PAT write-combining is not active");
+    }
+    if byte_len == 0 {
+        return Ok(0);
+    }
+
+    let start = virt_base & !(PAGE_SIZE - 1);
+    let end = virt_base
+        .checked_add(byte_len as u64)
+        .ok_or("Virtual range overflow")?;
+    let end_aligned = end
+        .checked_add(PAGE_SIZE - 1)
+        .ok_or("Virtual range alignment overflow")?
+        & !(PAGE_SIZE - 1);
+    if end_aligned <= start {
+        return Ok(0);
+    }
+
+    let root_phys = kernel_cr3();
+    let mut cur = start;
+    let mut remapped = 0usize;
+
+    unsafe {
+        asm!("mfence", options(nostack, preserves_flags));
+        while cur < end_aligned {
+            let [i4, i3, i2, i1] = indices(cur);
+            let pml4 = table_ref(root_phys);
+            let e4 = pml4[i4];
+            if (e4 & PRESENT) == 0 {
+                return Err("Target PML4E is not mapped");
+            }
+            if (e4 & HUGE_PAGE) != 0 {
+                return Err("Invalid huge page flag in PML4E");
+            }
+
+            let pdpt = table_ref(e4 & ADDR_MASK);
+            let e3 = pdpt[i3];
+            if (e3 & PRESENT) == 0 {
+                return Err("Target PDPTE is not mapped");
+            }
+            if (e3 & HUGE_PAGE) != 0 {
+                return Err("Refusing to remap 1 GiB huge page as write-combining");
+            }
+
+            let pd = table_mut(e3 & ADDR_MASK);
+            let e2 = pd[i2];
+            if (e2 & PRESENT) == 0 {
+                return Err("Target PDE is not mapped");
+            }
+            if (e2 & HUGE_PAGE) != 0 {
+                let next_e2 = (e2 & !(WRITE_THROUGH | CACHE_DISABLE)) | PDE_PAT_2M;
+                pd[i2] = next_e2;
+                cpu::invlpg(cur);
+                remapped += 1;
+                let Some(next_cur) = (cur & !(HUGE_PAGE_2M_SIZE - 1)).checked_add(HUGE_PAGE_2M_SIZE)
+                else {
+                    break;
+                };
+                cur = next_cur;
+                continue;
+            }
+
+            let pt = table_mut(e2 & ADDR_MASK);
+            let e1 = pt[i1];
+            if (e1 & PRESENT) == 0 {
+                return Err("Target PTE is not mapped");
+            }
+            let next_e1 = (e1 & !(WRITE_THROUGH | CACHE_DISABLE)) | PTE_PAT_4K;
+            pt[i1] = next_e1;
+            cpu::invlpg(cur);
+            remapped += 1;
+
+            let Some(next_cur) = cur.checked_add(PAGE_SIZE) else {
+                break;
+            };
+            cur = next_cur;
+        }
+        asm!("mfence", options(nostack, preserves_flags));
+    }
+
+    Ok(remapped)
+}
+
+#[allow(dead_code)]
+fn read_leaf_entry(virt: u64) -> Option<(u64, bool)> {
+    let [i4, i3, i2, i1] = indices(virt);
+    unsafe {
+        let pml4 = table_ref(kernel_cr3());
+        let e4 = pml4[i4];
+        if (e4 & PRESENT) == 0 || (e4 & HUGE_PAGE) != 0 {
+            return None;
+        }
+        let pdpt = table_ref(e4 & ADDR_MASK);
+        let e3 = pdpt[i3];
+        if (e3 & PRESENT) == 0 || (e3 & HUGE_PAGE) != 0 {
+            return None;
+        }
+        let pd = table_ref(e3 & ADDR_MASK);
+        let e2 = pd[i2];
+        if (e2 & PRESENT) == 0 {
+            return None;
+        }
+        if (e2 & HUGE_PAGE) != 0 {
+            return Some((e2, true));
+        }
+        let pt = table_ref(e2 & ADDR_MASK);
+        let e1 = pt[i1];
+        if (e1 & PRESENT) == 0 {
+            return None;
+        }
+        Some((e1, false))
+    }
+}
+
+/// Validates `IA32_PAT` Write-Combining (`WC`) slot `PA4` programming, 4 KiB PTE PAT remapping,
+/// and 64-byte unrolled scanline copy + `sfence` byte-for-byte integrity across aligned and
+/// unaligned lengths (`0`, `7`, `64`, `131`, `512` bytes).
+#[allow(dead_code)]
+pub fn pat_wc_fb_v85_selftest() -> bool {
+    const DEFAULT_PAT: u64 = 0x0007_0406_0007_0406;
+    const EXPECTED_DEFAULT: u64 = 0x0007_0401_0007_0406;
+    if patch_pat_msr_slot4_wc(DEFAULT_PAT) != EXPECTED_DEFAULT {
+        return false;
+    }
+
+    const PATTERN_PAT: u64 = 0x0605_0403_0702_0100;
+    let patched = patch_pat_msr_slot4_wc(PATTERN_PAT);
+    if (patched & 0xFFFF_FFFF) != (PATTERN_PAT & 0xFFFF_FFFF)
+        || ((patched >> 32) & 0xFF) != (PAT_TYPE_WC as u64)
+        || (patched >> 40) != (PATTERN_PAT >> 40)
+    {
+        return false;
+    }
+
+    if pat_wc_pte_flags() != PTE_PAT_4K
+        || (pat_wc_pte_flags() & (WRITE_THROUGH | CACHE_DISABLE)) != 0
+    {
+        return false;
+    }
+
+    let pat_hw = cpuid_pat_supported();
+    let pat_init_ok = init_pat_write_combining();
+    if pat_init_ok != pat_hw || pat_wc_active() != pat_hw {
+        return false;
+    }
+    if pat_hw {
+        let live_msr = unsafe { rdmsr(IA32_PAT_MSR) };
+        if ((live_msr >> 32) & 0xFF) != (PAT_TYPE_WC as u64) {
+            return false;
+        }
+    }
+
+    const TEST_BASE: u64 = 0xFFFF_9000_0000_0000;
+    let mut scratch_virt = None;
+    let mut unmapped_virt = None;
+    for page in 0..4096u64 {
+        let candidate = TEST_BASE + page * PAGE_SIZE;
+        if translate(candidate).is_none() {
+            if scratch_virt.is_none() {
+                scratch_virt = Some(candidate);
+            } else {
+                unmapped_virt = Some(candidate);
+                break;
+            }
+        }
+    }
+    let Some(virt) = scratch_virt else {
+        return false;
+    };
+    let Some(phys) = pmm::alloc_frame() else {
+        return false;
+    };
+
+    if map_page(
+        virt,
+        phys,
+        PRESENT | WRITABLE | WRITE_THROUGH | CACHE_DISABLE,
+    )
+    .is_err()
+    {
+        pmm::free_frame(phys);
+        return false;
+    }
+
+    let mut passed = true;
+
+    if pat_hw {
+        match remap_range_write_combining(virt, PAGE_SIZE as usize) {
+            Ok(1) => match read_leaf_entry(virt) {
+                Some((pte, false)) => {
+                    if (pte & PTE_PAT_4K) == 0
+                        || (pte & WRITE_THROUGH) != 0
+                        || (pte & CACHE_DISABLE) != 0
+                    {
+                        passed = false;
+                    }
+                }
+                _ => passed = false,
+            },
+            _ => passed = false,
+        }
+        if let Some(bad_va) = unmapped_virt {
+            if remap_range_write_combining(bad_va, PAGE_SIZE as usize).is_ok() {
+                passed = false;
+            }
+        }
+    } else if remap_range_write_combining(virt, PAGE_SIZE as usize).is_ok() {
+        passed = false;
+    }
+
+    if passed {
+        const SENTINEL: u8 = 0xA5;
+        let lengths = [0usize, 7, 64, 131, 512];
+        let mut src = [0u8; 512];
+        let dst = virt as *mut u8;
+
+        for (case_idx, &len) in lengths.iter().enumerate() {
+            let dst_off = if case_idx == 3 { 3usize } else { 0usize };
+            for (i, b) in src[..len].iter_mut().enumerate() {
+                *b = ((i.wrapping_mul(37)).wrapping_add(len).wrapping_add(11)) as u8;
+            }
+            unsafe {
+                core::ptr::write_bytes(dst, SENTINEL, dst_off + len + 1);
+                crate::gfx::fb::copy_scanline_wc_64b(dst.add(dst_off), src.as_ptr(), len);
+                asm!("sfence", options(nostack, preserves_flags));
+                for i in 0..dst_off {
+                    if read_volatile(dst.add(i)) != SENTINEL {
+                        passed = false;
+                        break;
+                    }
+                }
+                for (i, &expected) in src[..len].iter().enumerate() {
+                    if read_volatile(dst.add(dst_off + i)) != expected {
+                        passed = false;
+                        break;
+                    }
+                }
+                if read_volatile(dst.add(dst_off + len)) != SENTINEL {
+                    passed = false;
+                }
+            }
+            if !passed {
+                break;
+            }
+        }
+    }
+
+    unsafe {
+        asm!("mfence", options(nostack, preserves_flags));
+    }
+    let _ = unmap_page(virt);
+    pmm::free_frame(phys);
+
+    if !passed {
+        return false;
+    }
+
+    crate::serial_println!(
+        "[wmos] pat_wc_v85 selftest ok ia32_pat_msr=ok pte_wc_flags=ok burst_sfence=ok"
+    );
+    true
 }

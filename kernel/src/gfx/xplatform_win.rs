@@ -1,4 +1,4 @@
-//! Cross-Platform Live Desktop GUI Windows (`v84.0.0` Wave 1).
+//! Cross-Platform Live Desktop GUI Windows (`v85.0.0` Wave 1).
 //!
 //! Mounts three native macOS Sequoia-styled floating window families directly on top of the
 //! WMOS desktop compositor without disturbing default boot output when no window is open:
@@ -1664,7 +1664,7 @@ pub fn handle_key_global(ev: KeyEvent) -> bool {
 }
 
 // ----------------------------------------------------------------------------
-// Boot Self-Test (`v84.0.0` Wave 1)
+// Boot Self-Test (`v85.0.0` Wave 1)
 // ----------------------------------------------------------------------------
 
 /// Boot self-test verifying Win64 Wine64 GUI window, Android `.apk` phone window, and Wayland

@@ -1,5 +1,5 @@
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 use crate::boot_info::FramebufferInfo;
 use crate::gfx::color::Color;
@@ -121,6 +121,69 @@ pub fn glass_cache_stats() -> (u64, u64) {
     )
 }
 
+/// Copies `byte_len` bytes from `src` to `dst` using 64-byte unrolled `u64` bursts for aligned
+/// interior pixels (matching x86-64 Write-Combining fill buffers) plus byte tails.
+///
+/// # Safety
+/// `src` must be valid for reads of `byte_len` bytes, `dst` must be valid for writes of
+/// `byte_len` bytes, and `[src, src + byte_len)` must not overlap `[dst, dst + byte_len)`.
+pub unsafe fn copy_scanline_wc_64b(dst: *mut u8, src: *const u8, byte_len: usize) {
+    if byte_len == 0 || dst.is_null() || src.is_null() {
+        return;
+    }
+
+    let mut offset = 0usize;
+    let head = ((8 - ((dst as usize) & 7)) & 7).min(byte_len);
+    while offset < head {
+        unsafe {
+            dst.add(offset).write_volatile(src.add(offset).read());
+        }
+        offset += 1;
+    }
+
+    let remaining = byte_len - offset;
+    let burst_end = offset + (remaining & !63usize);
+    while offset < burst_end {
+        unsafe {
+            let s = src.add(offset);
+            let d = dst.add(offset).cast::<u64>();
+            let w0 = s.add(0).cast::<u64>().read_unaligned();
+            let w1 = s.add(8).cast::<u64>().read_unaligned();
+            let w2 = s.add(16).cast::<u64>().read_unaligned();
+            let w3 = s.add(24).cast::<u64>().read_unaligned();
+            let w4 = s.add(32).cast::<u64>().read_unaligned();
+            let w5 = s.add(40).cast::<u64>().read_unaligned();
+            let w6 = s.add(48).cast::<u64>().read_unaligned();
+            let w7 = s.add(56).cast::<u64>().read_unaligned();
+            d.add(0).write_volatile(w0);
+            d.add(1).write_volatile(w1);
+            d.add(2).write_volatile(w2);
+            d.add(3).write_volatile(w3);
+            d.add(4).write_volatile(w4);
+            d.add(5).write_volatile(w5);
+            d.add(6).write_volatile(w6);
+            d.add(7).write_volatile(w7);
+        }
+        offset += 64;
+    }
+
+    let tail_qwords_end = offset + ((byte_len - offset) & !7usize);
+    while offset < tail_qwords_end {
+        unsafe {
+            let w = src.add(offset).cast::<u64>().read_unaligned();
+            dst.add(offset).cast::<u64>().write_volatile(w);
+        }
+        offset += 8;
+    }
+
+    while offset < byte_len {
+        unsafe {
+            dst.add(offset).write_volatile(src.add(offset).read());
+        }
+        offset += 1;
+    }
+}
+
 pub struct Framebuffer {
     info: FramebufferInfo,
     backbuffer: Option<Vec<u32>>,
@@ -131,6 +194,7 @@ pub struct Framebuffer {
     blur_tg: Vec<u8>,
     blur_tb: Vec<u8>,
     glass_cache: GlassCache,
+    wc_state: AtomicU8,
 }
 
 impl Framebuffer {
@@ -162,7 +226,36 @@ impl Framebuffer {
             blur_tg: Vec::new(),
             blur_tb: Vec::new(),
             glass_cache: GlassCache::new(),
+            wc_state: AtomicU8::new(0),
         }
+    }
+
+    /// Remaps the linear hardware GOP framebuffer as Write-Combining (`WC`) via `IA32_PAT` slot
+    /// `PA4`. Guarded so each `Framebuffer` attempts remapping at most once; callers must not
+    /// invoke this on heap-backed software test framebuffers.
+    #[allow(dead_code)]
+    pub fn enable_framebuffer_wc(&self) -> bool {
+        match self.wc_state.load(Ordering::Acquire) {
+            1 => return true,
+            2 => return false,
+            _ => {}
+        }
+        if self.info.addr.is_null() {
+            self.wc_state.store(2, Ordering::Release);
+            return false;
+        }
+        let Some(total_bytes) = self.info.pitch.checked_mul(self.info.height) else {
+            self.wc_state.store(2, Ordering::Release);
+            return false;
+        };
+        if total_bytes == 0 || !crate::mem::vmm::pat_wc_active() {
+            self.wc_state.store(2, Ordering::Release);
+            return false;
+        }
+        let ok = crate::mem::vmm::remap_range_write_combining(self.info.addr as u64, total_bytes)
+            .is_ok();
+        self.wc_state.store(if ok { 1 } else { 2 }, Ordering::Release);
+        ok
     }
 
     pub fn width(&self) -> usize {
@@ -439,20 +532,12 @@ impl Framebuffer {
 
             unsafe {
                 let dst_ptr = self.info.addr.add(dst_off);
-                if self.info.bpp == 32 && ((dst_ptr as usize) & 3 == 0) {
-                    let dst_u32 = dst_ptr.cast::<u32>();
-                    for (i, &raw) in src_row.iter().enumerate() {
-                        dst_u32.add(i).write_volatile(raw);
-                    }
-                } else if self.info.bpp == 32 {
-                    for (i, &raw) in src_row.iter().enumerate() {
-                        let bytes = raw.to_le_bytes();
-                        let p = dst_ptr.add(i * 4);
-                        p.add(0).write_volatile(bytes[0]);
-                        p.add(1).write_volatile(bytes[1]);
-                        p.add(2).write_volatile(bytes[2]);
-                        p.add(3).write_volatile(bytes[3]);
-                    }
+                if self.info.bpp == 32 {
+                    copy_scanline_wc_64b(
+                        dst_ptr,
+                        src_row.as_ptr().cast::<u8>(),
+                        src_row.len().saturating_mul(4),
+                    );
                 } else {
                     for (i, &raw) in src_row.iter().enumerate() {
                         let bytes = raw.to_le_bytes();
@@ -462,6 +547,11 @@ impl Framebuffer {
                         p.add(2).write_volatile(bytes[2]);
                     }
                 }
+            }
+        }
+        if crate::mem::vmm::pat_wc_active() {
+            unsafe {
+                core::arch::asm!("sfence", options(nostack, preserves_flags));
             }
         }
     }

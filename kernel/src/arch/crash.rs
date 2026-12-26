@@ -111,7 +111,7 @@ pub fn write_minidump(reason: &str, rip_hint: Option<u64>, cr2_hint: Option<u64>
 
     let mut report = format!(
         "WMOSDUMP1\n\
-         version=84.0.0\n\
+         version=85.0.0\n\
          timestamp={:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z\n\
          uptime_ticks={}\n\
          reason={}\n\
@@ -239,7 +239,7 @@ pub fn human_summary() -> Option<String> {
 pub fn crash_ux_selftest() -> bool {
     let valid_dump = "\
 WMOSDUMP1\n\
-version=84.0.0\n\
+version=85.0.0\n\
 timestamp=2026-12-23T12:00:00Z\n\
 uptime_ticks=4200\n\
 reason=page_fault\n\
@@ -255,13 +255,13 @@ frame[0]=0xffffffff80101000\n\
 reason=injected_tail_should_be_ignored\n\
 --- END_WMOSDUMP1 ---\n";
 
-    let expected = "Crash: reason=page_fault ver=84.0.0 rip=0xffffffff80102030 cr2=0x00000000deadbeef";
+    let expected = "Crash: reason=page_fault ver=85.0.0 rip=0xffffffff80102030 cr2=0x00000000deadbeef";
     let parsed_ok = parse_human_summary(valid_dump).as_deref() == Some(expected);
 
     let corrupt_cases = [
         "",
-        "NOTADUMP\nversion=84.0.0\nreason=oops\nrip=0x1\ncr2=0x0\n",
-        "WMOSDUMP1\nversion=84.0.0\nreason=truncated_no_regs\n",
+        "NOTADUMP\nversion=85.0.0\nreason=oops\nrip=0x1\ncr2=0x0\n",
+        "WMOSDUMP1\nversion=85.0.0\nreason=truncated_no_regs\n",
         "WMOSDUMP1\nversion=\nreason=empty_ver\nrip=0x1\ncr2=0x0\n",
     ];
     let corrupt_rejected = corrupt_cases

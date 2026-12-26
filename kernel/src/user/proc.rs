@@ -7,6 +7,7 @@ use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use crate::arch::cpu::Ring3FxSaveArea;
 use crate::arch::{apic, cpu, pit};
 use crate::auth;
 use crate::fs;
@@ -50,9 +51,14 @@ pub struct ProcInfo {
     pub stdout: String,
 }
 
+struct ProcEntry {
+    info: ProcInfo,
+    fx_state: Ring3FxSaveArea,
+}
+
 struct ProcLock {
     locked: AtomicBool,
-    inner: UnsafeCell<Option<Vec<ProcInfo>>>,
+    inner: UnsafeCell<Option<Vec<ProcEntry>>>,
 }
 
 unsafe impl Sync for ProcLock {}
@@ -87,7 +93,7 @@ impl<'a> Guard<'a> {
         Self { lock, saved_if }
     }
 
-    fn table_mut(&mut self) -> &mut Vec<ProcInfo> {
+    fn table_mut(&mut self) -> &mut Vec<ProcEntry> {
         let slot = unsafe { &mut *self.lock.inner.get() };
         slot.get_or_insert_with(Vec::new)
     }
@@ -112,30 +118,105 @@ pub fn register_start(ppid: u32, program: &str) -> u32 {
     let mut g = Guard::acquire(&PROCS);
     let tab = g.table_mut();
     if tab.len() >= MAX_PROCS {
-        if let Some(pos) = tab.iter().position(|p| p.state != ProcState::Running && p.reaped) {
+        if let Some(pos) = tab
+            .iter()
+            .position(|p| p.info.state != ProcState::Running && p.info.reaped)
+        {
             tab.remove(pos);
-        } else if let Some(pos) = tab.iter().position(|p| p.state != ProcState::Running) {
+        } else if let Some(pos) = tab.iter().position(|p| p.info.state != ProcState::Running) {
             tab.remove(pos);
         } else {
             tab.remove(0);
         }
     }
 
-    tab.push(ProcInfo {
-        pid,
-        ppid,
-        uid: user.uid,
-        gid: user.gid,
-        cpu_id,
-        state: ProcState::Running,
-        exit_code: 0,
-        reaped: false,
-        start_tick: now,
-        end_tick: now,
-        program: String::from(program),
-        stdout: String::new(),
+    tab.push(ProcEntry {
+        info: ProcInfo {
+            pid,
+            ppid,
+            uid: user.uid,
+            gid: user.gid,
+            cpu_id,
+            state: ProcState::Running,
+            exit_code: 0,
+            reaped: false,
+            start_tick: now,
+            end_tick: now,
+            program: String::from(program),
+            stdout: String::new(),
+        },
+        fx_state: Ring3FxSaveArea::default_user_state(),
     });
     pid
+}
+
+/// Saves a Ring-3 process's `FXSAVE64` SIMD/FPU context buffer into its process slot.
+#[allow(dead_code)]
+pub fn save_fx_state(pid: u32, area: &Ring3FxSaveArea) -> bool {
+    let mut g = Guard::acquire(&PROCS);
+    if let Some(entry) = g.table_mut().iter_mut().find(|p| p.info.pid == pid) {
+        entry.fx_state = *area;
+        return true;
+    }
+    false
+}
+
+/// Loads a copy of a Ring-3 process's saved `FXSAVE64` SIMD/FPU context buffer.
+#[allow(dead_code)]
+pub fn load_fx_state(pid: u32) -> Option<Ring3FxSaveArea> {
+    let mut g = Guard::acquire(&PROCS);
+    g.table_mut()
+        .iter()
+        .find(|p| p.info.pid == pid)
+        .map(|entry| entry.fx_state)
+}
+
+/// Resets a Ring-3 process's SIMD/FPU context to the clean default state (`FCW=0x037F`, `MXCSR=0x1F80`).
+#[allow(dead_code)]
+pub fn reset_fx_state(pid: u32) -> bool {
+    let mut g = Guard::acquire(&PROCS);
+    if let Some(entry) = g.table_mut().iter_mut().find(|p| p.info.pid == pid) {
+        entry.fx_state = Ring3FxSaveArea::default_user_state();
+        return true;
+    }
+    false
+}
+
+/// Copies `FXSAVE64` state from `src_pid` to `dst_pid` for fork/clone inheritance.
+#[allow(dead_code)]
+pub fn clone_fx_state(src_pid: u32, dst_pid: u32) -> bool {
+    let mut g = Guard::acquire(&PROCS);
+    let tab = g.table_mut();
+    let Some(src_fx) = tab
+        .iter()
+        .find(|p| p.info.pid == src_pid)
+        .map(|entry| entry.fx_state)
+    else {
+        return false;
+    };
+    if let Some(dst) = tab.iter_mut().find(|p| p.info.pid == dst_pid) {
+        dst.fx_state = src_fx;
+        return true;
+    }
+    false
+}
+
+/// Performs hardware `FXSAVE64` for `outgoing_pid` and `FXRSTOR64` for `incoming_pid`.
+#[allow(dead_code)]
+pub fn switch_fx_state(outgoing_pid: u32, incoming_pid: u32) -> bool {
+    if outgoing_pid == incoming_pid {
+        return true;
+    }
+    let mut g = Guard::acquire(&PROCS);
+    let tab = g.table_mut();
+    if let Some(out_entry) = tab.iter_mut().find(|p| p.info.pid == outgoing_pid) {
+        cpu::fxsave64_to(&mut out_entry.fx_state);
+    }
+    if let Some(in_entry) = tab.iter().find(|p| p.info.pid == incoming_pid) {
+        cpu::fxrstor64_from(&in_entry.fx_state);
+        return true;
+    }
+    false
 }
 
 /// Updates process `pid` with its exit code and captured stdout.
@@ -143,7 +224,8 @@ pub fn mark_exit(pid: u32, exit_code: i64, stdout: &str) {
     let now = pit::ticks();
     let mut g = Guard::acquire(&PROCS);
     let tab = g.table_mut();
-    if let Some(p) = tab.iter_mut().find(|p| p.pid == pid) {
+    if let Some(entry) = tab.iter_mut().find(|p| p.info.pid == pid) {
+        let p = &mut entry.info;
         p.state = if exit_code < 0 {
             ProcState::Killed
         } else {
@@ -165,25 +247,28 @@ pub fn wait_child(target_pid: i32, ppid: u32) -> Option<(u32, i64)> {
     let mut g = Guard::acquire(&PROCS);
     let tab = g.table_mut();
     let idx = if target_pid <= 0 {
-        tab.iter()
-            .position(|p| p.ppid == ppid && p.state != ProcState::Running && !p.reaped)
+        tab.iter().position(|p| {
+            p.info.ppid == ppid && p.info.state != ProcState::Running && !p.info.reaped
+        })
     } else {
         let want = target_pid as u32;
-        tab.iter()
-            .position(|p| p.pid == want && p.state != ProcState::Running && !p.reaped)
+        tab.iter().position(|p| {
+            p.info.pid == want && p.info.state != ProcState::Running && !p.info.reaped
+        })
     }?;
 
-    tab[idx].reaped = true;
-    Some((tab[idx].pid, tab[idx].exit_code))
+    tab[idx].info.reaped = true;
+    Some((tab[idx].info.pid, tab[idx].info.exit_code))
 }
 
 /// Marks a tracked process as killed/reaped by PID (for `kill <pid>` and `SYS_KILL`).
 pub fn kill_pid(pid: u32, signal: i32) -> Result<(), &'static str> {
     let mut g = Guard::acquire(&PROCS);
     let tab = g.table_mut();
-    let Some(p) = tab.iter_mut().find(|p| p.pid == pid) else {
+    let Some(entry) = tab.iter_mut().find(|p| p.info.pid == pid) else {
         return Err("No such process");
     };
+    let p = &mut entry.info;
     if p.state == ProcState::Running {
         p.state = ProcState::Killed;
         p.exit_code = -(signal.abs().max(1) as i64);
@@ -197,13 +282,19 @@ pub fn kill_pid(pid: u32, signal: i32) -> Result<(), &'static str> {
 /// Returns a single tracked process snapshot by PID.
 pub fn get(pid: u32) -> Option<ProcInfo> {
     let mut g = Guard::acquire(&PROCS);
-    g.table_mut().iter().find(|p| p.pid == pid).cloned()
+    g.table_mut()
+        .iter()
+        .find(|p| p.info.pid == pid)
+        .map(|entry| entry.info.clone())
 }
 
 /// Returns a cloned snapshot of all tracked Ring-3 POSIX processes.
 pub fn list() -> Vec<ProcInfo> {
     let mut g = Guard::acquire(&PROCS);
-    g.table_mut().clone()
+    g.table_mut()
+        .iter()
+        .map(|entry| entry.info.clone())
+        .collect()
 }
 
 struct BgJob {

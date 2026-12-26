@@ -1682,7 +1682,15 @@ const MAX_APK_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 
 const AXML_FILE_HEADER: u32 = 0x0008_0003;
 const AXML_CHUNK_STRING_POOL: u16 = 0x0001;
+const AXML_CHUNK_RESOURCE_MAP: u16 = 0x0180;
 const AXML_CHUNK_START_ELEMENT: u16 = 0x0102;
+const AXML_CHUNK_END_ELEMENT: u16 = 0x0103;
+const ARSC_RES_TABLE_TYPE: u16 = 0x0002;
+const ARSC_RES_TABLE_PACKAGE_TYPE: u16 = 0x0200;
+const ARSC_RES_TABLE_TYPE_TYPE: u16 = 0x0201;
+const ARSC_RES_TABLE_TYPE_SPEC_TYPE: u16 = 0x0202;
+const MAX_DALVIK_ARRAY_LEN: usize = 65_536;
+const MAX_TRY_HANDLERS: usize = 256;
 
 const DEX_HEADER_SIZE: usize = 0x70;
 const DEX_ENDIAN_CONSTANT: u32 = 0x1234_5678;
@@ -1733,10 +1741,24 @@ struct DexFieldId {
 }
 
 #[derive(Clone, Debug)]
+struct DexCatchHandler {
+    type_desc: Option<String>,
+    handler_pc: usize,
+}
+
+#[derive(Clone, Debug)]
+struct DexTryItem {
+    start_pc: usize,
+    end_pc: usize,
+    handlers: Vec<DexCatchHandler>,
+}
+
+#[derive(Clone, Debug)]
 struct DexCodeItem {
     registers_size: u16,
     ins_size: u16,
     insns: Vec<u16>,
+    tries: Vec<DexTryItem>,
 }
 
 #[derive(Clone, Debug)]
@@ -1765,6 +1787,8 @@ enum DalvikVal {
     Int(i32),
     Str(String),
     StringBuilder(usize),
+    Array(usize),
+    Exception { type_desc: String, message: String },
     PrintStreamOut,
     ActivityThis,
     CanvasThis,
@@ -1784,6 +1808,14 @@ impl DalvikVal {
             Self::Int(v) => format!("{}", v),
             Self::Str(s) => s.clone(),
             Self::StringBuilder(id) => sb_heap.get(*id).cloned().unwrap_or_default(),
+            Self::Array(id) => format!("[Array#{}]", id),
+            Self::Exception { type_desc, message } => {
+                if message.is_empty() || message == type_desc {
+                    type_desc.clone()
+                } else {
+                    format!("{}: {}", type_desc, message)
+                }
+            }
             Self::PrintStreamOut => String::from("[System.out]"),
             Self::ActivityThis => String::from("[Activity]"),
             Self::CanvasThis => String::from("[Canvas]"),
@@ -1797,6 +1829,8 @@ pub struct DalvikSandboxVm<'a> {
     dex: &'a DexFile,
     steps: usize,
     sb_heap: Vec<String>,
+    array_heap: Vec<Vec<DalvikVal>>,
+    pending_exception: Option<DalvikVal>,
     stdout: String,
     logcat: Vec<String>,
     activity_title: Option<String>,
@@ -2088,7 +2122,7 @@ impl DexFile {
                         .get(running_idx)
                         .ok_or("DEX encoded_method references invalid method_id")?;
                     if code_off != 0 {
-                        let code = parse_code_item(dex, code_off)?;
+                        let code = parse_code_item(dex, code_off, &types)?;
                         loaded_methods.push(DexLoadedMethod {
                             method_idx: running_idx,
                             class_desc: class_desc.clone(),
@@ -2114,12 +2148,17 @@ impl DexFile {
     }
 }
 
-fn parse_code_item(dex: &[u8], code_off: usize) -> Result<DexCodeItem, &'static str> {
+fn parse_code_item(
+    dex: &[u8],
+    code_off: usize,
+    types: &[String],
+) -> Result<DexCodeItem, &'static str> {
     if code_off.checked_add(16).map_or(true, |e| e > dex.len()) {
         return Err("DEX code_item header out of bounds");
     }
     let registers_size = read_u16_le(dex, code_off)?;
     let ins_size = read_u16_le(dex, code_off + 2)?;
+    let tries_size = read_u16_le(dex, code_off + 6)? as usize;
     let insns_size = read_u32_le(dex, code_off + 12)? as usize;
     if (registers_size as usize) > MAX_DALVIK_REGS || ins_size > registers_size {
         return Err("DEX code_item register count exceeds 32-register sandbox limit");
@@ -2139,10 +2178,88 @@ fn parse_code_item(dex: &[u8], code_off: usize) -> Result<DexCodeItem, &'static 
     for i in 0..insns_size {
         insns.push(read_u16_le(dex, insns_start + i * 2)?);
     }
+
+    let mut tries = Vec::new();
+    if tries_size > 0 {
+        if tries_size > MAX_TRY_HANDLERS {
+            return Err("DEX code_item tries_size exceeds sandbox cap");
+        }
+        let padding = if (insns_size & 1) != 0 { 2usize } else { 0usize };
+        let tries_start = insns_start
+            .checked_add(insns_bytes + padding)
+            .ok_or("DEX code_item tries offset overflow")?;
+        let tries_bytes = tries_size
+            .checked_mul(8)
+            .ok_or("DEX code_item tries table size overflow")?;
+        let handlers_base = tries_start
+            .checked_add(tries_bytes)
+            .ok_or("DEX code_item handlers offset overflow")?;
+        if handlers_base >= dex.len() {
+            return Err("DEX code_item try_item/handler table truncated");
+        }
+
+        tries.reserve(tries_size);
+        for t_idx in 0..tries_size {
+            let t_off = tries_start + t_idx * 8;
+            let start_pc = read_u32_le(dex, t_off)? as usize;
+            let insn_count = read_u16_le(dex, t_off + 4)? as usize;
+            let handler_off = read_u16_le(dex, t_off + 6)? as usize;
+            let end_pc = start_pc
+                .checked_add(insn_count)
+                .ok_or("DEX try_item range overflow")?;
+            if insn_count == 0 || end_pc > insns_size {
+                return Err("DEX try_item PC range outside code_item");
+            }
+            let mut h_pos = handlers_base
+                .checked_add(handler_off)
+                .ok_or("DEX catch handler offset overflow")?;
+            if h_pos >= dex.len() {
+                return Err("DEX catch handler offset out of bounds");
+            }
+            let signed_count = read_sleb128(dex, &mut h_pos)?;
+            let typed_count = signed_count.unsigned_abs() as usize;
+            if typed_count > MAX_TRY_HANDLERS {
+                return Err("DEX catch handler count exceeds sandbox cap");
+            }
+            let mut handlers = Vec::with_capacity(typed_count + usize::from(signed_count <= 0));
+            for _ in 0..typed_count {
+                let type_idx = read_uleb128(dex, &mut h_pos)? as usize;
+                let addr = read_uleb128(dex, &mut h_pos)? as usize;
+                let type_desc = types
+                    .get(type_idx)
+                    .ok_or("DEX catch handler type_idx out of range")?
+                    .clone();
+                if addr >= insns_size {
+                    return Err("DEX catch handler target PC out of bounds");
+                }
+                handlers.push(DexCatchHandler {
+                    type_desc: Some(type_desc),
+                    handler_pc: addr,
+                });
+            }
+            if signed_count <= 0 {
+                let catch_all_addr = read_uleb128(dex, &mut h_pos)? as usize;
+                if catch_all_addr >= insns_size {
+                    return Err("DEX catch-all handler target PC out of bounds");
+                }
+                handlers.push(DexCatchHandler {
+                    type_desc: None,
+                    handler_pc: catch_all_addr,
+                });
+            }
+            tries.push(DexTryItem {
+                start_pc,
+                end_pc,
+                handlers,
+            });
+        }
+    }
+
     Ok(DexCodeItem {
         registers_size,
         ins_size,
         insns,
+        tries,
     })
 }
 
@@ -2152,6 +2269,8 @@ impl<'a> DalvikSandboxVm<'a> {
             dex,
             steps: 0,
             sb_heap: Vec::new(),
+            array_heap: Vec::new(),
+            pending_exception: None,
             stdout: String::new(),
             logcat: Vec::new(),
             activity_title: None,
@@ -2164,10 +2283,52 @@ impl<'a> DalvikSandboxVm<'a> {
             dex,
             steps: 0,
             sb_heap: Vec::new(),
+            array_heap: Vec::new(),
+            pending_exception: None,
             stdout: String::new(),
             logcat: Vec::new(),
             activity_title: None,
             canvas: Some(canvas),
+        }
+    }
+
+    fn find_catch_handler(tries: &[DexTryItem], pc: usize, exc_type: &str) -> Option<usize> {
+        for item in tries {
+            if pc >= item.start_pc && pc < item.end_pc {
+                for h in &item.handlers {
+                    match h.type_desc.as_deref() {
+                        None => return Some(h.handler_pc),
+                        Some(td)
+                            if td == exc_type
+                                || td == "Ljava/lang/Exception;"
+                                || td == "Ljava/lang/Throwable;" =>
+                        {
+                            return Some(h.handler_pc);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn raise_exception(
+        &mut self,
+        tries: &[DexTryItem],
+        pc: usize,
+        exc_type: &str,
+        message: &str,
+        fallback_err: &'static str,
+    ) -> Result<usize, &'static str> {
+        if let Some(handler_pc) = Self::find_catch_handler(tries, pc, exc_type) {
+            self.pending_exception = Some(DalvikVal::Exception {
+                type_desc: String::from(exc_type),
+                message: String::from(message),
+            });
+            Ok(handler_pc)
+        } else {
+            Err(fallback_err)
         }
     }
 
@@ -2227,6 +2388,13 @@ impl<'a> DalvikSandboxVm<'a> {
                     regs[vaa] = last_result.clone();
                     pc += 1;
                 }
+                0x0D => {
+                    // move-exception vAA (11x)
+                    let vaa = ((u0 >> 8) & 0xFF) as usize;
+                    check_reg(vaa, reg_count)?;
+                    regs[vaa] = self.pending_exception.take().unwrap_or(DalvikVal::Null);
+                    pc += 1;
+                }
                 0x0E => {
                     // return-void (10x)
                     return Ok(DalvikVal::Int(0));
@@ -2277,6 +2445,47 @@ impl<'a> DalvikSandboxVm<'a> {
                     regs[vaa] = DalvikVal::Str(s);
                     pc += 2;
                 }
+                0x1C => {
+                    // const-class vAA, type@BBBB (21c)
+                    let vaa = ((u0 >> 8) & 0xFF) as usize;
+                    check_reg(vaa, reg_count)?;
+                    let t_idx = fetch_unit(insns, pc + 1)? as usize;
+                    let t_desc = self
+                        .dex
+                        .types
+                        .get(t_idx)
+                        .ok_or("Dalvik const-class type index out of range")?
+                        .clone();
+                    regs[vaa] = DalvikVal::Str(t_desc);
+                    pc += 2;
+                }
+                0x21 => {
+                    // array-length vA, vB (12x)
+                    let va = ((u0 >> 8) & 0x0F) as usize;
+                    let vb = ((u0 >> 12) & 0x0F) as usize;
+                    check_reg(va, reg_count)?;
+                    check_reg(vb, reg_count)?;
+                    match regs[vb] {
+                        DalvikVal::Array(arr_id) => {
+                            let len = self
+                                .array_heap
+                                .get(arr_id)
+                                .map(Vec::len)
+                                .ok_or("Dalvik invalid array reference")?;
+                            regs[va] = DalvikVal::Int(len as i32);
+                            pc += 1;
+                        }
+                        _ => {
+                            pc = self.raise_exception(
+                                &method.code.tries,
+                                pc,
+                                "Ljava/lang/NullPointerException;",
+                                "array-length on non-array",
+                                "Dalvik NullPointerException: array-length on non-array",
+                            )?;
+                        }
+                    }
+                }
                 0x22 => {
                     // new-instance vAA, type@BBBB (21c)
                     let vaa = ((u0 >> 8) & 0xFF) as usize;
@@ -2291,10 +2500,192 @@ impl<'a> DalvikSandboxVm<'a> {
                         let id = self.sb_heap.len();
                         self.sb_heap.push(String::new());
                         regs[vaa] = DalvikVal::StringBuilder(id);
+                    } else if t_desc.ends_with("Exception;")
+                        || t_desc.ends_with("Throwable;")
+                        || t_desc.ends_with("Error;")
+                    {
+                        regs[vaa] = DalvikVal::Exception {
+                            type_desc: t_desc.clone(),
+                            message: t_desc.clone(),
+                        };
                     } else {
                         regs[vaa] = DalvikVal::ActivityThis;
                     }
                     pc += 2;
+                }
+                0x23 => {
+                    // new-array vA, vB, type@CCCC (22c)
+                    let va = ((u0 >> 8) & 0x0F) as usize;
+                    let vb = ((u0 >> 12) & 0x0F) as usize;
+                    check_reg(va, reg_count)?;
+                    check_reg(vb, reg_count)?;
+                    let t_idx = fetch_unit(insns, pc + 1)? as usize;
+                    let t_desc = self
+                        .dex
+                        .types
+                        .get(t_idx)
+                        .ok_or("Dalvik new-array type index out of range")?;
+                    let raw_len = regs[vb].as_i32();
+                    if raw_len < 0 || (raw_len as usize) > MAX_DALVIK_ARRAY_LEN {
+                        pc = self.raise_exception(
+                            &method.code.tries,
+                            pc,
+                            "Ljava/lang/NegativeArraySizeException;",
+                            "invalid array size",
+                            "Dalvik NegativeArraySizeException",
+                        )?;
+                    } else {
+                        let default_elem = if t_desc.starts_with("[L") || t_desc.starts_with("[[") {
+                            DalvikVal::Null
+                        } else {
+                            DalvikVal::Int(0)
+                        };
+                        let id = self.array_heap.len();
+                        self.array_heap.push(vec![default_elem; raw_len as usize]);
+                        regs[va] = DalvikVal::Array(id);
+                        pc += 2;
+                    }
+                }
+                0x24 => {
+                    // filled-new-array {vC, vD, vE, vF, vG}, type@BBBB (35c)
+                    let argc = ((u0 >> 12) & 0x0F) as usize;
+                    let vg = ((u0 >> 8) & 0x0F) as usize;
+                    if argc > 5 {
+                        return Err("Dalvik filled-new-array argument count exceeds 5");
+                    }
+                    let t_idx = fetch_unit(insns, pc + 1)? as usize;
+                    let _t_desc = self
+                        .dex
+                        .types
+                        .get(t_idx)
+                        .ok_or("Dalvik filled-new-array type index out of range")?;
+                    let u2 = fetch_unit(insns, pc + 2)?;
+                    let reg_ids = [
+                        (u2 & 0x0F) as usize,
+                        ((u2 >> 4) & 0x0F) as usize,
+                        ((u2 >> 8) & 0x0F) as usize,
+                        ((u2 >> 12) & 0x0F) as usize,
+                        vg,
+                    ];
+                    let mut elems = Vec::with_capacity(argc);
+                    for &r in &reg_ids[..argc] {
+                        check_reg(r, reg_count)?;
+                        elems.push(regs[r].clone());
+                    }
+                    let id = self.array_heap.len();
+                    self.array_heap.push(elems);
+                    last_result = DalvikVal::Array(id);
+                    pc += 3;
+                }
+                0x27 => {
+                    // throw vAA (11x)
+                    let vaa = ((u0 >> 8) & 0xFF) as usize;
+                    check_reg(vaa, reg_count)?;
+                    let (exc_type, exc_msg) = match &regs[vaa] {
+                        DalvikVal::Exception { type_desc, message } => {
+                            (type_desc.clone(), message.clone())
+                        }
+                        other => (
+                            String::from("Ljava/lang/RuntimeException;"),
+                            other.display_text(&self.sb_heap),
+                        ),
+                    };
+                    pc = self.raise_exception(
+                        &method.code.tries,
+                        pc,
+                        &exc_type,
+                        &exc_msg,
+                        "Dalvik uncaught exception",
+                    )?;
+                }
+                0x44 | 0x46 => {
+                    // aget / aget-object vAA, vBB, vCC (23x)
+                    let vaa = ((u0 >> 8) & 0xFF) as usize;
+                    let u1 = fetch_unit(insns, pc + 1)?;
+                    let vbb = (u1 & 0xFF) as usize;
+                    let vcc = ((u1 >> 8) & 0xFF) as usize;
+                    check_reg(vaa, reg_count)?;
+                    check_reg(vbb, reg_count)?;
+                    check_reg(vcc, reg_count)?;
+                    let idx = regs[vcc].as_i32();
+                    match regs[vbb] {
+                        DalvikVal::Array(arr_id) => {
+                            let elem = self.array_heap.get(arr_id).and_then(|arr| {
+                                if idx >= 0 && (idx as usize) < arr.len() {
+                                    Some(arr[idx as usize].clone())
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(val) = elem {
+                                regs[vaa] = val;
+                                pc += 2;
+                            } else {
+                                pc = self.raise_exception(
+                                    &method.code.tries,
+                                    pc,
+                                    "Ljava/lang/ArrayIndexOutOfBoundsException;",
+                                    "aget index out of bounds",
+                                    "Dalvik ArrayIndexOutOfBoundsException",
+                                )?;
+                            }
+                        }
+                        _ => {
+                            pc = self.raise_exception(
+                                &method.code.tries,
+                                pc,
+                                "Ljava/lang/NullPointerException;",
+                                "aget on non-array",
+                                "Dalvik NullPointerException: aget on non-array",
+                            )?;
+                        }
+                    }
+                }
+                0x4B | 0x4D => {
+                    // aput / aput-object vAA, vBB, vCC (23x)
+                    let vaa = ((u0 >> 8) & 0xFF) as usize;
+                    let u1 = fetch_unit(insns, pc + 1)?;
+                    let vbb = (u1 & 0xFF) as usize;
+                    let vcc = ((u1 >> 8) & 0xFF) as usize;
+                    check_reg(vaa, reg_count)?;
+                    check_reg(vbb, reg_count)?;
+                    check_reg(vcc, reg_count)?;
+                    let idx = regs[vcc].as_i32();
+                    let val = regs[vaa].clone();
+                    match regs[vbb] {
+                        DalvikVal::Array(arr_id) => {
+                            let ok = if let Some(arr) = self.array_heap.get_mut(arr_id) {
+                                if idx >= 0 && (idx as usize) < arr.len() {
+                                    arr[idx as usize] = val;
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            if ok {
+                                pc += 2;
+                            } else {
+                                pc = self.raise_exception(
+                                    &method.code.tries,
+                                    pc,
+                                    "Ljava/lang/ArrayIndexOutOfBoundsException;",
+                                    "aput index out of bounds",
+                                    "Dalvik ArrayIndexOutOfBoundsException",
+                                )?;
+                            }
+                        }
+                        _ => {
+                            pc = self.raise_exception(
+                                &method.code.tries,
+                                pc,
+                                "Ljava/lang/NullPointerException;",
+                                "aput on non-array",
+                                "Dalvik NullPointerException: aput on non-array",
+                            )?;
+                        }
+                    }
                 }
                 0x28 => {
                     // goto +AA (10t)
@@ -2551,6 +2942,23 @@ impl<'a> DalvikSandboxVm<'a> {
                 Ok(DalvikVal::Int(0))
             }
             ("Landroid/app/Activity;", "<init>") | ("Ljava/lang/Object;", "<init>") => {
+                Ok(DalvikVal::Int(0))
+            }
+            (cls, "<init>")
+                if cls.ends_with("Exception;")
+                    || cls.ends_with("Throwable;")
+                    || cls.ends_with("Error;") =>
+            {
+                let msg = call_args
+                    .get(1)
+                    .map(|v| v.display_text(&self.sb_heap))
+                    .unwrap_or_else(|| String::from(cls));
+                if argc >= 1 && first_reg < caller_regs.len() {
+                    caller_regs[first_reg] = DalvikVal::Exception {
+                        type_desc: String::from(cls),
+                        message: msg,
+                    };
+                }
                 Ok(DalvikVal::Int(0))
             }
             ("Landroid/graphics/Canvas;", "drawColor") => {
@@ -3487,14 +3895,55 @@ fn build_demo_classes_dex(activity_desc: &str, banner: &str) -> Vec<u8> {
 }
 
 fn emit_code_item(out: &mut Vec<u8>, regs: u16, ins: u16, outs: u16, insns: &[u16]) {
+    emit_code_item_with_tries(out, regs, ins, outs, insns, &[]);
+}
+
+fn emit_code_item_with_tries(
+    out: &mut Vec<u8>,
+    regs: u16,
+    ins: u16,
+    outs: u16,
+    insns: &[u16],
+    tries: &[(u32, u16, &[(u32, u32)], Option<u32>)],
+) {
     out.extend_from_slice(&regs.to_le_bytes());
     out.extend_from_slice(&ins.to_le_bytes());
     out.extend_from_slice(&outs.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes()); // tries_size
+    out.extend_from_slice(&(tries.len() as u16).to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes()); // debug_info_off
     out.extend_from_slice(&(insns.len() as u32).to_le_bytes());
     for &u in insns {
         out.extend_from_slice(&u.to_le_bytes());
+    }
+    if !tries.is_empty() {
+        if (insns.len() & 1) != 0 {
+            out.extend_from_slice(&0u16.to_le_bytes());
+        }
+        let mut handler_bytes = Vec::new();
+        let mut handler_offs = Vec::with_capacity(tries.len());
+        write_uleb128(&mut handler_bytes, tries.len() as u32);
+        for &(_, _, typed, catch_all) in tries {
+            handler_offs.push(handler_bytes.len() as u16);
+            let signed_sz = if catch_all.is_some() {
+                -(typed.len() as i32)
+            } else {
+                typed.len() as i32
+            };
+            write_sleb128(&mut handler_bytes, signed_sz);
+            for &(type_idx, handler_pc) in typed {
+                write_uleb128(&mut handler_bytes, type_idx);
+                write_uleb128(&mut handler_bytes, handler_pc);
+            }
+            if let Some(ca_pc) = catch_all {
+                write_uleb128(&mut handler_bytes, ca_pc);
+            }
+        }
+        for (idx, &(start_pc, insn_count, _, _)) in tries.iter().enumerate() {
+            out.extend_from_slice(&start_pc.to_le_bytes());
+            out.extend_from_slice(&insn_count.to_le_bytes());
+            out.extend_from_slice(&handler_offs[idx].to_le_bytes());
+        }
+        out.extend_from_slice(&handler_bytes);
     }
 }
 
@@ -3676,6 +4125,41 @@ fn write_uleb128(out: &mut Vec<u8>, mut val: u32) {
         if val == 0 {
             break;
         }
+    }
+}
+
+fn read_sleb128(buf: &[u8], pos: &mut usize) -> Result<i32, &'static str> {
+    let mut result = 0i32;
+    let mut shift = 0u32;
+    let mut byte = 0u8;
+    for _ in 0..5 {
+        byte = *buf.get(*pos).ok_or("Truncated SLEB128 integer")?;
+        *pos += 1;
+        result |= ((byte & 0x7F) as i32) << shift;
+        shift += 7;
+        if (byte & 0x80) == 0 {
+            break;
+        }
+    }
+    if (byte & 0x80) != 0 {
+        return Err("Overlong SLEB128 integer in DEX");
+    }
+    if shift < 32 && (byte & 0x40) != 0 {
+        result |= !0i32 << shift;
+    }
+    Ok(result)
+}
+
+fn write_sleb128(out: &mut Vec<u8>, mut val: i32) {
+    loop {
+        let byte = (val & 0x7F) as u8;
+        val >>= 7;
+        let done = (val == 0 && (byte & 0x40) == 0) || (val == -1 && (byte & 0x40) != 0);
+        if done {
+            out.push(byte);
+            break;
+        }
+        out.push(byte | 0x80);
     }
 }
 
@@ -3884,7 +4368,7 @@ fn build_extended_win32_shim_test_exe() -> Vec<u8> {
     pe
 }
 
-/// End-to-end Wave 3 (`v84.0.0`) self-test covering Win64 PE32+ relocation/execution/imports,
+/// End-to-end Wave 3 (`v85.0.0`) self-test covering Win64 PE32+ relocation/execution/imports,
 /// malformed PE rejection, Android `.apk`/`classes.dex` Dalvik execution, and Adler-32 tamper rejection.
 pub fn pe_apk_container_v80_selftest() -> bool {
     // 1. Valid Win64 PE32+ `.exe` relocated load + KERNEL32/USER32 stdout & GUI capture.
@@ -4021,7 +4505,7 @@ pub fn pe_apk_container_v80_selftest() -> bool {
 }
 
 // ============================================================================
-// Part C: Deep Win64 Wine Multi-DLL Subsystem (`Wine64Subsystem` v84.0.0)
+// Part C: Deep Win64 Wine Multi-DLL Subsystem (`Wine64Subsystem` v85.0.0)
 // ============================================================================
 
 /// Linear virtual base of the 64-bit Windows Thread Environment Block (`GS:[0x30]`).
@@ -4643,7 +5127,7 @@ impl WinRegistryHive {
 
     /// Serializes the registry hive to Wine's `/etc/wine/system.reg` (`WINE REGISTRY Version 2`) format.
     pub fn serialize_system_reg(&self) -> String {
-        let mut out = String::from("WINE REGISTRY Version 2\n;; Generated by WMOS Wine64 v84.0.0\n\n");
+        let mut out = String::from("WINE REGISTRY Version 2\n;; Generated by WMOS Wine64 v85.0.0\n\n");
         for (key_path, values) in &self.keys {
             if values.is_empty() {
                 continue;
@@ -7344,7 +7828,7 @@ impl BinderIpcBus {
         bus.register_builtin("SurfaceFlinger", "android.ui.ISurfaceComposer");
         bus.packages.insert(
             String::from("com.wmos.art83"),
-            (String::from("84.0.0"), 8300),
+            (String::from("85.0.0"), 8300),
         );
         bus.packages.insert(
             String::from("com.wmos.sandbox"),
@@ -7875,10 +8359,10 @@ impl AndroidSurfaceCanvas {
 }
 
 // ============================================================================
-// Part E: Wave 3 (`v84.0.0`) Deep Win64 Wine + Android ART/Binder Self-Test
+// Part E: Wave 3 (`v85.0.0`) Deep Win64 Wine + Android ART/Binder Self-Test
 // ============================================================================
 
-/// Boot self-test (`v84.0.0` Wave 3 Pillar 5B) verifying:
+/// Boot self-test (`v85.0.0` Wave 3 Pillar 5B) verifying:
 /// 1. `Wine64Subsystem`: `GS:[0x30]` TEB / `GS:[0x60]` PEB + 7-DLL `PEB_LDR_DATA` + TLS,
 ///    `ntdll.dll` Heap/File/QPC, `advapi32.dll` Registry (`HKCU\Software\WMOS\Wine64` + `system.reg`),
 ///    `user32.dll` + `gdi32.dll` 160x120 window chrome + `FillRect` + `TextOutA("WMOS Wine64")` + `BitBlt`,
@@ -8416,7 +8900,7 @@ pub fn wine64_art_binder_v83_selftest() -> bool {
     if pms_tx.status != 0
         || pms_tx.reply.read_i32() != Ok(0)
         || pms_tx.reply.read_i32() != Ok(1)
-        || pms_tx.reply.read_string16().as_deref() != Ok("84.0.0")
+        || pms_tx.reply.read_string16().as_deref() != Ok("85.0.0")
     {
         return false;
     }
@@ -8521,6 +9005,1124 @@ pub fn wine64_art_binder_v83_selftest() -> bool {
 
     crate::serial_println!(
         "[wmos] wine_art_v83 selftest ok teb_peb_gdi_d3d=ok binder_art_surface=ok"
+    );
+    true
+}
+
+// ============================================================================
+// v85.0.0: Android Binary AXML, resources.arsc & Win64 ABI / DEX Try-Catch Suite
+// ============================================================================
+
+/// Decoded attribute inside an Android binary `AXML` start-element chunk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AxmlAttribute {
+    pub name: String,
+    pub value: String,
+    pub data_type: u8,
+    pub raw_data: u32,
+}
+
+/// Decoded XML element from an Android binary `AXML` manifest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AxmlElement {
+    pub name: String,
+    pub line_number: u32,
+    pub attributes: Vec<AxmlAttribute>,
+}
+
+/// Parsed Android binary `AXML` (`ResChunk_header` `0x0003`) manifest document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AxmlDocument {
+    pub string_pool: Vec<String>,
+    pub resource_ids: Vec<u32>,
+    pub elements: Vec<AxmlElement>,
+    pub package_name: String,
+    pub version_code: Option<u32>,
+    pub version_name: String,
+    pub activities: Vec<String>,
+    pub closed_elements: usize,
+}
+
+/// Summary of a single `ResTable_package` (`0x0200`) inside `resources.arsc`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArscPackageSummary {
+    pub id: u32,
+    pub name: String,
+    pub type_strings: usize,
+    pub key_strings: usize,
+    pub type_spec_count: usize,
+    pub type_chunk_count: usize,
+    pub entry_count: usize,
+}
+
+/// Parsed summary of an Android `resources.arsc` (`RES_TABLE_TYPE = 0x0002`) archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArscTableSummary {
+    pub package_count: u32,
+    pub global_string_count: usize,
+    pub global_strings: Vec<String>,
+    pub packages: Vec<ArscPackageSummary>,
+    pub total_entries: usize,
+}
+
+fn decode_res_string_pool(chunk: &[u8]) -> Result<Vec<String>, &'static str> {
+    if chunk.len() < 28 {
+        return Err("ResStringPool chunk smaller than 28-byte header");
+    }
+    let ctype = read_u16_le(chunk, 0)?;
+    let hdr_size = read_u16_le(chunk, 2)? as usize;
+    let csize = read_u32_le(chunk, 4)? as usize;
+    if ctype != AXML_CHUNK_STRING_POOL || hdr_size < 28 || csize > chunk.len() || csize < hdr_size {
+        return Err("ResStringPool header bounds corrupt");
+    }
+    let str_count = read_u32_le(chunk, 8)? as usize;
+    let flags = read_u32_le(chunk, 16)?;
+    let strings_start = read_u32_le(chunk, 20)? as usize;
+    let is_utf8 = (flags & 0x0100) != 0;
+    if str_count > 16_384 {
+        return Err("ResStringPool string count exceeds cap");
+    }
+    check_table_bounds(csize, hdr_size, str_count, 4)?;
+    if strings_start > csize {
+        return Err("ResStringPool strings_start out of bounds");
+    }
+    let mut pool = Vec::with_capacity(str_count);
+    for i in 0..str_count {
+        let rel = read_u32_le(chunk, hdr_size + i * 4)? as usize;
+        let mut spos = strings_start
+            .checked_add(rel)
+            .ok_or("ResStringPool entry offset overflow")?;
+        if spos >= csize {
+            return Err("ResStringPool entry offset outside chunk");
+        }
+        let s = if is_utf8 {
+            let _u16_len = read_axml_utf8_len(chunk, &mut spos, csize)?;
+            let byte_len = read_axml_utf8_len(chunk, &mut spos, csize)?;
+            if spos.checked_add(byte_len).map_or(true, |e| e > csize) {
+                return Err("ResStringPool UTF-8 string truncated");
+            }
+            let mut out = String::new();
+            append_sanitized_bytes(&mut out, &chunk[spos..spos + byte_len]);
+            out
+        } else {
+            let char_len = read_axml_utf16_len(chunk, &mut spos, csize)?;
+            if spos.checked_add(char_len * 2).map_or(true, |e| e > csize) {
+                return Err("ResStringPool UTF-16LE string truncated");
+            }
+            let mut out = String::with_capacity(char_len);
+            for k in 0..char_len {
+                let unit = read_u16_le(chunk, spos + k * 2)? as u32;
+                if let Some(ch) = char::from_u32(unit) {
+                    out.push(ch);
+                }
+            }
+            out
+        };
+        pool.push(s);
+    }
+    Ok(pool)
+}
+
+/// Parses an authentic Android binary `AXML` (`ResChunk_header` `type = 0x0003`) manifest,
+/// handling UTF-8/UTF-16LE string pools (`0x0001`), resource maps (`0x0180`), and start/end
+/// element chunks (`0x0102`/`0x0103`), extracting package name, versionCode, versionName,
+/// and `<activity>` declarations.
+pub fn parse_axml_manifest(raw: &[u8]) -> Result<AxmlDocument, &'static str> {
+    if raw.len() < 8 {
+        return Err("AXML buffer smaller than 8-byte ResChunk_header");
+    }
+    let root_type = read_u16_le(raw, 0)?;
+    let root_hdr = read_u16_le(raw, 2)? as usize;
+    let total_size = read_u32_le(raw, 4)? as usize;
+    if root_type != 0x0003 || root_hdr < 8 {
+        return Err("AXML invalid root ResChunk_header (expected type 0x0003)");
+    }
+    if total_size < root_hdr || total_size > raw.len() {
+        return Err("AXML declared file size truncated or invalid");
+    }
+
+    let mut string_pool: Vec<String> = Vec::new();
+    let mut resource_ids: Vec<u32> = Vec::new();
+    let mut elements: Vec<AxmlElement> = Vec::new();
+    let mut package_name = String::new();
+    let mut version_code: Option<u32> = None;
+    let mut version_name = String::from("1.0.0");
+    let mut activities: Vec<String> = Vec::new();
+    let mut closed_elements = 0usize;
+
+    let mut pos = root_hdr;
+    while pos < total_size {
+        if pos.checked_add(8).map_or(true, |e| e > total_size) {
+            return Err("AXML trailing truncated chunk header");
+        }
+        let ctype = read_u16_le(raw, pos)?;
+        let hdr_size = read_u16_le(raw, pos + 2)? as usize;
+        let csize = read_u32_le(raw, pos + 4)? as usize;
+        if csize < 8
+            || hdr_size < 8
+            || hdr_size > csize
+            || pos.checked_add(csize).map_or(true, |e| e > total_size)
+        {
+            return Err("AXML chunk bounds corrupt");
+        }
+        let chunk = &raw[pos..pos + csize];
+
+        match ctype {
+            AXML_CHUNK_STRING_POOL => {
+                string_pool = decode_res_string_pool(chunk)?;
+            }
+            AXML_CHUNK_RESOURCE_MAP => {
+                let body_len = csize - hdr_size;
+                if (body_len % 4) != 0 {
+                    return Err("AXML resource map length not 4-byte aligned");
+                }
+                let count = body_len / 4;
+                resource_ids.reserve(count);
+                for i in 0..count {
+                    resource_ids.push(read_u32_le(chunk, hdr_size + i * 4)?);
+                }
+            }
+            AXML_CHUNK_START_ELEMENT => {
+                if csize < 36 {
+                    return Err("AXML start element chunk truncated");
+                }
+                let line_number = read_u32_le(chunk, 8)?;
+                let elem_name_idx = read_u32_le(chunk, 20)? as usize;
+                let attr_start = read_u16_le(chunk, 24)? as usize;
+                let attr_size = read_u16_le(chunk, 26)? as usize;
+                let attr_count = read_u16_le(chunk, 28)? as usize;
+                let elem_name = string_pool
+                    .get(elem_name_idx)
+                    .ok_or("AXML start element name index out of range")?
+                    .clone();
+                if attr_count > 0 && attr_size < 20 {
+                    return Err("AXML start element attributeSize < 20");
+                }
+                let attrs_base = 16usize
+                    .checked_add(attr_start)
+                    .ok_or("AXML attribute offset overflow")?;
+                check_table_bounds(csize, attrs_base, attr_count, attr_size)?;
+
+                let mut attrs = Vec::with_capacity(attr_count);
+                for a in 0..attr_count {
+                    let aoff = attrs_base + a * attr_size;
+                    let name_idx = read_u32_le(chunk, aoff + 4)? as usize;
+                    let raw_val_idx = read_u32_le(chunk, aoff + 8)?;
+                    let data_type = chunk[aoff + 15];
+                    let raw_data = read_u32_le(chunk, aoff + 16)?;
+                    let aname = string_pool
+                        .get(name_idx)
+                        .ok_or("AXML attribute name index out of range")?
+                        .clone();
+                    let aval = if raw_val_idx != 0xFFFF_FFFF {
+                        string_pool
+                            .get(raw_val_idx as usize)
+                            .cloned()
+                            .unwrap_or_default()
+                    } else if data_type == 0x03 {
+                        string_pool
+                            .get(raw_data as usize)
+                            .cloned()
+                            .unwrap_or_default()
+                    } else {
+                        format!("{}", raw_data)
+                    };
+
+                    if elem_name == "manifest" {
+                        if aname == "package" && !aval.is_empty() {
+                            package_name = aval.clone();
+                        } else if aname == "versionCode" {
+                            if data_type == 0x10 || data_type == 0x11 {
+                                version_code = Some(raw_data);
+                            } else if let Ok(v) = aval.parse::<u32>() {
+                                version_code = Some(v);
+                            }
+                        } else if aname == "versionName" && !aval.is_empty() {
+                            version_name = aval.clone();
+                        }
+                    } else if elem_name == "activity" && aname == "name" && !aval.is_empty() {
+                        activities.push(aval.clone());
+                    }
+
+                    attrs.push(AxmlAttribute {
+                        name: aname,
+                        value: aval,
+                        data_type,
+                        raw_data,
+                    });
+                }
+
+                elements.push(AxmlElement {
+                    name: elem_name,
+                    line_number,
+                    attributes: attrs,
+                });
+            }
+            AXML_CHUNK_END_ELEMENT => {
+                if csize < 24 {
+                    return Err("AXML end element chunk truncated");
+                }
+                let elem_name_idx = read_u32_le(chunk, 20)? as usize;
+                if elem_name_idx >= string_pool.len() {
+                    return Err("AXML end element name index out of range");
+                }
+                closed_elements += 1;
+            }
+            _ => {}
+        }
+
+        pos += csize;
+    }
+
+    if package_name.is_empty() {
+        return Err("AXML manifest missing package attribute");
+    }
+
+    let normalized_acts = activities
+        .into_iter()
+        .map(|a| normalize_activity_name(&package_name, &a))
+        .collect();
+
+    Ok(AxmlDocument {
+        string_pool,
+        resource_ids,
+        elements,
+        package_name,
+        version_code,
+        version_name,
+        activities: normalized_acts,
+        closed_elements,
+    })
+}
+
+/// Parses an Android `resources.arsc` (`RES_TABLE_TYPE = 0x0002`) binary resource table
+/// containing global string pool, `ResTable_package` (`0x0200`), `ResTable_typeSpec` (`0x0202`),
+/// and `ResTable_type` (`0x0201`) chunks with strict overflow and bounds checking.
+pub fn parse_resources_arsc(raw: &[u8]) -> Result<ArscTableSummary, &'static str> {
+    if raw.len() < 12 {
+        return Err("ARSC buffer smaller than 12-byte ResTable_header");
+    }
+    let root_type = read_u16_le(raw, 0)?;
+    let root_hdr = read_u16_le(raw, 2)? as usize;
+    let total_size = read_u32_le(raw, 4)? as usize;
+    let package_count = read_u32_le(raw, 8)?;
+    if root_type != ARSC_RES_TABLE_TYPE || root_hdr < 12 {
+        return Err("ARSC invalid root header (expected RES_TABLE_TYPE 0x0002)");
+    }
+    if total_size < root_hdr || total_size > raw.len() {
+        return Err("ARSC declared table size truncated or invalid");
+    }
+    if package_count == 0 {
+        return Err("ARSC package_count must be >= 1");
+    }
+
+    let mut global_strings: Vec<String> = Vec::new();
+    let mut packages: Vec<ArscPackageSummary> = Vec::new();
+    let mut total_entries = 0usize;
+
+    let mut pos = root_hdr;
+    while pos < total_size {
+        if pos.checked_add(8).map_or(true, |e| e > total_size) {
+            return Err("ARSC trailing truncated chunk header");
+        }
+        let ctype = read_u16_le(raw, pos)?;
+        let hdr_size = read_u16_le(raw, pos + 2)? as usize;
+        let csize = read_u32_le(raw, pos + 4)? as usize;
+        if csize < 8
+            || hdr_size < 8
+            || hdr_size > csize
+            || pos.checked_add(csize).map_or(true, |e| e > total_size)
+        {
+            return Err("ARSC chunk bounds corrupt");
+        }
+        let chunk = &raw[pos..pos + csize];
+
+        match ctype {
+            AXML_CHUNK_STRING_POOL => {
+                global_strings = decode_res_string_pool(chunk)?;
+            }
+            ARSC_RES_TABLE_PACKAGE_TYPE => {
+                if hdr_size < 288 || csize < 288 {
+                    return Err("ARSC ResTable_package header truncated (< 288 bytes)");
+                }
+                let pkg_id = read_u32_le(chunk, 8)?;
+                let mut pkg_name = String::new();
+                for k in 0..128 {
+                    let unit = read_u16_le(chunk, 12 + k * 2)?;
+                    if unit == 0 {
+                        break;
+                    }
+                    if let Some(ch) = char::from_u32(unit as u32) {
+                        pkg_name.push(ch);
+                    }
+                }
+                let type_strings_off = read_u32_le(chunk, 268)? as usize;
+                let key_strings_off = read_u32_le(chunk, 276)? as usize;
+
+                let mut type_strings = 0usize;
+                let mut key_strings = 0usize;
+                let mut type_spec_count = 0usize;
+                let mut type_chunk_count = 0usize;
+                let mut entry_count = 0usize;
+
+                let mut ipos = hdr_size;
+                while ipos < csize {
+                    if ipos.checked_add(8).map_or(true, |e| e > csize) {
+                        return Err("ARSC package inner chunk header truncated");
+                    }
+                    let ictype = read_u16_le(chunk, ipos)?;
+                    let ihdr = read_u16_le(chunk, ipos + 2)? as usize;
+                    let icsize = read_u32_le(chunk, ipos + 4)? as usize;
+                    if icsize < 8
+                        || ihdr < 8
+                        || ihdr > icsize
+                        || ipos.checked_add(icsize).map_or(true, |e| e > csize)
+                    {
+                        return Err("ARSC package inner chunk bounds corrupt");
+                    }
+                    let inner = &chunk[ipos..ipos + icsize];
+                    match ictype {
+                        AXML_CHUNK_STRING_POOL => {
+                            let pool = decode_res_string_pool(inner)?;
+                            if ipos == type_strings_off {
+                                type_strings = pool.len();
+                            } else if ipos == key_strings_off {
+                                key_strings = pool.len();
+                            }
+                        }
+                        ARSC_RES_TABLE_TYPE_SPEC_TYPE => {
+                            if icsize < 16 {
+                                return Err("ARSC ResTable_typeSpec chunk truncated");
+                            }
+                            let spec_entries = read_u32_le(inner, 12)? as usize;
+                            check_table_bounds(icsize, 16, spec_entries, 4)?;
+                            type_spec_count += 1;
+                        }
+                        ARSC_RES_TABLE_TYPE_TYPE => {
+                            if icsize < 20 {
+                                return Err("ARSC ResTable_type chunk truncated");
+                            }
+                            let t_entries = read_u32_le(inner, 12)? as usize;
+                            let entries_start = read_u32_le(inner, 16)? as usize;
+                            check_table_bounds(icsize, ihdr, t_entries, 4)?;
+                            if entries_start > icsize {
+                                return Err("ARSC ResTable_type entriesStart out of bounds");
+                            }
+                            let mut present = 0usize;
+                            for e_idx in 0..t_entries {
+                                let off = read_u32_le(inner, ihdr + e_idx * 4)?;
+                                if off != 0xFFFF_FFFF {
+                                    present += 1;
+                                }
+                            }
+                            type_chunk_count += 1;
+                            entry_count += present;
+                            total_entries += present;
+                        }
+                        _ => {}
+                    }
+                    ipos += icsize;
+                }
+
+                packages.push(ArscPackageSummary {
+                    id: pkg_id,
+                    name: pkg_name,
+                    type_strings,
+                    key_strings,
+                    type_spec_count,
+                    type_chunk_count,
+                    entry_count,
+                });
+            }
+            _ => {}
+        }
+
+        pos += csize;
+    }
+
+    if packages.len() != package_count as usize {
+        return Err("ARSC ResTable_package count mismatch");
+    }
+
+    Ok(ArscTableSummary {
+        package_count,
+        global_string_count: global_strings.len(),
+        global_strings,
+        packages,
+        total_entries,
+    })
+}
+
+fn build_synthetic_pe32plus_with_pdata(valid_unwind_ver: u8, truncate_xdata: bool) -> Vec<u8> {
+    let mut img = vec![0u8; 0x800];
+    // DOS header
+    img[0..2].copy_from_slice(&PE_DOS_MAGIC.to_le_bytes());
+    img[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    // PE\0\0
+    img[0x80..0x84].copy_from_slice(&PE_NT_SIGNATURE.to_le_bytes());
+    // COFF: AMD64, 3 sections, opt header size 240
+    img[0x84..0x86].copy_from_slice(&PE_MACHINE_AMD64.to_le_bytes());
+    img[0x86..0x88].copy_from_slice(&3u16.to_le_bytes());
+    img[0x94..0x96].copy_from_slice(&240u16.to_le_bytes());
+    img[0x96..0x98].copy_from_slice(&0x0022u16.to_le_bytes());
+    // OptionalHeader64
+    let opt = 0x98usize;
+    img[opt..opt + 2].copy_from_slice(&PE_OPT64_MAGIC.to_le_bytes());
+    img[opt + 16..opt + 20].copy_from_slice(&0x1000u32.to_le_bytes()); // entry
+    img[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_4000_0000u64.to_le_bytes());
+    img[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes()); // SecAlign
+    img[opt + 36..opt + 40].copy_from_slice(&0x200u32.to_le_bytes()); // FileAlign
+    img[opt + 56..opt + 60].copy_from_slice(&0x4000u32.to_le_bytes()); // SizeOfImage
+    img[opt + 60..opt + 64].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfHeaders
+    img[opt + 68..opt + 70].copy_from_slice(&IMAGE_SUBSYSTEM_WINDOWS_CUI.to_le_bytes());
+    img[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+    // DataDirectory[3] = Exception Table (.pdata at RVA 0x2000, size 24 = 2 RUNTIME_FUNCTIONs)
+    let dd3 = opt + 112 + 3 * 8;
+    img[dd3..dd3 + 4].copy_from_slice(&0x2000u32.to_le_bytes());
+    img[dd3 + 4..dd3 + 8].copy_from_slice(&24u32.to_le_bytes());
+
+    let sec = opt + 240;
+    // .text (RVA 0x1000, raw 0x200)
+    img[sec..sec + 8].copy_from_slice(b".text\0\0\0");
+    img[sec + 8..sec + 12].copy_from_slice(&0x100u32.to_le_bytes());
+    img[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[sec + 16..sec + 20].copy_from_slice(&0x200u32.to_le_bytes());
+    img[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes());
+    img[sec + 36..sec + 40]
+        .copy_from_slice(&(IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ).to_le_bytes());
+    // .pdata (RVA 0x2000, raw 0x400)
+    let s1 = sec + 40;
+    img[s1..s1 + 8].copy_from_slice(b".pdata\0\0");
+    img[s1 + 8..s1 + 12].copy_from_slice(&0x40u32.to_le_bytes());
+    img[s1 + 12..s1 + 16].copy_from_slice(&0x2000u32.to_le_bytes());
+    img[s1 + 16..s1 + 20].copy_from_slice(&0x200u32.to_le_bytes());
+    img[s1 + 20..s1 + 24].copy_from_slice(&0x400u32.to_le_bytes());
+    img[s1 + 36..s1 + 40]
+        .copy_from_slice(&(IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ).to_le_bytes());
+    // .xdata (RVA 0x3000, raw 0x600)
+    let s2 = sec + 80;
+    img[s2..s2 + 8].copy_from_slice(b".xdata\0\0");
+    img[s2 + 8..s2 + 12].copy_from_slice(&0x40u32.to_le_bytes());
+    img[s2 + 12..s2 + 16].copy_from_slice(&0x3000u32.to_le_bytes());
+    img[s2 + 16..s2 + 20].copy_from_slice(&0x200u32.to_le_bytes());
+    img[s2 + 20..s2 + 24].copy_from_slice(&0x600u32.to_le_bytes());
+    img[s2 + 36..s2 + 40]
+        .copy_from_slice(&(IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ).to_le_bytes());
+
+    // .text minimal ret
+    img[0x200] = 0xC3;
+
+    // .pdata entry 0: [0x1000..0x1040] -> .xdata 0x3000
+    img[0x400..0x404].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[0x404..0x408].copy_from_slice(&0x1040u32.to_le_bytes());
+    img[0x408..0x40C].copy_from_slice(&0x3000u32.to_le_bytes());
+    // .pdata entry 1: [0x1040..0x1080] -> .xdata 0x3010
+    img[0x40C..0x410].copy_from_slice(&0x1040u32.to_le_bytes());
+    img[0x410..0x414].copy_from_slice(&0x1080u32.to_le_bytes());
+    img[0x414..0x418].copy_from_slice(&0x3010u32.to_le_bytes());
+
+    // .xdata entry 0 at 0x600: version=valid_unwind_ver, flags=1 (EHANDLER), prolog=8, codes=2, frame=RBP(5), off=1
+    img[0x600] = (1 << 3) | (valid_unwind_ver & 0x07);
+    img[0x601] = 8;
+    img[0x602] = 2;
+    img[0x603] = (1 << 4) | 5;
+    // UNWIND_CODE[0]: code_off=8, op=UWOP_ALLOC_SMALL(2), info=4
+    img[0x604] = 8;
+    img[0x605] = (4 << 4) | 2;
+    // UNWIND_CODE[1]: code_off=4, op=UWOP_PUSH_NONVOL(0), info=5 (RBP)
+    img[0x606] = 4;
+    img[0x607] = (5 << 4) | 0;
+
+    // .xdata entry 1 at 0x610: version=1, flags=0, prolog=4, codes=1, frame=0
+    img[0x610] = 1;
+    img[0x611] = 4;
+    img[0x612] = 1;
+    img[0x613] = 0;
+    img[0x614] = 4;
+    img[0x615] = (3 << 4) | 0;
+
+    if truncate_xdata {
+        img.truncate(0x602);
+    }
+    img
+}
+
+fn build_res_string_pool_chunk(items: &[&str], utf8: bool) -> Vec<u8> {
+    let mut str_blobs = Vec::new();
+    let mut offsets = Vec::with_capacity(items.len());
+    for item in items {
+        offsets.push(str_blobs.len() as u32);
+        if utf8 {
+            let bytes = item.as_bytes();
+            let len = bytes.len().min(127) as u8;
+            str_blobs.push(len);
+            str_blobs.push(len);
+            str_blobs.extend_from_slice(&bytes[..len as usize]);
+            str_blobs.push(0);
+        } else {
+            let u16s: Vec<u16> = item.encode_utf16().collect();
+            let len = u16s.len().min(0x7FFF) as u16;
+            str_blobs.extend_from_slice(&len.to_le_bytes());
+            for &u in &u16s[..len as usize] {
+                str_blobs.extend_from_slice(&u.to_le_bytes());
+            }
+            str_blobs.extend_from_slice(&0u16.to_le_bytes());
+        }
+    }
+    align_vec4(&mut str_blobs);
+
+    let hdr_size = 28usize;
+    let strings_start = hdr_size + items.len() * 4;
+    let chunk_size = strings_start + str_blobs.len();
+    let mut out = Vec::with_capacity(chunk_size);
+    out.extend_from_slice(&AXML_CHUNK_STRING_POOL.to_le_bytes());
+    out.extend_from_slice(&(hdr_size as u16).to_le_bytes());
+    out.extend_from_slice(&(chunk_size as u32).to_le_bytes());
+    out.extend_from_slice(&(items.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // styleCount
+    out.extend_from_slice(&(if utf8 { 0x0100u32 } else { 0u32 }).to_le_bytes());
+    out.extend_from_slice(&(strings_start as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // stylesStart
+    for off in offsets {
+        out.extend_from_slice(&off.to_le_bytes());
+    }
+    out.extend_from_slice(&str_blobs);
+    out
+}
+
+fn build_synthetic_axml_v85() -> Vec<u8> {
+    let pool = build_res_string_pool_chunk(
+        &[
+            "manifest",
+            "package",
+            "com.wmos.demo",
+            "versionCode",
+            "versionName",
+            "85.0.0",
+            "activity",
+            "name",
+            ".MainActivity",
+        ],
+        true,
+    );
+    // Resource map chunk (0x0180)
+    let mut res_map = Vec::new();
+    res_map.extend_from_slice(&AXML_CHUNK_RESOURCE_MAP.to_le_bytes());
+    res_map.extend_from_slice(&8u16.to_le_bytes());
+    res_map.extend_from_slice(&16u32.to_le_bytes());
+    res_map.extend_from_slice(&0x0101_021Bu32.to_le_bytes()); // android:versionCode
+    res_map.extend_from_slice(&0x0101_021Cu32.to_le_bytes()); // android:versionName
+
+    let emit_start = |elem_idx: u32, line: u32, attrs: &[(u32, u32, u8, u32)]| -> Vec<u8> {
+        let csize = 36 + attrs.len() * 20;
+        let mut c = Vec::with_capacity(csize);
+        c.extend_from_slice(&AXML_CHUNK_START_ELEMENT.to_le_bytes());
+        c.extend_from_slice(&16u16.to_le_bytes());
+        c.extend_from_slice(&(csize as u32).to_le_bytes());
+        c.extend_from_slice(&line.to_le_bytes());
+        c.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        c.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        c.extend_from_slice(&elem_idx.to_le_bytes());
+        c.extend_from_slice(&20u16.to_le_bytes());
+        c.extend_from_slice(&20u16.to_le_bytes());
+        c.extend_from_slice(&(attrs.len() as u16).to_le_bytes());
+        c.extend_from_slice(&0u16.to_le_bytes());
+        c.extend_from_slice(&0u16.to_le_bytes());
+        c.extend_from_slice(&0u16.to_le_bytes());
+        for &(aname, raw_idx, dtype, data) in attrs {
+            c.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+            c.extend_from_slice(&aname.to_le_bytes());
+            c.extend_from_slice(&raw_idx.to_le_bytes());
+            c.extend_from_slice(&8u16.to_le_bytes());
+            c.push(0);
+            c.push(dtype);
+            c.extend_from_slice(&data.to_le_bytes());
+        }
+        c
+    };
+
+    let emit_end = |elem_idx: u32, line: u32| -> Vec<u8> {
+        let mut c = Vec::with_capacity(24);
+        c.extend_from_slice(&AXML_CHUNK_END_ELEMENT.to_le_bytes());
+        c.extend_from_slice(&16u16.to_le_bytes());
+        c.extend_from_slice(&24u32.to_le_bytes());
+        c.extend_from_slice(&line.to_le_bytes());
+        c.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        c.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        c.extend_from_slice(&elem_idx.to_le_bytes());
+        c
+    };
+
+    let m_start = emit_start(
+        0,
+        1,
+        &[
+            (1, 2, 0x03, 2),
+            (3, 0xFFFF_FFFF, 0x10, 85),
+            (4, 5, 0x03, 5),
+        ],
+    );
+    let a_start = emit_start(6, 2, &[(7, 8, 0x03, 8)]);
+    let a_end = emit_end(6, 2);
+    let m_end = emit_end(0, 3);
+
+    let total = 8 + pool.len() + res_map.len() + m_start.len() + a_start.len() + a_end.len() + m_end.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&AXML_FILE_HEADER.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&pool);
+    out.extend_from_slice(&res_map);
+    out.extend_from_slice(&m_start);
+    out.extend_from_slice(&a_start);
+    out.extend_from_slice(&a_end);
+    out.extend_from_slice(&m_end);
+    out
+}
+
+fn build_synthetic_arsc_v85() -> Vec<u8> {
+    let global_pool = build_res_string_pool_chunk(&["WMOS Demo", "hello_world"], false);
+    let type_pool = build_res_string_pool_chunk(&["string", "layout"], true);
+    let key_pool = build_res_string_pool_chunk(&["app_name", "activity_main", "unused"], true);
+
+    // ResTable_typeSpec (2 entries)
+    let mut type_spec = Vec::new();
+    type_spec.extend_from_slice(&ARSC_RES_TABLE_TYPE_SPEC_TYPE.to_le_bytes());
+    type_spec.extend_from_slice(&16u16.to_le_bytes());
+    type_spec.extend_from_slice(&24u32.to_le_bytes());
+    type_spec.push(1); // type id
+    type_spec.push(0);
+    type_spec.extend_from_slice(&0u16.to_le_bytes());
+    type_spec.extend_from_slice(&2u32.to_le_bytes()); // entryCount
+    type_spec.extend_from_slice(&0u32.to_le_bytes());
+    type_spec.extend_from_slice(&0u32.to_le_bytes());
+
+    // ResTable_type (3 entries, 2 present + 1 NO_ENTRY)
+    let hdr_size = 20u16;
+    let entry_offsets_len = 3 * 4;
+    let entries_start = (hdr_size as usize) + entry_offsets_len;
+    let mut type_chunk = Vec::new();
+    let type_total = entries_start + 16;
+    type_chunk.extend_from_slice(&ARSC_RES_TABLE_TYPE_TYPE.to_le_bytes());
+    type_chunk.extend_from_slice(&hdr_size.to_le_bytes());
+    type_chunk.extend_from_slice(&(type_total as u32).to_le_bytes());
+    type_chunk.push(1); // type id
+    type_chunk.push(0);
+    type_chunk.extend_from_slice(&0u16.to_le_bytes());
+    type_chunk.extend_from_slice(&3u32.to_le_bytes()); // entryCount
+    type_chunk.extend_from_slice(&(entries_start as u32).to_le_bytes());
+    type_chunk.extend_from_slice(&0u32.to_le_bytes()); // entry 0 present
+    type_chunk.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // entry 1 NO_ENTRY
+    type_chunk.extend_from_slice(&8u32.to_le_bytes()); // entry 2 present
+    type_chunk.extend_from_slice(&[0u8; 16]);
+
+    // ResTable_package (header 288 bytes + type_pool + key_pool + type_spec + type_chunk)
+    let type_strings_off = 288usize;
+    let key_strings_off = type_strings_off + type_pool.len();
+    let pkg_total = key_strings_off + key_pool.len() + type_spec.len() + type_chunk.len();
+    let mut pkg = vec![0u8; 288];
+    pkg[0..2].copy_from_slice(&ARSC_RES_TABLE_PACKAGE_TYPE.to_le_bytes());
+    pkg[2..4].copy_from_slice(&288u16.to_le_bytes());
+    pkg[4..8].copy_from_slice(&(pkg_total as u32).to_le_bytes());
+    pkg[8..12].copy_from_slice(&0x7Fu32.to_le_bytes()); // package id = app (0x7F)
+    for (idx, unit) in "com.wmos.demo".encode_utf16().enumerate() {
+        pkg[12 + idx * 2..14 + idx * 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    pkg[268..272].copy_from_slice(&(type_strings_off as u32).to_le_bytes());
+    pkg[276..280].copy_from_slice(&(key_strings_off as u32).to_le_bytes());
+    pkg.extend_from_slice(&type_pool);
+    pkg.extend_from_slice(&key_pool);
+    pkg.extend_from_slice(&type_spec);
+    pkg.extend_from_slice(&type_chunk);
+
+    let total = 12 + global_pool.len() + pkg.len();
+    let mut arsc = Vec::with_capacity(total);
+    arsc.extend_from_slice(&ARSC_RES_TABLE_TYPE.to_le_bytes());
+    arsc.extend_from_slice(&12u16.to_le_bytes());
+    arsc.extend_from_slice(&(total as u32).to_le_bytes());
+    arsc.extend_from_slice(&1u32.to_le_bytes()); // packageCount = 1
+    arsc.extend_from_slice(&global_pool);
+    arsc.extend_from_slice(&pkg);
+    arsc
+}
+
+fn build_dex_array_and_trycatch_v85(trigger_oob: bool, include_handler: bool) -> Vec<u8> {
+    let cls = "Lcom/wmos/v85/ArrayTryDemo;";
+    let exc_cls = "Ljava/lang/IllegalStateException;";
+    let oob_cls = "Ljava/lang/ArrayIndexOutOfBoundsException;";
+    let mut db = DexBuilder::new();
+    db.add_str("boom");
+    db.add_type("I");
+    db.add_type("V");
+    db.add_type("[I");
+    db.add_type("Ljava/lang/Object;");
+    db.add_type("Ljava/lang/String;");
+    db.add_type(exc_cls);
+    db.add_type(oob_cls);
+    db.add_type(cls);
+    db.add_method(exc_cls, "VL", "V", "<init>");
+    db.add_method(cls, "I", "I", "runTest");
+    db.finalize_tables();
+
+    let int_arr_type = db.type_idx("[I");
+    let exc_type = db.type_idx(exc_cls);
+    let oob_type = db.type_idx(oob_cls);
+    let exc_ctor = db.method_idx(exc_cls, "VL", "V", "<init>");
+    let msg_idx = db.str_idx("boom");
+
+    // Registers: v0..v6
+    // Exercises new-array -> aput -> aget -> array-length -> filled-new-array -> aget
+    // then throws IllegalStateException (or triggers ArrayIndexOutOfBoundsException)
+    // caught by try_item -> move-exception v5 -> returns sentinel 777 (or sum check!).
+    let mut insns: Vec<u16> = vec![
+        0x3012, // pc=0: const/4 v0, 3
+        0x0123, int_arr_type, // pc=1..3: new-array v1, v0, [I (v0=3 -> wait: format 22c is vA=low, vB=high -> 0x0123 = v1, v0!)
+        0x0213, 10, // pc=3..5: const/16 v2, 10
+        0x0312, // pc=5: const/4 v3, 0
+        0x024B, 0x0301, // pc=6..8: aput v2, v1, v3 (arr[0] = 10)
+        0x0213, 32, // pc=8..10: const/16 v2, 32
+        0x1312, // pc=10: const/4 v3, 1
+        0x024B, 0x0301, // pc=11..13: aput v2, v1, v3 (arr[1] = 32)
+        0x0312, // pc=13: const/4 v3, 0
+        0x0444, 0x0301, // pc=14..16: aget v4, v1, v3 (v4 = 10)
+        0x1312, // pc=16: const/4 v3, 1
+        0x0544, 0x0301, // pc=17..19: aget v5, v1, v3 (v5 = 32)
+        0x0490, 0x0504, // pc=19..21: add-int v4, v4, v5 (v4 = 42)
+        0x1621, // pc=21: array-length v6, v1 (v6 = 3)
+        // Verify array-length == 3 and sum == 42 via filled-new-array {v4, v6}
+        0x2024, int_arr_type, 0x0064, // pc=22..25: filled-new-array {v4, v6}, [I
+        0x010C, // pc=25: move-result-object v1
+        0x1312, // pc=26: const/4 v3, 1
+        0x0644, 0x0301, // pc=27..29: aget v6, v1, v3 (v6 = 3)
+        0x0490, 0x0604, // pc=29..31: add-int v4, v4, v6 (v4 = 45)
+    ];
+
+    let try_start = insns.len() as u32;
+    if trigger_oob {
+        insns.push(0x5312); // const/4 v3, 5 (out of bounds for len 2)
+        insns.push(0x0244); // aget v2, v1, v3 -> ArrayIndexOutOfBoundsException!
+        insns.push(0x0301);
+    } else {
+        insns.push(0x0222); // new-instance v2, IllegalStateException
+        insns.push(exc_type);
+        insns.push(0x031A); // const-string v3, "boom"
+        insns.push(msg_idx);
+        insns.push(0x2070); // invoke-direct {v2, v3}, <init>
+        insns.push(exc_ctor);
+        insns.push(0x0032);
+        insns.push(0x0227); // throw v2
+    }
+    let try_end = insns.len() as u32;
+    let try_count = (try_end - try_start) as u16;
+    // Unreachable fallback return (45) if exception wasn't thrown
+    insns.push(0x040F); // return v4
+    let handler_pc = insns.len() as u32;
+    insns.push(0x050D); // move-exception v5
+    insns.push(0x0213); // const/16 v2, 732 (732 + 45 == 777!)
+    insns.push(732);
+    insns.push(0x0490); // add-int v4, v4, v2
+    insns.push(0x0204);
+    insns.push(0x040F); // return v4 -> 777!
+
+    let string_ids_off = DEX_HEADER_SIZE;
+    let type_ids_off = string_ids_off + db.strings.len() * 4;
+    let proto_ids_off = type_ids_off + db.types.len() * 4;
+    let field_ids_off = proto_ids_off + db.protos.len() * 12;
+    let method_ids_off = field_ids_off + db.fields.len() * 8;
+    let class_defs_off = method_ids_off + db.methods.len() * 8;
+    let data_off = align4(class_defs_off + 32);
+
+    let mut dex = vec![0u8; data_off];
+    let code_off = dex.len() as u32;
+    let catch_type_idx = (if trigger_oob { oob_type } else { exc_type }) as u32;
+    if include_handler {
+        let typed = [(catch_type_idx, handler_pc)];
+        let tries = [(try_start, try_count, &typed[..], None)];
+        emit_code_item_with_tries(&mut dex, 7, 0, 2, &insns, &tries);
+    } else {
+        emit_code_item(&mut dex, 7, 0, 2, &insns);
+    }
+    align_vec4(&mut dex);
+
+    let strings_clone = db.strings.clone();
+    for (i, s) in strings_clone.iter().enumerate() {
+        let s_off = dex.len() as u32;
+        dex[string_ids_off + i * 4..string_ids_off + i * 4 + 4]
+            .copy_from_slice(&s_off.to_le_bytes());
+        write_uleb128(&mut dex, s.encode_utf16().count() as u32);
+        dex.extend_from_slice(s.as_bytes());
+        dex.push(0);
+    }
+
+    let m_run = db.method_idx(cls, "I", "I", "runTest") as u32;
+    let class_data_off = dex.len() as u32;
+    write_uleb128(&mut dex, 0);
+    write_uleb128(&mut dex, 0);
+    write_uleb128(&mut dex, 1);
+    write_uleb128(&mut dex, 0);
+    write_uleb128(&mut dex, m_run);
+    write_uleb128(&mut dex, 0x0009); // ACC_PUBLIC | ACC_STATIC
+    write_uleb128(&mut dex, code_off);
+    align_vec4(&mut dex);
+
+    for (i, t) in db.types.iter().enumerate() {
+        dex[type_ids_off + i * 4..type_ids_off + i * 4 + 4]
+            .copy_from_slice(&(db.str_idx(t) as u32).to_le_bytes());
+    }
+    for (i, (shorty, ret)) in db.protos.iter().enumerate() {
+        let p = proto_ids_off + i * 12;
+        dex[p..p + 4].copy_from_slice(&(db.str_idx(shorty) as u32).to_le_bytes());
+        dex[p + 4..p + 8].copy_from_slice(&(db.type_idx(ret) as u32).to_le_bytes());
+    }
+    for (i, (c, shorty, ret, name)) in db.methods.iter().enumerate() {
+        let m = method_ids_off + i * 8;
+        dex[m..m + 2].copy_from_slice(&db.type_idx(c).to_le_bytes());
+        dex[m + 2..m + 4].copy_from_slice(&db.proto_idx(shorty, ret).to_le_bytes());
+        dex[m + 4..m + 8].copy_from_slice(&(db.str_idx(name) as u32).to_le_bytes());
+    }
+    dex[class_defs_off..class_defs_off + 4]
+        .copy_from_slice(&(db.type_idx(cls) as u32).to_le_bytes());
+    dex[class_defs_off + 4..class_defs_off + 8].copy_from_slice(&1u32.to_le_bytes());
+    dex[class_defs_off + 8..class_defs_off + 12]
+        .copy_from_slice(&(db.type_idx("Ljava/lang/Object;") as u32).to_le_bytes());
+    dex[class_defs_off + 16..class_defs_off + 20].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    dex[class_defs_off + 24..class_defs_off + 28].copy_from_slice(&class_data_off.to_le_bytes());
+
+    let file_size = dex.len() as u32;
+    let data_size = (dex.len() - data_off) as u32;
+    dex[0..8].copy_from_slice(b"dex\n035\0");
+    dex[32..36].copy_from_slice(&file_size.to_le_bytes());
+    dex[36..40].copy_from_slice(&(DEX_HEADER_SIZE as u32).to_le_bytes());
+    dex[40..44].copy_from_slice(&DEX_ENDIAN_CONSTANT.to_le_bytes());
+    dex[56..60].copy_from_slice(&(db.strings.len() as u32).to_le_bytes());
+    dex[60..64].copy_from_slice(&(string_ids_off as u32).to_le_bytes());
+    dex[64..68].copy_from_slice(&(db.types.len() as u32).to_le_bytes());
+    dex[68..72].copy_from_slice(&(type_ids_off as u32).to_le_bytes());
+    dex[72..76].copy_from_slice(&(db.protos.len() as u32).to_le_bytes());
+    dex[76..80].copy_from_slice(&(proto_ids_off as u32).to_le_bytes());
+    dex[80..84].copy_from_slice(&(db.fields.len() as u32).to_le_bytes());
+    dex[84..88].copy_from_slice(&(field_ids_off as u32).to_le_bytes());
+    dex[88..92].copy_from_slice(&(db.methods.len() as u32).to_le_bytes());
+    dex[92..96].copy_from_slice(&(method_ids_off as u32).to_le_bytes());
+    dex[96..100].copy_from_slice(&1u32.to_le_bytes());
+    dex[100..104].copy_from_slice(&(class_defs_off as u32).to_le_bytes());
+    dex[104..108].copy_from_slice(&data_size.to_le_bytes());
+    dex[108..112].copy_from_slice(&(data_off as u32).to_le_bytes());
+
+    let digest = crate::crypto::sha256::digest(&dex[32..]);
+    dex[12..32].copy_from_slice(&digest[..20]);
+    let checksum = dex_adler32(&dex[12..]);
+    dex[8..12].copy_from_slice(&checksum.to_le_bytes());
+    dex
+}
+
+/// Wave 2 (`v85.0.0`) boot self-test verifying:
+/// 1. Win64 `GS_BASE` TEB guard, MS-x64 <-> SysV AMD64 binary trampoline & register marshaler,
+///    and PE32+ `.pdata`/`.xdata` `UNWIND_INFO` parser (plus malformed/truncated rejects).
+/// 2. Android binary `AXML` manifest & `resources.arsc` resource table parsers (plus rejects).
+/// 3. Dalvik array opcodes (`new-array`, `filled-new-array`, `array-length`, `aget`, `aput`)
+///    and `throw` / `move-exception` / `try_item` unwinding (including OOB catch & uncaught err).
+pub fn win64_abi_android_axml_v85_selftest() -> bool {
+    use crate::user::compat_win::{
+        emit_msx64_to_sysv_trampoline, marshal_msx64_to_sysv, parse_pe_pdata_xdata,
+        Msx64CallFrame, Win64GsBaseGuard, IA32_GS_BASE, IA32_KERNEL_GS_BASE,
+    };
+
+    // --- Test 1: Win64 GS_BASE guard, MS-x64 -> SysV trampoline, .pdata/.xdata ---
+    if IA32_GS_BASE != 0xC000_0101 || IA32_KERNEL_GS_BASE != 0xC000_0102 {
+        return false;
+    }
+    let outer_gs = 0xFFFF_8000_0001_0000u64;
+    let outer_kgs = 0x0000_7FFE_0000_2000u64;
+    let teb_va = 0x0000_7FFE_0010_0000u64;
+    let mut guard = Win64GsBaseGuard::new(outer_gs, outer_kgs);
+    if !Win64GsBaseGuard::is_canonical_va(outer_gs)
+        || !Win64GsBaseGuard::is_canonical_va(teb_va)
+        || Win64GsBaseGuard::is_canonical_va(0x0001_0000_0000_0000)
+        || guard.enter_win64_teb(0x0001_0000_0000_0000).is_ok()
+        || guard.enter_win64_teb(0xFFFF_8000_0002_0000).is_ok()
+        || guard.enter_win64_teb(0x0000_7FFE_0010_0003).is_ok()
+        || guard.enter_win64_teb(0).is_ok()
+    {
+        return false;
+    }
+    if guard.enter_win64_teb(teb_va) != Ok(outer_gs)
+        || !guard.is_active()
+        || guard.active_gs_base() != teb_va
+        || guard.enter_win64_teb(teb_va).is_ok()
+        || guard.leave_win64_teb() != Ok(outer_gs)
+        || guard.is_active()
+        || guard.active_gs_base() != outer_gs
+        || guard.saved_kernel_gs_base() != outer_kgs
+    {
+        return false;
+    }
+
+    let ms_frame = Msx64CallFrame {
+        rcx: 11,
+        rdx: 22,
+        r8: 33,
+        r9: 44,
+        stack_arg5: 55,
+        stack_arg6: 66,
+        shadow_space_bytes: 32,
+    };
+    let Ok(sysv) = marshal_msx64_to_sysv(&ms_frame) else {
+        return false;
+    };
+    if sysv.rdi != 11
+        || sysv.rsi != 22
+        || sysv.rdx != 33
+        || sysv.rcx != 44
+        || sysv.r8 != 55
+        || sysv.r9 != 66
+        || !sysv.stack_aligned_16
+    {
+        return false;
+    }
+    let bad_shadow = Msx64CallFrame {
+        shadow_space_bytes: 16,
+        ..ms_frame
+    };
+    if marshal_msx64_to_sysv(&bad_shadow).is_ok() {
+        return false;
+    }
+
+    let target_fn = 0xFFFF_FFFF_8012_3456u64;
+    let thunk = emit_msx64_to_sysv_trampoline(target_fn, 6);
+    let mut expected_thunk: Vec<u8> = vec![
+        0x57, 0x56, 0x48, 0x83, 0xEC, 0x08, // push rdi; push rsi; sub rsp, 8
+        0x48, 0x89, 0xCF, // mov rdi, rcx
+        0x48, 0x89, 0xD6, // mov rsi, rdx
+        0x4C, 0x89, 0xC2, // mov rdx, r8
+        0x4C, 0x89, 0xC9, // mov rcx, r9
+        0x4C, 0x8B, 0x44, 0x24, 0x40, // mov r8, [rsp+0x40]
+        0x4C, 0x8B, 0x4C, 0x24, 0x48, // mov r9, [rsp+0x48]
+        0x48, 0xB8, // mov rax, imm64
+    ];
+    expected_thunk.extend_from_slice(&target_fn.to_le_bytes());
+    expected_thunk.extend_from_slice(&[0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x08, 0x5E, 0x5F, 0xC3]);
+    if thunk != expected_thunk {
+        return false;
+    }
+
+    let pdata_pe = build_synthetic_pe32plus_with_pdata(1, false);
+    let Ok(rfs) = parse_pe_pdata_xdata(&pdata_pe) else {
+        return false;
+    };
+    if rfs.len() != 2
+        || rfs[0].begin_address != 0x1000
+        || rfs[0].end_address != 0x1040
+        || rfs[0].unwind_info.version != 1
+        || rfs[0].unwind_info.flags != 1
+        || rfs[0].unwind_info.size_of_prolog != 8
+        || rfs[0].unwind_info.count_of_codes != 2
+        || rfs[0].unwind_info.frame_register != 5
+        || rfs[0].unwind_info.frame_offset != 1
+        || rfs[0].unwind_info.codes[0].unwind_op != 2
+        || rfs[0].unwind_info.codes[1].unwind_op != 0
+        || rfs[1].begin_address != 0x1040
+        || rfs[1].end_address != 0x1080
+        || rfs[1].unwind_info.codes.len() != 1
+    {
+        return false;
+    }
+    let bad_ver_pe = build_synthetic_pe32plus_with_pdata(7, false);
+    let trunc_pe = build_synthetic_pe32plus_with_pdata(1, true);
+    if parse_pe_pdata_xdata(&bad_ver_pe).is_ok() || parse_pe_pdata_xdata(&trunc_pe).is_ok() {
+        return false;
+    }
+
+    // --- Test 2: Android Binary AXML & resources.arsc ---
+    let axml_bytes = build_synthetic_axml_v85();
+    let Ok(axml_doc) = parse_axml_manifest(&axml_bytes) else {
+        return false;
+    };
+    if axml_doc.package_name != "com.wmos.demo"
+        || axml_doc.version_code != Some(85)
+        || axml_doc.version_name != "85.0.0"
+        || axml_doc.activities.as_slice() != ["com.wmos.demo.MainActivity"]
+        || axml_doc.resource_ids.as_slice() != [0x0101_021B, 0x0101_021C]
+        || axml_doc.elements.len() != 2
+        || axml_doc.closed_elements != 2
+    {
+        return false;
+    }
+    if parse_axml_manifest(&axml_bytes[..axml_bytes.len() - 4]).is_ok()
+        || parse_axml_manifest(b"BAD!1234").is_ok()
+    {
+        return false;
+    }
+
+    let arsc_bytes = build_synthetic_arsc_v85();
+    let Ok(arsc_sum) = parse_resources_arsc(&arsc_bytes) else {
+        return false;
+    };
+    if arsc_sum.package_count != 1
+        || arsc_sum.global_string_count != 2
+        || arsc_sum.global_strings[0] != "WMOS Demo"
+        || arsc_sum.packages.len() != 1
+        || arsc_sum.packages[0].id != 0x7F
+        || arsc_sum.packages[0].name != "com.wmos.demo"
+        || arsc_sum.packages[0].type_strings != 2
+        || arsc_sum.packages[0].key_strings != 3
+        || arsc_sum.packages[0].type_spec_count != 1
+        || arsc_sum.packages[0].type_chunk_count != 1
+        || arsc_sum.packages[0].entry_count != 2
+        || arsc_sum.total_entries != 2
+    {
+        return false;
+    }
+    if parse_resources_arsc(&arsc_bytes[..arsc_bytes.len() - 8]).is_ok()
+        || parse_resources_arsc(b"NOPE01234567").is_ok()
+    {
+        return false;
+    }
+
+    // --- Test 3: Dalvik Arrays + try_item Exception Unwinding ---
+    let dex_throw_caught = build_dex_array_and_trycatch_v85(false, true);
+    let Ok(dex1) = DexFile::parse(&dex_throw_caught) else {
+        return false;
+    };
+    let Some(m1) = dex1.loaded_methods.first() else {
+        return false;
+    };
+    let mut vm1 = DalvikSandboxVm::new(&dex1);
+    let Ok(r1) = vm1.invoke_loaded_method(m1, &[], 0) else {
+        return false;
+    };
+    if r1.as_i32() != 777 || vm1.pending_exception.is_some() {
+        return false;
+    }
+
+    let dex_oob_caught = build_dex_array_and_trycatch_v85(true, true);
+    let Ok(dex2) = DexFile::parse(&dex_oob_caught) else {
+        return false;
+    };
+    let Some(m2) = dex2.loaded_methods.first() else {
+        return false;
+    };
+    let mut vm2 = DalvikSandboxVm::new(&dex2);
+    let Ok(r2) = vm2.invoke_loaded_method(m2, &[], 0) else {
+        return false;
+    };
+    if r2.as_i32() != 777 {
+        return false;
+    }
+
+    let dex_oob_uncaught = build_dex_array_and_trycatch_v85(true, false);
+    let Ok(dex3) = DexFile::parse(&dex_oob_uncaught) else {
+        return false;
+    };
+    let Some(m3) = dex3.loaded_methods.first() else {
+        return false;
+    };
+    let mut vm3 = DalvikSandboxVm::new(&dex3);
+    if vm3.invoke_loaded_method(m3, &[], 0) != Err("Dalvik ArrayIndexOutOfBoundsException") {
+        return false;
+    }
+
+    crate::serial_println!(
+        "[wmos] win64_axml_v85 selftest ok msx64_tramp_pdata=ok axml_arsc=ok dex_array_trycatch=ok"
     );
     true
 }

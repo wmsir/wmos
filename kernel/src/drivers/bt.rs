@@ -2613,7 +2613,7 @@ fn build_test_broadcom_hcd_blob() -> Vec<u8> {
     hcd
 }
 
-/// Runs WMOS v84.0.0 Bluetooth HCI vendor firmware patch loader (`Intel 0xFC09`, `Realtek 0xFC20`,
+/// Runs WMOS v85.0.0 Bluetooth HCI vendor firmware patch loader (`Intel 0xFC09`, `Realtek 0xFC20`,
 /// `Broadcom 0xFC2E`), A2DP AVDTP 5-stage signaling (`Discover -> GetCapabilities -> SetConfiguration -> Open -> Start`),
 /// and HFP 1.8 Wideband Speech `mSBC` (`AT+BAC=1,2` -> `+BCS:2` -> `AT+BCS=2` 16 kHz transparent eSCO) self-tests.
 #[allow(dead_code)]
