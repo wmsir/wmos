@@ -30,7 +30,7 @@
 - **变更摘要**：
   - **裸金属 GPU 3D 命令环、SPIR-V Q16 着色器编译与 DMA-BUF 零拷贝合成（`virtio_gpu.rs`、`compositor_v2.rs`）**：实现 4 KiB 对齐 Intel Gen12/Xe `XeRcsCommandRing` 与 AMD RDNA `AmdRdnaPm4Ring` 3D 命令环及 64 位围栏回写、`DmaBufRegistry` 零拷贝跨设备表面共享，以及 Khronos SPIR-V (`0x07230203`) Q16.16 纯整数着色器编译器与 `Gpu3dTileCompositor` 64×64 瓦片卸载管线。
   - **4K60 VA-API 硬解描述符与纯整数 HEVC/AV1/HDR10 逐扫描线解码（`codec.rs`、`media.rs`）**：扩展 Intel QuickSync VDBOX、AMD VCN 3/4 与 VirtIO-Video VA-API 封包，原生实现 HEVC (H.265) 帧内 CTU 解码器、AV1 OBU 帧内解码器及 64 项单调 PQ→sRGB 查表逐扫描线将 `3840×2160` 4K `P010` HDR10 零全帧重分配降采样输出。
-  - **随盘内置无线固件包、零售笔记本 DSDT `_OSI`/`LPS0` 方言、1080p 等时 UVC 与 IPP/2.0 免驱打印（`build-images.sh`、`wifi_hw.rs`、`aml.rs`、`uvc_cam.rs`、`ipp_cups.rs`、`sys_overlays.rs`）**：构建镜像时自动将 12 项 `WHENCE` 无线/蓝牙微码内置进 `/lib/firmware/wmos-linux-fw.wmfw`，支持 `CN/US/EU/JP` DFS 频谱与射频校准及 ThinkPad/Dell/HP/ASUS/MacBook BIOS DSDT `_OSI`/`_REG`/`Mutex`/`LPS0` S0ix；新增 USB 3.x 高速等时 1080p UVC 1.5 无撕裂帧重组与 RFC 8010/8011 IPP/2.0 AirPrint/CUPS 免驱 PDF 1.4 & `"RaS2"` PWG-Raster 打印系统；新增 `h31_v82` 聚合自检。
+  - **随盘内置无线固件包、零售笔记本 DSDT `_OSI`/`LPS0` 方言、1080p 等时 UVC 与 IPP/2.0 免驱打印（`build-images.sh`、`wifi_hw.rs`、`aml.rs`、`uvc_cam.rs`、`ipp_cups.rs`、`sys_overlays.rs`）**：构建镜像时自动将 12 项 `WHENCE` 无线/蓝牙微码内置进 `/lib/firmware/wmos-linux-fw.wmfw`，支持 `CN/US/EU/JP` DFS 频谱与射频校准及 ThinkPad/Dell/HP/ASUS/MacBook BIOS DSDT `_OSI`/`_REG`/`Mutex`/`LPS0` S0ix（`oem_aml_osi_v82_selftest()` 使用 RAII 暂存并还原全局 `AML_EC_BRIDGE` 以无损验证未挂载→`_REG(3,1)` 自动激活闭环）；新增 USB 3.x 高速等时 1080p UVC 1.5 无撕裂帧重组与 RFC 8010/8011 IPP/2.0 AirPrint/CUPS 免驱 PDF 1.4 & `"RaS2"` PWG-Raster 打印系统；新增 `h31_v82` 聚合自检。
 - **验证结果**：
   - 本地门禁、8 阶段双架构 CI 与 6 屏视觉终审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
 

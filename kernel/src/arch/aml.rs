@@ -3984,6 +3984,14 @@ fn emit_string_literal(out: &mut Vec<u8>, s: &str) {
 /// (`c4eb40a0-6cd2-11e2-bcfd-0800200c9a66` Functions `0/3/5/6/4`) Modern Standby PEP sequence.
 #[allow(dead_code)]
 pub fn oem_aml_osi_v82_selftest() -> bool {
+    struct SavedEcBridgeGuard(Option<(EcReadFn, EcWriteFn)>);
+    impl Drop for SavedEcBridgeGuard {
+        fn drop(&mut self) {
+            *AML_EC_BRIDGE.lock() = self.0.take();
+        }
+    }
+    let _ec_bridge_guard = SavedEcBridgeGuard(AML_EC_BRIDGE.lock().take());
+
     // 1. Verify OEM table header auto-matching & _OSI dialect behavior across retail laptop brands
     if OemAcpiProfile::from_oem_ids(b"LENOVO", b"TP-N3A  ") != OemAcpiProfile::LenovoThinkPad
         || OemAcpiProfile::from_oem_ids(b"DELL  ", b"XPS9320 ") != OemAcpiProfile::DellClient
