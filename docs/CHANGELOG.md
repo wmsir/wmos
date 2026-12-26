@@ -32,7 +32,8 @@
   - **4K60 VA-API 硬解描述符与纯整数 HEVC/AV1/HDR10 逐扫描线解码（`codec.rs`、`media.rs`）**：扩展 Intel QuickSync VDBOX、AMD VCN 3/4 与 VirtIO-Video VA-API 封包，原生实现 HEVC (H.265) 帧内 CTU 解码器、AV1 OBU 帧内解码器及 64 项单调 PQ→sRGB 查表逐扫描线将 `3840×2160` 4K `P010` HDR10 零全帧重分配降采样输出。
   - **随盘内置无线固件包、零售笔记本 DSDT `_OSI`/`LPS0` 方言、1080p 等时 UVC 与 IPP/2.0 免驱打印（`build-images.sh`、`wifi_hw.rs`、`aml.rs`、`uvc_cam.rs`、`ipp_cups.rs`、`sys_overlays.rs`）**：构建镜像时自动将 12 项 `WHENCE` 无线/蓝牙微码内置进 `/lib/firmware/wmos-linux-fw.wmfw`，支持 `CN/US/EU/JP` DFS 频谱与射频校准及 ThinkPad/Dell/HP/ASUS/MacBook BIOS DSDT `_OSI`/`_REG`/`Mutex`/`LPS0` S0ix（`oem_aml_osi_v82_selftest()` 使用 RAII 暂存并还原全局 `AML_EC_BRIDGE` 以无损验证未挂载→`_REG(3,1)` 自动激活闭环）；新增 USB 3.x 高速等时 1080p UVC 1.5 无撕裂帧重组与 RFC 8010/8011 IPP/2.0 AirPrint/CUPS 免驱 PDF 1.4 & `"RaS2"` PWG-Raster 打印系统；新增 `h31_v82` 聚合自检。
 - **验证结果**：
-  - 本地门禁、8 阶段双架构 CI 与 6 屏视觉终审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+  - 本地双架构门禁与红队审计：`x86_64-unknown-none` + `wmos-core` + `aarch64` **0 errors, 0 warnings**；`tools/wmos_redteam_audit.py audit` `OVERALL VERDICT: PASS`（`237` Rust 文件 / `419,633` 行，`0` 浮点、`0` 密钥泄露、`15/15` 协议解析器全部通过）。
+  - 云端 8 阶段双架构 QEMU 实机校验与 6 屏商业视觉终审：GitHub Actions [`#51886832940`](https://github.com/wmsir/wmos/actions/runs/51886832940) `success`（`[wmos] h31_v82 selftest ok gpu_3d_spirv=ok vaapi_4k=ok silicon_fw=ok uvc_ipp=ok`、`lockstats acq=9063 cont=0 viol=0`），6 屏独立视觉终审 `VERDICT: SHIP`（`10 / 9.5 / 10 / 10 / 10 / 9.5`）。
 
 ---
 
