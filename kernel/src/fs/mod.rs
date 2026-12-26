@@ -14,9 +14,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::cpu;
+use crate::arch::sync::SeqLock;
 use crate::fs::ext4::{Ext4Info, Ext4Volume};
 use crate::fs::fat32::Fat32Volume;
 
@@ -71,6 +72,337 @@ static TRASH_ORIG: FsLock<Option<BTreeMap<String, String>>> = FsLock {
 };
 
 static DISK_READONLY: AtomicBool = AtomicBool::new(false);
+
+const RCU_DENTRY_SLOTS: usize = 64;
+const RCU_DENTRY_WAYS: usize = 4;
+/// Maximum normalized inline path byte length cached in [`RcuDentryEntry`].
+pub const RCU_DENTRY_MAX_PATH: usize = 64;
+
+/// Lock-free RCU/SeqLock VFS dentry lookup cache record for normalized `<= 64`-byte paths.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+pub struct RcuDentryEntry {
+    pub path_hash: u64,
+    pub path_bytes: [u8; RCU_DENTRY_MAX_PATH],
+    pub path_len: u8,
+    pub valid: bool,
+    pub exists: bool,
+    pub is_dir: bool,
+    pub size: usize,
+    pub generation: u64,
+}
+
+impl RcuDentryEntry {
+    pub const fn empty() -> Self {
+        Self {
+            path_hash: 0,
+            path_bytes: [0u8; RCU_DENTRY_MAX_PATH],
+            path_len: 0,
+            valid: false,
+            exists: false,
+            is_dir: false,
+            size: 0,
+            generation: 0,
+        }
+    }
+}
+
+static RCU_DENTRY_CACHE: [SeqLock<RcuDentryEntry>; RCU_DENTRY_SLOTS] =
+    [const { SeqLock::new(RcuDentryEntry::empty()) }; RCU_DENTRY_SLOTS];
+static RCU_DENTRY_GEN: AtomicU64 = AtomicU64::new(1);
+static RCU_DENTRY_HITS: AtomicU64 = AtomicU64::new(0);
+static RCU_DENTRY_MISSES: AtomicU64 = AtomicU64::new(0);
+static RCU_DENTRY_INVALIDATIONS: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+fn fnv1a_hash64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+#[inline]
+fn normalize_path_inline(raw: &str, out: &mut [u8; RCU_DENTRY_MAX_PATH]) -> Option<usize> {
+    let trimmed = raw.trim().trim_matches('/');
+    if trimmed.is_empty() || trimmed.contains("..") || trimmed.contains('\0') {
+        return None;
+    }
+    let mut len = 0usize;
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        let sb = seg.as_bytes();
+        let need = if len == 0 { sb.len() } else { 1 + sb.len() };
+        if len + need > RCU_DENTRY_MAX_PATH {
+            return None;
+        }
+        if len > 0 {
+            out[len] = b'/';
+            len += 1;
+        }
+        out[len..len + sb.len()].copy_from_slice(sb);
+        len += sb.len();
+    }
+    if len == 0 {
+        return None;
+    }
+    Some(len)
+}
+
+#[inline]
+fn is_uncacheable_virtual_path(norm: &str) -> bool {
+    procfs::is_virtual_path(norm) || procfs::is_virtual_dir(norm)
+}
+
+#[inline]
+fn rcu_dentry_lookup_norm(norm_bytes: &[u8]) -> Option<RcuDentryEntry> {
+    if norm_bytes.is_empty() || norm_bytes.len() > RCU_DENTRY_MAX_PATH {
+        return None;
+    }
+    let norm_str = unsafe { core::str::from_utf8_unchecked(norm_bytes) };
+    if is_uncacheable_virtual_path(norm_str) {
+        return None;
+    }
+    let hash = fnv1a_hash64(norm_bytes);
+    let _rcu = crate::arch::sync::rcu_read_lock();
+    let cur_gen = RCU_DENTRY_GEN.load(Ordering::Acquire);
+    let base = hash as usize;
+    for way in 0..RCU_DENTRY_WAYS {
+        let idx = base.wrapping_add(way) & (RCU_DENTRY_SLOTS - 1);
+        let entry = RCU_DENTRY_CACHE[idx].read();
+        if entry.valid
+            && entry.generation == cur_gen
+            && entry.path_hash == hash
+            && (entry.path_len as usize) == norm_bytes.len()
+            && &entry.path_bytes[..norm_bytes.len()] == norm_bytes
+        {
+            RCU_DENTRY_HITS.fetch_add(1, Ordering::Relaxed);
+            return Some(entry);
+        }
+    }
+    RCU_DENTRY_MISSES.fetch_add(1, Ordering::Relaxed);
+    None
+}
+
+fn rcu_dentry_populate_norm(norm_bytes: &[u8], exists: bool, is_dir: bool, size: usize) {
+    if norm_bytes.is_empty() || norm_bytes.len() > RCU_DENTRY_MAX_PATH {
+        return;
+    }
+    let norm_str = unsafe { core::str::from_utf8_unchecked(norm_bytes) };
+    if is_uncacheable_virtual_path(norm_str) {
+        return;
+    }
+    let hash = fnv1a_hash64(norm_bytes);
+    let cur_gen = RCU_DENTRY_GEN.load(Ordering::Acquire);
+    let mut path_bytes = [0u8; RCU_DENTRY_MAX_PATH];
+    path_bytes[..norm_bytes.len()].copy_from_slice(norm_bytes);
+    let new_entry = RcuDentryEntry {
+        path_hash: hash,
+        path_bytes,
+        path_len: norm_bytes.len() as u8,
+        valid: true,
+        exists,
+        is_dir,
+        size,
+        generation: cur_gen,
+    };
+
+    let base = hash as usize;
+    let mut free_slot: Option<usize> = None;
+    for way in 0..RCU_DENTRY_WAYS {
+        let idx = base.wrapping_add(way) & (RCU_DENTRY_SLOTS - 1);
+        let cur = RCU_DENTRY_CACHE[idx].read();
+        if cur.valid
+            && cur.generation == cur_gen
+            && cur.path_hash == hash
+            && (cur.path_len as usize) == norm_bytes.len()
+            && &cur.path_bytes[..norm_bytes.len()] == norm_bytes
+        {
+            let _ = RCU_DENTRY_CACHE[idx].write(new_entry);
+            return;
+        }
+        if free_slot.is_none() && (!cur.valid || cur.generation != cur_gen) {
+            free_slot = Some(idx);
+        }
+    }
+
+    let target_idx = match free_slot {
+        Some(idx) => idx,
+        None => {
+            let victim_way = ((hash >> 16) as usize) & (RCU_DENTRY_WAYS - 1);
+            base.wrapping_add(victim_way) & (RCU_DENTRY_SLOTS - 1)
+        }
+    };
+    let _ = RCU_DENTRY_CACHE[target_idx].write(new_entry);
+}
+
+/// Performs a lock-free RCU/SeqLock VFS dentry cache probe returning `Some((exists, size))` on hit.
+#[allow(dead_code)]
+pub fn rcu_dentry_lookup(path: &str) -> Option<(bool, usize)> {
+    let mut key = [0u8; RCU_DENTRY_MAX_PATH];
+    let len = normalize_path_inline(path, &mut key)?;
+    let entry = rcu_dentry_lookup_norm(&key[..len])?;
+    Some((entry.exists, entry.size))
+}
+
+/// Returns `(hits, misses, invalidations)` counters for the lock-free RCU VFS dentry cache.
+#[allow(dead_code)]
+pub fn rcu_dentry_cache_stats() -> (u64, u64, u64) {
+    (
+        RCU_DENTRY_HITS.load(Ordering::Relaxed),
+        RCU_DENTRY_MISSES.load(Ordering::Relaxed),
+        RCU_DENTRY_INVALIDATIONS.load(Ordering::Relaxed),
+    )
+}
+
+/// Invalidates any cached RCU dentry entry matching `path`.
+#[allow(dead_code)]
+pub fn rcu_dentry_invalidate(path: &str) {
+    let mut key = [0u8; RCU_DENTRY_MAX_PATH];
+    if let Some(len) = normalize_path_inline(path, &mut key) {
+        let norm_bytes = &key[..len];
+        let hash = fnv1a_hash64(norm_bytes);
+        let base = hash as usize;
+        for way in 0..RCU_DENTRY_WAYS {
+            let idx = base.wrapping_add(way) & (RCU_DENTRY_SLOTS - 1);
+            let cur = RCU_DENTRY_CACHE[idx].read();
+            if cur.valid
+                && cur.path_hash == hash
+                && (cur.path_len as usize) == len
+                && &cur.path_bytes[..len] == norm_bytes
+            {
+                let _ = RCU_DENTRY_CACHE[idx].write(RcuDentryEntry::empty());
+            }
+        }
+    }
+    RCU_DENTRY_INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Atomically invalidates all 64 slots of the RCU VFS dentry cache in `O(1)` by advancing generation.
+#[allow(dead_code)]
+pub fn rcu_dentry_invalidate_all() {
+    RCU_DENTRY_GEN.fetch_add(1, Ordering::AcqRel);
+    RCU_DENTRY_INVALIDATIONS.fetch_add(1, Ordering::Relaxed);
+}
+
+fn probe_vfs_dentry_uncached(norm: &str) -> (bool, bool, usize) {
+    if procfs::is_virtual_dir(norm) {
+        return (true, true, 0);
+    }
+    if procfs::is_virtual_path(norm) {
+        return match procfs::read_virtual(norm) {
+            Some(v) => (true, false, v.len()),
+            None => (false, false, 0),
+        };
+    }
+    if norm == "disk" || norm == "usb" || norm == "ext4" {
+        return (true, true, 0);
+    }
+    if norm.starts_with("disk/") {
+        let mut guard = IrqGuard::acquire(&DISKFS);
+        if let Some(vol) = guard.inner_mut().as_ref() {
+            if let Some(rec) = vol
+                .files
+                .iter()
+                .find(|f| f.path == norm)
+                .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(norm)))
+            {
+                return (true, false, rec.size);
+            }
+            if vol
+                .dirs
+                .iter()
+                .any(|d| d == norm || d.eq_ignore_ascii_case(norm))
+            {
+                return (true, true, 0);
+            }
+        }
+        return (false, false, 0);
+    }
+    if norm.starts_with("usb/") {
+        let mut guard = IrqGuard::acquire(&USBFS);
+        if let Some(vol) = guard.inner_mut().as_ref() {
+            if let Some(rec) = vol
+                .files
+                .iter()
+                .find(|f| f.path == norm)
+                .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(norm)))
+            {
+                return (true, false, rec.size);
+            }
+            if vol
+                .dirs
+                .iter()
+                .any(|d| d == norm || d.eq_ignore_ascii_case(norm))
+            {
+                return (true, true, 0);
+            }
+        }
+        return (false, false, 0);
+    }
+    if let Some(rel) = norm.strip_prefix("ext4/") {
+        let mut guard = IrqGuard::acquire(&EXT4FS);
+        let Some(vol) = guard.inner_mut().as_ref() else {
+            return (false, false, 0);
+        };
+        let found = if let Some((parent, leaf)) = rel.rsplit_once('/') {
+            vol.list_dir(parent)
+                .ok()
+                .and_then(|entries| entries.into_iter().find(|e| e.name == leaf))
+        } else {
+            vol.list_root().into_iter().find(|e| e.name == rel)
+        };
+        return match found {
+            Some(e) if e.is_dir => (true, true, 0),
+            Some(e) => (true, false, e.size),
+            None => (false, false, 0),
+        };
+    }
+
+    {
+        let mut guard = IrqGuard::acquire(&RAMFS);
+        let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
+        if let Some(v) = map.get(norm) {
+            return (true, false, v.len());
+        }
+    }
+    let mut dir_guard = IrqGuard::acquire(&RAMDIRS);
+    let dirs = dir_guard.inner_mut().get_or_insert_with(BTreeSet::new);
+    if dirs.contains(norm) {
+        (true, true, 0)
+    } else {
+        (false, false, 0)
+    }
+}
+
+/// Returns `true` if `path` exists as a regular file, virtual file, or directory across VFS mounts,
+/// consulting and populating the lock-free RCU/SeqLock VFS dentry cache first on `<= 64`-byte paths.
+#[allow(dead_code)]
+pub fn exists(path: &str) -> bool {
+    let trimmed = path.trim().trim_matches('/');
+    if trimmed.is_empty() || trimmed == "." {
+        return true;
+    }
+    let mut key = [0u8; RCU_DENTRY_MAX_PATH];
+    if let Some(len) = normalize_path_inline(path, &mut key) {
+        let norm_bytes = &key[..len];
+        if let Some(entry) = rcu_dentry_lookup_norm(norm_bytes) {
+            return entry.exists;
+        }
+        let norm_str = unsafe { core::str::from_utf8_unchecked(norm_bytes) };
+        let (ex, dir, sz) = probe_vfs_dentry_uncached(norm_str);
+        rcu_dentry_populate_norm(norm_bytes, ex, dir, sz);
+        return ex;
+    }
+    let Ok(norm) = normalize_name(path) else {
+        return false;
+    };
+    probe_vfs_dentry_uncached(&norm).0
+}
 
 struct IrqGuard<'a, T> {
     lock: &'a FsLock<T>,
@@ -135,25 +467,32 @@ fn ensure_parent_dirs(norm: &str) {
     if !norm.contains('/') {
         return;
     }
-    let mut guard = IrqGuard::acquire(&RAMDIRS);
-    let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
-    let mut prefix = String::new();
-    let mut parts = norm.split('/').peekable();
-    while let Some(seg) = parts.next() {
-        if parts.peek().is_none() {
-            break;
+    let mut created_any = false;
+    {
+        let mut guard = IrqGuard::acquire(&RAMDIRS);
+        let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
+        let mut prefix = String::new();
+        let mut parts = norm.split('/').peekable();
+        while let Some(seg) = parts.next() {
+            if parts.peek().is_none() {
+                break;
+            }
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(seg);
+            if prefix != "disk"
+                && !prefix.starts_with("disk/")
+                && prefix != "usb"
+                && !prefix.starts_with("usb/")
+                && dirs.insert(prefix.clone())
+            {
+                created_any = true;
+            }
         }
-        if !prefix.is_empty() {
-            prefix.push('/');
-        }
-        prefix.push_str(seg);
-        if prefix != "disk"
-            && !prefix.starts_with("disk/")
-            && prefix != "usb"
-            && !prefix.starts_with("usb/")
-        {
-            dirs.insert(prefix.clone());
-        }
+    }
+    if created_any {
+        rcu_dentry_invalidate_all();
     }
 }
 
@@ -171,6 +510,7 @@ pub fn mkdir(path: &str) -> Result<(), &'static str> {
             let vol = guard.inner_mut().as_mut().ok_or("No FAT32 disk mounted")?;
             fat32::mkdir_path(vol, rel)?;
         }
+        rcu_dentry_invalidate_all();
         crate::serial_println!("[wmos] fs disk mkdir {} ok", norm);
         return Ok(());
     }
@@ -185,6 +525,7 @@ pub fn mkdir(path: &str) -> Result<(), &'static str> {
             let vol = guard.inner_mut().as_mut().ok_or("No USB FAT32 drive mounted")?;
             fat32::mkdir_path(vol, rel)?;
         }
+        rcu_dentry_invalidate_all();
         crate::serial_println!("[wmos] fs usb mkdir {} ok", norm);
         return Ok(());
     }
@@ -193,9 +534,12 @@ pub fn mkdir(path: &str) -> Result<(), &'static str> {
             crate::serial_println!("[wmos] fs write blocked (ro)");
             return Err("Read-only kiosk mode");
         }
-        let mut guard = IrqGuard::acquire(&EXT4FS);
-        let vol = guard.inner_mut().as_mut().ok_or("No ext4 disk mounted")?;
-        vol.mkdir(rel)?;
+        {
+            let mut guard = IrqGuard::acquire(&EXT4FS);
+            let vol = guard.inner_mut().as_mut().ok_or("No ext4 disk mounted")?;
+            vol.mkdir(rel)?;
+        }
+        rcu_dentry_invalidate_all();
         return Ok(());
     }
     {
@@ -205,16 +549,19 @@ pub fn mkdir(path: &str) -> Result<(), &'static str> {
             return Err("File exists at path");
         }
     }
-    let mut guard = IrqGuard::acquire(&RAMDIRS);
-    let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
-    let mut prefix = String::new();
-    for seg in norm.split('/') {
-        if !prefix.is_empty() {
-            prefix.push('/');
+    {
+        let mut guard = IrqGuard::acquire(&RAMDIRS);
+        let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
+        let mut prefix = String::new();
+        for seg in norm.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(seg);
+            dirs.insert(prefix.clone());
         }
-        prefix.push_str(seg);
-        dirs.insert(prefix.clone());
     }
+    rcu_dentry_invalidate_all();
     Ok(())
 }
 
@@ -232,56 +579,48 @@ pub fn rmdir(path: &str) -> Result<(), &'static str> {
             return Err("Directory not empty");
         }
     }
-    let mut guard = IrqGuard::acquire(&RAMDIRS);
-    let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
-    if !dirs.contains(&norm) {
-        return Err("Directory not found");
+    {
+        let mut guard = IrqGuard::acquire(&RAMDIRS);
+        let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
+        if !dirs.contains(&norm) {
+            return Err("Directory not found");
+        }
+        if dirs.iter().any(|d| d.starts_with(&child_prefix)) {
+            return Err("Directory not empty");
+        }
+        dirs.remove(&norm);
     }
-    if dirs.iter().any(|d| d.starts_with(&child_prefix)) {
-        return Err("Directory not empty");
-    }
-    dirs.remove(&norm);
+    rcu_dentry_invalidate(&norm);
     Ok(())
 }
 
-/// Returns `true` if `path` refers to `/`, `/disk`, `/usb`, or a registered directory.
+/// Returns `true` if `path` refers to `/`, `/disk`, `/usb`, `/ext4`, or a registered directory.
 pub fn is_dir(path: &str) -> bool {
     let trimmed = path.trim().trim_matches('/');
-    if trimmed.is_empty() || trimmed == "." || trimmed == "disk" || trimmed == "usb" || trimmed == "ext4" {
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == "disk"
+        || trimmed == "usb"
+        || trimmed == "ext4"
+    {
         return true;
+    }
+    let mut key = [0u8; RCU_DENTRY_MAX_PATH];
+    if let Some(len) = normalize_path_inline(trimmed, &mut key) {
+        let norm_bytes = &key[..len];
+        if let Some(entry) = rcu_dentry_lookup_norm(norm_bytes) {
+            return entry.exists && entry.is_dir;
+        }
+        let norm_str = unsafe { core::str::from_utf8_unchecked(norm_bytes) };
+        let (ex, dir, sz) = probe_vfs_dentry_uncached(norm_str);
+        rcu_dentry_populate_norm(norm_bytes, ex, dir, sz);
+        return ex && dir;
     }
     let Ok(norm) = normalize_name(trimmed) else {
         return false;
     };
-    if procfs::is_virtual_dir(&norm) {
-        return true;
-    }
-    if norm == "disk" || norm == "usb" || norm == "ext4" {
-        return true;
-    }
-    if norm.starts_with("disk/") {
-        let mut dguard = IrqGuard::acquire(&DISKFS);
-        if let Some(vol) = dguard.inner_mut().as_ref() {
-            return vol
-                .dirs
-                .iter()
-                .any(|d| d == &norm || d.eq_ignore_ascii_case(&norm));
-        }
-        return false;
-    }
-    if norm.starts_with("usb/") {
-        let mut uguard = IrqGuard::acquire(&USBFS);
-        if let Some(vol) = uguard.inner_mut().as_ref() {
-            return vol
-                .dirs
-                .iter()
-                .any(|d| d == &norm || d.eq_ignore_ascii_case(&norm));
-        }
-        return false;
-    }
-    let mut guard = IrqGuard::acquire(&RAMDIRS);
-    let dirs = guard.inner_mut().get_or_insert_with(BTreeSet::new);
-    dirs.contains(&norm)
+    let (ex, dir, _) = probe_vfs_dentry_uncached(&norm);
+    ex && dir
 }
 
 /// Lists all virtual directories registered in RAMFS plus mounted FAT32 `/disk/` and `/usb/` subdirectories.
@@ -323,9 +662,16 @@ pub fn rename(src: &str, dst: &str) -> Result<(), &'static str> {
             crate::serial_println!("[wmos] fs write blocked (ro)");
             return Err("Read-only kiosk mode");
         }
-        let mut guard = IrqGuard::acquire(&EXT4FS);
-        let vol = guard.inner_mut().as_mut().ok_or("No ext4 disk mounted")?;
-        return vol.rename(s_rel, d_rel);
+        let res = {
+            let mut guard = IrqGuard::acquire(&EXT4FS);
+            let vol = guard.inner_mut().as_mut().ok_or("No ext4 disk mounted")?;
+            vol.rename(s_rel, d_rel)
+        };
+        if res.is_ok() {
+            rcu_dentry_invalidate(&s_norm);
+            rcu_dentry_invalidate(&d_norm);
+        }
+        return res;
     }
     let _ = copy(src, dst)?;
     remove(src)
@@ -364,6 +710,7 @@ pub fn remove_tree(dir_path: &str) -> Result<usize, &'static str> {
             dirs.remove(&d);
         }
     }
+    rcu_dentry_invalidate_all();
     Ok(removed_files)
 }
 
@@ -453,6 +800,7 @@ pub fn move_to_trash(path: &str) -> Result<String, &'static str> {
         let origs = g.inner_mut().get_or_insert_with(BTreeMap::new);
         origs.insert(trash_leaf, String::from(orig_parent));
     }
+    rcu_dentry_invalidate_all();
     crate::serial_println!("[wmos] trash move {} -> {}", norm, trash_path);
     Ok(trash_path)
 }
@@ -524,6 +872,7 @@ pub fn restore_from_trash(name: &str, dest_dir: &str) -> Result<String, &'static
             origs.remove(base);
         }
     }
+    rcu_dentry_invalidate_all();
     crate::serial_println!("[wmos] trash restore {} -> {}", base, target);
     Ok(target)
 }
@@ -561,6 +910,7 @@ pub fn empty_trash() -> usize {
             origs.clear();
         }
     }
+    rcu_dentry_invalidate_all();
     crate::serial_println!("[wmos] trash empty count={}", count);
     count
 }
@@ -659,8 +1009,11 @@ pub fn export_ramfs_snapshot() -> BTreeMap<String, Vec<u8>> {
 
 /// Restores the in-memory RAMFS from a previously captured snapshot.
 pub fn restore_ramfs_snapshot(snap: BTreeMap<String, Vec<u8>>) {
-    let mut guard = IrqGuard::acquire(&RAMFS);
-    *guard.inner_mut() = Some(snap);
+    {
+        let mut guard = IrqGuard::acquire(&RAMFS);
+        *guard.inner_mut() = Some(snap);
+    }
+    rcu_dentry_invalidate_all();
 }
 
 /// Initializes the RAMFS, default POSIX directory hierarchy, and seed files.
@@ -1010,14 +1363,19 @@ int main(void) {\n\
         String::from("home/wmos/welcome.txt"),
         Vec::from(&b"Hello wmos! Home directory is ~/ (/home/wmos). Try 'ui use classic' or 'defaults write theme light'.\n"[..]),
     );
+    drop(guard);
+    rcu_dentry_invalidate_all();
 }
 
 /// Scans the AHCI SATA disk for a FAT32 partition and mounts its files under `disk/`.
 pub fn mount_fat32_disk() -> usize {
     let vol = fat32::scan_disk();
     let count = vol.as_ref().map_or(0, |v| v.files.len());
-    let mut guard = IrqGuard::acquire(&DISKFS);
-    *guard.inner_mut() = vol;
+    {
+        let mut guard = IrqGuard::acquire(&DISKFS);
+        *guard.inner_mut() = vol;
+    }
+    rcu_dentry_invalidate_all();
     count
 }
 
@@ -1047,15 +1405,24 @@ pub fn list_disk() -> Vec<FileEntry> {
 pub fn mount_usb_fat32() -> usize {
     let vol = fat32::scan_bus_with_prefix(crate::drivers::block::BlockBus::Usb, "usb");
     let count = vol.as_ref().map_or(0, |v| v.files.len());
-    let mut guard = IrqGuard::acquire(&USBFS);
-    *guard.inner_mut() = vol;
+    {
+        let mut guard = IrqGuard::acquire(&USBFS);
+        *guard.inner_mut() = vol;
+    }
+    rcu_dentry_invalidate_all();
     count
 }
 
 /// Safely unmounts the USB Mass Storage FAT32 volume under `usb/`.
 pub fn unmount_usb_fat32() -> bool {
-    let mut guard = IrqGuard::acquire(&USBFS);
-    guard.inner_mut().take().is_some()
+    let was_mounted = {
+        let mut guard = IrqGuard::acquire(&USBFS);
+        guard.inner_mut().take().is_some()
+    };
+    if was_mounted {
+        rcu_dentry_invalidate_all();
+    }
+    was_mounted
 }
 
 /// Returns `true` if a USB Mass Storage FAT32 drive is mounted under `usb/`.
@@ -1096,8 +1463,11 @@ pub fn mount_ext4_disk() -> Option<(Ext4Info, usize)> {
         if let Some(vol) = Ext4Volume::mount(bus) {
             let info = vol.info();
             let files = vol.list_root().len();
-            let mut guard = IrqGuard::acquire(&EXT4FS);
-            *guard.inner_mut() = Some(vol);
+            {
+                let mut guard = IrqGuard::acquire(&EXT4FS);
+                *guard.inner_mut() = Some(vol);
+            }
+            rcu_dentry_invalidate_all();
             return Some((info, files));
         }
     }
@@ -1126,9 +1496,15 @@ pub(crate) fn write_bootloader_cfg(rel: &str, data: &[u8]) -> Result<usize, &'st
         crate::serial_println!("[wmos] fs write blocked (ro)");
         return Err("Read-only kiosk mode");
     }
-    let mut guard = IrqGuard::acquire(&DISKFS);
-    let vol = guard.inner_mut().as_mut().ok_or("No FAT32 disk mounted")?;
-    fat32::write_path(vol, rel, data)
+    let res = {
+        let mut guard = IrqGuard::acquire(&DISKFS);
+        let vol = guard.inner_mut().as_mut().ok_or("No FAT32 disk mounted")?;
+        fat32::write_path(vol, rel, data)
+    };
+    if res.is_ok() {
+        rcu_dentry_invalidate_all();
+    }
+    res
 }
 
 /// Returns JBD2 journal audit info for the mounted `/ext4/` filesystem.
@@ -1182,44 +1558,30 @@ pub fn list() -> Vec<FileEntry> {
         .collect()
 }
 
-/// Returns the byte length of `name` from mounted FAT32 or RAMFS metadata without reading disk sectors.
+/// Returns the byte length of `name` from mounted FAT32, ext4, or RAMFS metadata without reading disk sectors.
 pub fn file_size(name: &str) -> Option<usize> {
+    let mut key = [0u8; RCU_DENTRY_MAX_PATH];
+    if let Some(len) = normalize_path_inline(name, &mut key) {
+        let norm_bytes = &key[..len];
+        if let Some(entry) = rcu_dentry_lookup_norm(norm_bytes) {
+            return if entry.exists && !entry.is_dir {
+                Some(entry.size)
+            } else {
+                None
+            };
+        }
+        let norm_str = unsafe { core::str::from_utf8_unchecked(norm_bytes) };
+        let (ex, dir, sz) = probe_vfs_dentry_uncached(norm_str);
+        rcu_dentry_populate_norm(norm_bytes, ex, dir, sz);
+        return if ex && !dir { Some(sz) } else { None };
+    }
     let norm = normalize_name(name).ok()?;
-    if procfs::is_virtual_path(&norm) {
-        return procfs::read_virtual(&norm).map(|v| v.len());
+    let (ex, dir, sz) = probe_vfs_dentry_uncached(&norm);
+    if ex && !dir {
+        Some(sz)
+    } else {
+        None
     }
-    if norm.starts_with("disk/") {
-        let mut guard = IrqGuard::acquire(&DISKFS);
-        let vol = guard.inner_mut().as_ref()?;
-        let rec = vol
-            .files
-            .iter()
-            .find(|f| f.path == norm)
-            .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
-        return Some(rec.size);
-    }
-    if norm.starts_with("usb/") {
-        let mut guard = IrqGuard::acquire(&USBFS);
-        let vol = guard.inner_mut().as_ref()?;
-        let rec = vol
-            .files
-            .iter()
-            .find(|f| f.path == norm)
-            .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
-        return Some(rec.size);
-    }
-    if let Some(rel) = norm.strip_prefix("ext4/") {
-        let mut guard = IrqGuard::acquire(&EXT4FS);
-        let vol = guard.inner_mut().as_ref()?;
-        return vol
-            .list_root()
-            .into_iter()
-            .find(|e| e.name == rel)
-            .map(|e| e.size);
-    }
-    let mut guard = IrqGuard::acquire(&RAMFS);
-    let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
-    map.get(&norm).map(|v| v.len())
 }
 
 /// Returns `(bus, extents, file_size)` for a mounted FAT32 `/disk/` or `/usb/` file without loading payloads.
@@ -1360,6 +1722,7 @@ pub fn write(name: &str, data: &[u8]) -> Result<usize, &'static str> {
             let vol = guard.inner_mut().as_mut().ok_or("No FAT32 disk mounted")?;
             fat32::write_path(vol, rel, data)?
         };
+        rcu_dentry_invalidate_all();
         crate::serial_println!("[wmos] fs disk write {} ok ({} B)", norm, written);
         return Ok(written);
     }
@@ -1374,6 +1737,7 @@ pub fn write(name: &str, data: &[u8]) -> Result<usize, &'static str> {
             let vol = guard.inner_mut().as_mut().ok_or("No USB FAT32 drive mounted")?;
             fat32::write_path(vol, rel, data)?
         };
+        rcu_dentry_invalidate_all();
         crate::serial_println!("[wmos] fs usb write {} ok ({} B)", norm, written);
         return Ok(written);
     }
@@ -1382,17 +1746,30 @@ pub fn write(name: &str, data: &[u8]) -> Result<usize, &'static str> {
             crate::serial_println!("[wmos] fs write blocked (ro)");
             return Err("Read-only kiosk mode");
         }
-        let mut guard = IrqGuard::acquire(&EXT4FS);
-        let vol = guard.inner_mut().as_mut().ok_or("No ext4 disk mounted")?;
-        let written = vol.write_file(rel, data)?;
+        let written = {
+            let mut guard = IrqGuard::acquire(&EXT4FS);
+            let vol = guard.inner_mut().as_mut().ok_or("No ext4 disk mounted")?;
+            vol.write_file(rel, data)?
+        };
+        rcu_dentry_invalidate(&norm);
         return Ok(written);
     }
 
     ensure_parent_dirs(&norm);
-    let mut guard = IrqGuard::acquire(&RAMFS);
-    let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
-    map.insert(norm, data.to_vec());
+    {
+        let mut guard = IrqGuard::acquire(&RAMFS);
+        let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
+        map.insert(norm.clone(), data.to_vec());
+    }
+    rcu_dentry_invalidate(&norm);
     Ok(data.len())
+}
+
+/// Alias for [`write`] writing `data` into `name` across VFS mounts and coherently invalidating the RCU dentry cache.
+#[allow(dead_code)]
+#[inline]
+pub fn write_file(name: &str, data: &[u8]) -> Result<usize, &'static str> {
+    write(name, data)
 }
 
 /// Appends `data` to `name` in RAMFS or nested `/disk/` FAT32 storage.
@@ -1417,6 +1794,7 @@ pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
             combined.extend_from_slice(data);
             fat32::write_path(vol, rel, &combined)?
         };
+        rcu_dentry_invalidate_all();
         crate::serial_println!("[wmos] fs disk write {} ok ({} B)", norm, total);
         return Ok(data.len());
     }
@@ -1439,15 +1817,19 @@ pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
             combined.extend_from_slice(data);
             fat32::write_path(vol, rel, &combined)?
         };
+        rcu_dentry_invalidate_all();
         crate::serial_println!("[wmos] fs usb write {} ok ({} B)", norm, total);
         return Ok(data.len());
     }
 
     ensure_parent_dirs(&norm);
-    let mut guard = IrqGuard::acquire(&RAMFS);
-    let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
-    let buf = map.entry(norm).or_default();
-    buf.extend_from_slice(data);
+    {
+        let mut guard = IrqGuard::acquire(&RAMFS);
+        let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
+        let buf = map.entry(norm.clone()).or_default();
+        buf.extend_from_slice(data);
+    }
+    rcu_dentry_invalidate(&norm);
     Ok(data.len())
 }
 
@@ -1474,6 +1856,7 @@ pub fn touch(name: &str) -> Result<(), &'static str> {
             }
         }
         if created {
+            rcu_dentry_invalidate_all();
             crate::serial_println!("[wmos] fs disk write {} ok (0 B)", norm);
         }
         return Ok(());
@@ -1498,15 +1881,19 @@ pub fn touch(name: &str) -> Result<(), &'static str> {
             }
         }
         if created {
+            rcu_dentry_invalidate_all();
             crate::serial_println!("[wmos] fs usb write {} ok (0 B)", norm);
         }
         return Ok(());
     }
 
     ensure_parent_dirs(&norm);
-    let mut guard = IrqGuard::acquire(&RAMFS);
-    let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
-    map.entry(norm).or_default();
+    {
+        let mut guard = IrqGuard::acquire(&RAMFS);
+        let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
+        map.entry(norm.clone()).or_default();
+    }
+    rcu_dentry_invalidate(&norm);
     Ok(())
 }
 
@@ -1524,6 +1911,7 @@ pub fn remove(name: &str) -> Result<(), &'static str> {
             let vol = guard.inner_mut().as_mut().ok_or("No FAT32 disk mounted")?;
             fat32::delete_path(vol, rel)?;
         }
+        rcu_dentry_invalidate_all();
         crate::serial_println!("[wmos] fs disk rm {} ok", norm);
         return Ok(());
     }
@@ -1538,6 +1926,7 @@ pub fn remove(name: &str) -> Result<(), &'static str> {
             let vol = guard.inner_mut().as_mut().ok_or("No USB FAT32 drive mounted")?;
             fat32::delete_path(vol, rel)?;
         }
+        rcu_dentry_invalidate_all();
         crate::serial_println!("[wmos] fs usb rm {} ok", norm);
         return Ok(());
     }
@@ -1546,18 +1935,35 @@ pub fn remove(name: &str) -> Result<(), &'static str> {
             crate::serial_println!("[wmos] fs write blocked (ro)");
             return Err("Read-only kiosk mode");
         }
-        let mut guard = IrqGuard::acquire(&EXT4FS);
-        let vol = guard.inner_mut().as_mut().ok_or("No ext4 disk mounted")?;
-        return vol.unlink(rel);
+        let res = {
+            let mut guard = IrqGuard::acquire(&EXT4FS);
+            let vol = guard.inner_mut().as_mut().ok_or("No ext4 disk mounted")?;
+            vol.unlink(rel)
+        };
+        if res.is_ok() {
+            rcu_dentry_invalidate(&norm);
+        }
+        return res;
     }
 
-    let mut guard = IrqGuard::acquire(&RAMFS);
-    let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
-    if map.remove(&norm).is_some() {
+    let removed = {
+        let mut guard = IrqGuard::acquire(&RAMFS);
+        let map = guard.inner_mut().get_or_insert_with(BTreeMap::new);
+        map.remove(&norm).is_some()
+    };
+    if removed {
+        rcu_dentry_invalidate(&norm);
         Ok(())
     } else {
         Err("File not found")
     }
+}
+
+/// Alias for [`remove`] deleting `name` across VFS mounts and coherently invalidating the RCU dentry cache.
+#[allow(dead_code)]
+#[inline]
+pub fn delete_file(name: &str) -> Result<(), &'static str> {
+    remove(name)
 }
 
 /// Returns total file count and byte usage across the RAMFS.

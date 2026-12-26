@@ -1,6 +1,6 @@
-# WMOS (`v82.0.0` — Bare-Metal GPU 3D Command-Ring / SPIR-V Q16 Shader / DMA-BUF + 4K60 VA-API HEVC/AV1/HDR10 + Pre-Bundled Wi-Fi/BT Firmware / OEM AML Quirks & 1080p Isochronous UVC / IPP AirPrint CUPS) — Dual-Arch Universal Commercial OS
+# WMOS (`v83.0.0` — Linux `glibc`/`musl` `PT_INTERP` + Ring-3 `vDSO` + Binary Wayland Compositor, Deep Win64 Wine GDI/D3D11 + Android ART/Binder/SurfaceFlinger, Multi-Core Lockless Epoch-RCU/SeqLock/IrqWaitQueue & Dual-Arch `wmos-core` 24-App Suite + Microsoft UEFI CA `.sbat`/TPM2 Kit) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v82.0.0` 落地裸金属 GPU 3D 着色器管线、4K60 硬件/帧内视频解码与全套零售外设固件/打印体系**：新增 Intel Xe GuC/RCS 与 AMD RDNA PM4 3D 命令环、Khronos SPIR-V (`0x07230203`) Q16.16 纯整数着色器编译器、64×64 瓦片 3D 合成器与 DMA-BUF 零拷贝表面共享；新增 Intel QuickSync VDBOX / AMD VCN / VirtIO-Video VA-API 硬解封包、纯整数 HEVC (H.265) & AV1 OBU 帧内解码器及 `3840×2160` 4K `P010` HDR10 → sRGB 逐扫描线色调映射管线；ISO/IMG 开箱预置 12 项 `WMFWBND1` 无线/蓝牙固件包（`/lib/firmware/wmos-linux-fw.wmfw`），配套 `CN/US/EU/JP` 频谱射频校准与 ThinkPad/Dell/HP/ASUS/MacBook BIOS DSDT `_OSI`/`_REG`/`Mutex`/`LPS0` 方言引擎；补齐 USB 3.x 高速等时 1080p30/60 MJPEG/H.264 UVC 1.5 摄像头与 RFC 8010/8011 IPP/2.0 AirPrint/CUPS 免驱 PDF 1.4 & `"RaS2"` PWG-Raster 打印系统；完整继承 `v81` 256 GiB / 32 GiB 超大内存与免 VT-x WebGL/Wasm/WebRTC 浏览器及 `WMOS-Launcher.apk v82.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v83.0.0` 完成六大商用深水区全量收官**：落地 Linux `glibc`/`musl` `PT_INTERP` 动态链接 Sysroot、W^X Ring-3 `linux-vdso.so.1` ELF64 页与真实二进制 Wayland `wl_shm`/`xdg_wm_base` 合成器；将跨生态容器升级为深度 Win64 Wine 多 DLL 子系统（`GS` TEB/PEB + `ntdll`/层级注册表/`user32`/`gdi32` 窗口渲染 + `d3d11`/`dxgi` Q16 3D 交换链）与 Android ART `.oat` 多类分派 + `/dev/binder` `Parcel` IPC + `SurfaceFlinger` `Canvas`；引入多核无锁 Epoch-RCU、`SeqLock`、Per-CPU 对象弹匣、64 槽无锁 RCU VFS Dentry 缓存与 MSI-X 中断驱动 `IrqWaitQueue`；通过 `wmos-core::unified_suite` 将全部 **24 款苹果对标商业应用** 100% 跨架构统一至原生 `ARM64` 桌面/平板/手机三形态，并交付微软 UEFI 第三方 CA `.sbat` 注入、`MSCF` `.cab` 审核包、外部 PKCS#7 签名拼接与 TPM 2.0 `PCR0..PCR7` 安全启动链校验套件；完整继承 `v81`–`v82` 的 256 GiB/32 GiB 大内存、免 VT-x WebGL/Wasm/WebRTC 浏览器、裸金属 GPU 3D SPIR-V/4K60 HEVC-AV1-HDR10、内置 12 芯片无线固件及 `WMOS-Launcher.apk v83.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v82.0.0`：裸金属 GPU 3D 命令环 / SPIR-V Q16 着色器 / DMA-BUF、4K60 VA-API HEVC/AV1/HDR10、随盘内置无线固件 / OEM AML 方言与 1080p UVC / IPP 免驱打印）
+## 核心特性（`v83.0.0`：Linux `glibc`/`vDSO`/Wayland 合成器、深度 Win64 Wine GDI/D3D11 + Android ART/Binder/SurfaceFlinger、多核无锁 RCU/IrqWaitQueue 与双架构 24 应用统一 + 微软 UEFI CA `.sbat`/TPM2 套件）
 
-- **裸金属 GPU 3D 着色器管线、DMA-BUF 零拷贝与 4K60 VA-API HEVC/AV1/HDR10 视频管线（`v82.0.0` 新增，`kernel/src/drivers/virtio_gpu.rs`、`kernel/src/gfx/{compositor_v2,codec,media}.rs`）**：
+- **Linux `glibc`/`musl` `PT_INTERP` 动态链接、Ring-3 `vDSO`、二进制 Wayland 合成器与深度 Win64 Wine / Android ART 容器（`v83.0.0` 新增，`kernel/src/user/{wayland_sysroot,elf,pe_apk}.rs`）**：
+  - 支持 `PT_INTERP` Sysroot 共享库解析、TLS 重定位、W^X Ring-3 `linux-vdso.so.1` 页（`AT_SYSINFO_EHDR`）与真实二进制 Wayland `wl_shm`/`xdg_wm_base` 共享内存窗口合成；Win64 Wine 子系统完整实现 `GS` TEB/PEB、层级注册表、`USER32`/`GDI32` 窗口绘制与 `D3D11`/`DXGI` Q16 3D 交换链；Android 子系统升级支持 ART `.oat` 多类分派、`/dev/binder` `Parcel` IPC 与 `SurfaceFlinger` `Canvas` 抗锯齿渲染。
+- **多核无锁 Epoch-RCU / `SeqLock` / `IrqWaitQueue`、双架构 `wmos-core` 24 款商业应用全量统一与微软 UEFI 第三方 CA 套件（`v83.0.0` 新增，`kernel/src/{arch/sync,fs/mod,net/mod}.rs`、`wmos-core/src/unified_suite.rs`、`kernel-aarch64/src/apps_ui.rs`、`tools/wmos_msft_uefi_ca_kit.py`）**：
+  - 实现 64 字节缓存行对齐的 `RcuDomain`、`SeqLock`、`PerCpuMagazine`、64 槽无锁 RCU VFS Dentry 缓存与 MSI-X 中断驱动网络完成队列；通过 `wmos-core` 将全部 24 款商业应用跨架构统一至 `ARM64` 桌面/平板/手机三形态（新增 `h32_v83` 与 `[wmos-arm64] unified_24apps_v83` 聚合自检）；新增微软 UEFI CA `.sbat` 注入、`MSCF` `.cab` 提交档案、外部 PKCS#7 签名拼接与 TPM 2.0 `PCR0..PCR7` 校验工具。
+
+- **裸金属 GPU 3D 着色器管线、DMA-BUF 零拷贝与 4K60 VA-API HEVC/AV1/HDR10 视频管线（`v82.0.0`，`kernel/src/drivers/virtio_gpu.rs`、`kernel/src/gfx/{compositor_v2,codec,media}.rs`）**：
   - Intel Xe GuC/RCS 与 AMD RDNA PM4 3D 命令环、Khronos SPIR-V (`0x07230203`) Q16.16 纯整数着色器编译器、64×64 瓦片 3D 卸载合成与 DMA-BUF 零拷贝表面共享；配套 QuickSync VDBOX / AMD VCN / VirtIO-Video VA-API 硬解封包、纯整数 HEVC & AV1 OBU 帧内解码与 `3840×2160` 4K `P010` HDR10 → sRGB 逐扫描线色调映射。
 - **随盘内置无线固件包、零售笔记本 BIOS AML 方言、1080p 等时 UVC 摄像头与 IPP/2.0 AirPrint 免驱打印（`v82.0.0` 新增，`scripts/build-images.sh`、`kernel/src/drivers/{wifi_hw,uvc_cam}.rs`、`kernel/src/arch/aml.rs`、`kernel/src/net/ipp_cups.rs`、`kernel/src/gfx/sys_overlays.rs`）**：
   - ISO/IMG 开箱内置 `/lib/firmware/wmos-linux-fw.wmfw`（12 项 `WHENCE` 微码），支持 `CN/US/EU/JP` DFS 频谱与射频校准及 ThinkPad/Dell/HP/ASUS/MacBook DSDT `_OSI`/`_REG`/`Mutex`/`LPS0` S0ix；新增 USB 3.x 高速等时 1080p UVC 1.5 无撕裂帧重组与 RFC 8010/8011 IPP/2.0 AirPrint/CUPS 免驱 PDF 1.4 & `"RaS2"` PWG-Raster 打印系统（新增 `h31_v82` 聚合自检）。

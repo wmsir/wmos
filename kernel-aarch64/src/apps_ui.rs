@@ -17,6 +17,12 @@ use crate::ui::{
     rounded_rect_coverage,
 };
 
+#[allow(unused_imports)]
+pub use wmos_core::unified_suite::{
+    UnifiedAppCategory, UnifiedAppDescriptor, UnifiedAppId, UnifiedDrawCmd, UnifiedFormFactor,
+    UnifiedRect, UnifiedSuiteState, UNIFIED_APP_COUNT,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArmFormFactor {
     Desktop,
@@ -317,7 +323,7 @@ pub fn editor_v70_selftest_status() -> (bool, bool) {
 }
 
 // ============================================================================
-// Wave 2 (`v82.0.0`) Stateful App Engines (Pure-Integer, Zero-Float, `#![no_std]`)
+// Wave 2 (`v83.0.0`) Stateful App Engines (Pure-Integer, Zero-Float, `#![no_std]`)
 // ============================================================================
 
 #[inline]
@@ -3138,7 +3144,7 @@ fn draw_editor_pane(
 }
 
 // ============================================================================
-// Wave 2 (`v82.0.0`) 6 New Apple Liquid Glass App Renderers
+// Wave 2 (`v83.0.0`) 6 New Apple Liquid Glass App Renderers
 // ============================================================================
 
 fn draw_calculator_pane(
@@ -5043,7 +5049,16 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         crate::ui::draw_traffic_lights_slice(c.fb, c.stride, c.h, tl_x, tcy, tl_step, tl_r);
 
         let mut wtitle = FixedBuf::<48>::new();
-        let _ = write!(wtitle, "WMOS Desktop \u{2014} {}", app_name(view.active_app));
+        if let Some(uapp) = active_unified_app() {
+            let d = uapp.descriptor();
+            let _ = write!(
+                wtitle,
+                "WMOS Desktop \u{2014} {}",
+                crate::cjk_ime::tr(d.title_en, d.title_zh)
+            );
+        } else {
+            let _ = write!(wtitle, "WMOS Desktop \u{2014} {}", app_name(view.active_app));
+        }
         let title_str = wtitle.as_str();
         let min_title_x = tl_x + tl_step * 2 + tl_r + 12;
         let centered_x = win_x + win_w.saturating_sub(text_width(title_str)) / 2;
@@ -5150,7 +5165,23 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
 
             let main_x = win_x + sb_w + 3;
             let main_w = win_w.saturating_sub(sb_w + 5);
-            draw_active_app_content(c, main_x, body_y, main_w, body_h, view.active_app, view);
+            if let Some(uapp) = active_unified_app() {
+                render_unified_app_scene_canvas(
+                    c,
+                    UnifiedRect::new(main_x, body_y, main_w, body_h),
+                    uapp,
+                    ArmFormFactor::Desktop,
+                );
+            } else {
+                draw_active_app_content(c, main_x, body_y, main_w, body_h, view.active_app, view);
+            }
+        } else if let Some(uapp) = active_unified_app() {
+            render_unified_app_scene_canvas(
+                c,
+                UnifiedRect::new(win_x + 2, body_y, win_w.saturating_sub(4), body_h),
+                uapp,
+                ArmFormFactor::Desktop,
+            );
         } else {
             draw_active_app_content(c, win_x + 2, body_y, win_w.saturating_sub(4), body_h, view.active_app, view);
         }
@@ -5316,15 +5347,29 @@ fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         c.draw_outer_shadow(right_x, split_y, right_w, split_h, pane_r, false, 8, 4, 86);
         c.draw_glass_panel(right_x, split_y, right_w, split_h, pane_r, pal.window_tint, pal.window_alpha, true, pal.border_alpha);
         draw_multitask_dots(c, right_x + right_w / 2, split_y + 7, pal.fg_secondary);
-        draw_active_app_content(
-            c,
-            right_x + 4,
-            split_y + 13,
-            right_w.saturating_sub(8),
-            split_h.saturating_sub(17),
-            right_app,
-            view,
-        );
+        if let Some(uapp) = active_unified_app() {
+            render_unified_app_scene_canvas(
+                c,
+                UnifiedRect::new(
+                    right_x + 4,
+                    split_y + 13,
+                    right_w.saturating_sub(8),
+                    split_h.saturating_sub(17),
+                ),
+                uapp,
+                ArmFormFactor::Tablet,
+            );
+        } else {
+            draw_active_app_content(
+                c,
+                right_x + 4,
+                split_y + 13,
+                right_w.saturating_sub(8),
+                split_h.saturating_sub(17),
+                right_app,
+                view,
+            );
+        }
     }
 
     // 3. Floating Frosted iPadOS Dock + active indicator + clear Home Indicator separation
@@ -5573,7 +5618,16 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
 
     // 3. Consumer-Grade Vector Clock/Status & Live Activity Liquid Glass Cards
     let pal = active_glass_palette();
-    if inner_w >= 80 && content_h >= 56 {
+    if let Some(uapp) = active_unified_app() {
+        if inner_w >= 48 && content_h >= 40 {
+            render_unified_app_scene_canvas(
+                c,
+                UnifiedRect::new(sx + pad, content_y, inner_w, content_h),
+                uapp,
+                ArmFormFactor::Phone,
+            );
+        }
+    } else if inner_w >= 80 && content_h >= 56 {
         // Card 1: Frosted Glass Clock & Silicon Status Widget (SF-Rounded SDF vector digits!)
         let c1_h = (content_h * 44 / 100).clamp(44, 86).min(content_h);
         c.draw_outer_shadow(sx + pad, content_y, inner_w, c1_h, 14, false, 6, 3, 70);
@@ -6019,13 +6073,13 @@ pub fn apps_ui_selftest() -> bool {
     EDITOR_SELFTEST_RENDER_OK.store(false, Ordering::Relaxed);
 
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v82.0.0)",
+        "[wmos-arm64] boot ok (v83.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v82.0.0",
+        version: "v83.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -6216,7 +6270,7 @@ pub fn verify_rounded_corner_clip_selftest() -> bool {
 
     let lines: [&str; 2] = ["[wmos-arm64] clip check", "ready"];
     let view = ArmShellView {
-        version: "v82.0.0",
+        version: "v83.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::TextEditor,
         el: 1,
@@ -6283,7 +6337,7 @@ pub fn verify_rounded_corner_clip_selftest() -> bool {
 pub fn verify_glass_themes_selftest() -> bool {
     let lines: [&str; 2] = ["[wmos-arm64] theme check", "Liquid Glass v73"];
     let view = ArmShellView {
-        version: "v82.0.0",
+        version: "v83.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -6329,7 +6383,7 @@ pub fn verify_glass_themes_selftest() -> bool {
     restored && hashes[0] != hashes[1] && hashes[1] != hashes[2] && hashes[0] != hashes[2]
 }
 
-/// Wave 2 (`v82.0.0`) Self-Test: verifies all 6 new interactive Apple Liquid Glass apps
+/// Wave 2 (`v83.0.0`) Self-Test: verifies all 6 new interactive Apple Liquid Glass apps
 /// (`Calculator`, `Calendar`, `Notes`, `Settings`, `Browser`, `MediaPlayer`) across logic APIs
 /// and multi-form-factor rendering on static `.bss` `SELFTEST_FB` (`320x240`), asserting non-zero
 /// luminance variance, distinct rendered frames, rounded-corner clipping, and zero panics.
@@ -6390,12 +6444,12 @@ pub fn apps_v75_selftest() -> bool {
 
     // 6. Render ALL 6 new apps onto static `SELFTEST_FB` (`320x240`) & check pixel stats + uniqueness
     let lines: [&str; 3] = [
-        "[wmos-arm64] boot ok (v82.0.0)",
+        "[wmos-arm64] boot ok (v83.0.0)",
         "[wmos-arm64] 10-app Liquid Glass suite ready",
         "wmos-arm64> apps_v75_selftest",
     ];
     let mut view = ArmShellView {
-        version: "v82.0.0",
+        version: "v83.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Calculator,
         el: 1,
@@ -6497,4 +6551,420 @@ pub fn apps_v75_selftest() -> bool {
     }
 
     true
+}
+
+// ============================================================================
+// Wave 3 (`v83.0.0`) Dual-Arch 24-App Commercial Suite Integration (`wmos-core`)
+// ============================================================================
+
+static UNIFIED_SUITE_LOCK: AtomicBool = AtomicBool::new(false);
+static UNIFIED_SUITE_STATE: SelftestBufCell<Option<UnifiedSuiteState>> =
+    SelftestBufCell::new(None);
+/// `0` = `None` (preserve default `ArmActiveApp` / `Overview` rendering),
+/// `1..=24` = `Some(UnifiedAppId::ALL[slot - 1])`.
+static ACTIVE_UNIFIED_APP_SLOT: AtomicU8 = AtomicU8::new(0);
+
+struct UnifiedSuiteGuard;
+
+impl UnifiedSuiteGuard {
+    fn acquire() -> Self {
+        while UNIFIED_SUITE_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for UnifiedSuiteGuard {
+    fn drop(&mut self) {
+        UNIFIED_SUITE_LOCK.store(false, Ordering::Release);
+    }
+}
+
+fn with_unified_suite_mut<R>(f: impl FnOnce(&mut UnifiedSuiteState) -> R) -> R {
+    let _guard = UnifiedSuiteGuard::acquire();
+    let slot = unsafe { &mut *UNIFIED_SUITE_STATE.as_ptr() };
+    let suite = slot.get_or_insert_with(UnifiedSuiteState::new);
+    f(suite)
+}
+
+/// Sets or clears the active 24-app `UnifiedAppId` override on ARM64.
+/// When `None`, `render_unified_ui` renders the legacy `ArmActiveApp` / `Overview` desktop unchanged.
+#[allow(dead_code)]
+pub fn set_active_unified_app(app: Option<UnifiedAppId>) {
+    match app {
+        Some(id) => {
+            with_unified_suite_mut(|suite| suite.open_app(id));
+            ACTIVE_UNIFIED_APP_SLOT.store((id.index() as u8) + 1, Ordering::Release);
+        }
+        None => {
+            ACTIVE_UNIFIED_APP_SLOT.store(0, Ordering::Release);
+        }
+    }
+}
+
+/// Returns the currently selected `UnifiedAppId` override, if active.
+#[allow(dead_code)]
+pub fn active_unified_app() -> Option<UnifiedAppId> {
+    let raw = ACTIVE_UNIFIED_APP_SLOT.load(Ordering::Acquire) as usize;
+    if raw == 0 || raw > UNIFIED_APP_COUNT {
+        None
+    } else {
+        Some(UnifiedAppId::ALL[raw - 1])
+    }
+}
+
+/// Opens one of the 24 unified commercial applications by canonical slug or CLI alias.
+#[allow(dead_code)]
+pub fn open_unified_app_by_slug(slug: &str) -> bool {
+    if let Some(app) = UnifiedAppId::from_slug(slug) {
+        set_active_unified_app(Some(app));
+        true
+    } else {
+        false
+    }
+}
+
+/// Dispatches an interactive domain command into the shared 24-app `UnifiedSuiteState` singleton.
+#[allow(dead_code)]
+pub fn dispatch_unified_suite_cmd(cmd: &str) -> Result<String, &'static str> {
+    let (res, new_active, touched_open) = with_unified_suite_mut(|suite| {
+        let before = suite.active_app;
+        let out = suite.dispatch_command(cmd);
+        let head = cmd.trim().split_whitespace().next().unwrap_or("");
+        let explicit_open = head.eq_ignore_ascii_case("open") || head.eq_ignore_ascii_case("app");
+        (out, suite.active_app, explicit_open || suite.active_app != before)
+    });
+    if res.is_ok() && touched_open && ACTIVE_UNIFIED_APP_SLOT.load(Ordering::Acquire) != 0 {
+        ACTIVE_UNIFIED_APP_SLOT.store((new_active.index() as u8) + 1, Ordering::Release);
+    }
+    res
+}
+
+/// Returns the total catalog count (`24`) of unified cross-architecture commercial apps.
+#[allow(dead_code)]
+pub const fn unified_app_catalog_count() -> usize {
+    UNIFIED_APP_COUNT
+}
+
+#[inline]
+const fn arm_to_unified_form(form: ArmFormFactor) -> UnifiedFormFactor {
+    match form {
+        ArmFormFactor::Desktop => UnifiedFormFactor::Desktop,
+        ArmFormFactor::Tablet => UnifiedFormFactor::Tablet,
+        ArmFormFactor::Phone => UnifiedFormFactor::Phone,
+    }
+}
+
+fn render_unified_app_scene_canvas(
+    c: &mut Canvas<'_>,
+    rect: UnifiedRect,
+    app: UnifiedAppId,
+    form: ArmFormFactor,
+) {
+    if c.w == 0 || c.h == 0 || rect.is_empty() {
+        return;
+    }
+    let Some(vp) = rect.intersect(UnifiedRect::new(0, 0, c.w, c.h)) else {
+        return;
+    };
+    let pal = active_glass_palette();
+    let dark_mode = !pal.is_light;
+    let uform = arm_to_unified_form(form);
+    let cmds = with_unified_suite_mut(|suite| suite.emit_app_scene(app, uform, vp, dark_mode));
+
+    for cmd in &cmds {
+        match cmd {
+            UnifiedDrawCmd::RoundedPanel {
+                rect: r,
+                radius,
+                fill_argb,
+                border_argb,
+            } => {
+                let fa = ((*fill_argb >> 24) & 0xFF) as u8;
+                let fc = *fill_argb & 0x00FF_FFFF;
+                if fa > 0 {
+                    c.fill_rounded_rect(r.x, r.y, r.w, r.h, *radius, fc, fa);
+                    if r.w >= 12 && r.h >= 12 && *radius >= 3 {
+                        // Subtle top Liquid Glass specular highlight strictly inside rounded corners
+                        c.blend_rect_clipped_rounded(
+                            r.x,
+                            r.y,
+                            r.w,
+                            r.h,
+                            *radius,
+                            r.x + 2,
+                            r.y + 1,
+                            r.w.saturating_sub(4),
+                            1,
+                            0xFFFFFF,
+                            if dark_mode { 36 } else { 64 },
+                        );
+                    }
+                }
+                let ba = ((*border_argb >> 24) & 0xFF) as u8;
+                let bc = *border_argb & 0x00FF_FFFF;
+                if ba > 0 {
+                    c.stroke_rounded_rect(r.x, r.y, r.w, r.h, *radius, bc, ba);
+                }
+            }
+            UnifiedDrawCmd::AccentPill {
+                rect: r,
+                fill_argb,
+                label,
+            } => {
+                let rad = (r.h / 2).max(2);
+                let fa = ((*fill_argb >> 24) & 0xFF) as u8;
+                let fc = *fill_argb & 0x00FF_FFFF;
+                c.fill_rounded_rect(r.x, r.y, r.w, r.h, rad, fc, fa.max(160));
+                c.stroke_rounded_rect(r.x, r.y, r.w, r.h, rad, 0xFFFFFF, 54);
+                let tw = text_width(label.as_str());
+                let tx = r.x + r.w.saturating_sub(tw) / 2;
+                let ty = r.y + r.h.saturating_sub(8) / 2;
+                let max_w = r.right().saturating_sub(tx).min(vp.right().saturating_sub(tx));
+                if max_w > 0 && !label.is_empty() {
+                    if !label.chars().any(crate::cjk_ime::is_cjk_char) {
+                        draw_text_aa(
+                            c.fb,
+                            c.stride,
+                            c.h,
+                            tx,
+                            ty,
+                            max_w,
+                            label.as_str(),
+                            0xFFFFFF,
+                            true,
+                        );
+                    } else {
+                        c.draw_text_semibold_clipped(tx, ty, max_w, label.as_str(), 0xFFFFFF);
+                    }
+                }
+            }
+            UnifiedDrawCmd::TextRun {
+                x,
+                y,
+                color_argb,
+                bold,
+                text,
+            } => {
+                let rgb = *color_argb & 0x00FF_FFFF;
+                let max_w = vp.right().saturating_sub(*x);
+                if max_w > 0 && *y < vp.bottom() {
+                    if !text.chars().any(crate::cjk_ime::is_cjk_char) {
+                        draw_text_aa(
+                            c.fb,
+                            c.stride,
+                            c.h,
+                            *x,
+                            *y,
+                            max_w,
+                            text.as_str(),
+                            rgb,
+                            *bold,
+                        );
+                    } else {
+                        c.draw_text_mixed(*x, *y, max_w, text.as_str(), rgb, *bold, 0);
+                    }
+                }
+            }
+            UnifiedDrawCmd::MetricBar {
+                rect: r,
+                ratio_permille,
+                fill_argb,
+                track_argb,
+            } => {
+                let rad = (r.h / 2).max(1);
+                let ta = ((*track_argb >> 24) & 0xFF) as u8;
+                let tc = *track_argb & 0x00FF_FFFF;
+                c.fill_rounded_rect(r.x, r.y, r.w, r.h, rad, tc, ta.max(140));
+                let perm = (*ratio_permille).min(1000) as usize;
+                if perm > 0 && r.w >= 4 {
+                    let fw = ((r.w * perm) / 1000).max(rad * 2).min(r.w);
+                    let fc = *fill_argb & 0x00FF_FFFF;
+                    for dy in 0..r.h {
+                        let py = r.y + dy;
+                        if py >= c.h {
+                            break;
+                        }
+                        let row = py * c.stride;
+                        for dx in 0..fw {
+                            let px = r.x + dx;
+                            if px >= c.w {
+                                break;
+                            }
+                            let cov = rounded_rect_coverage(dx, dy, fw, r.h, rad);
+                            if cov > 0 {
+                                let shade = if dy == 0 && r.h >= 4 {
+                                    blend_pixel(fc, 0xFFFFFF, 44)
+                                } else {
+                                    fc
+                                };
+                                c.fb[row + px] = blend_pixel(c.fb[row + px], shade, cov);
+                            }
+                        }
+                    }
+                }
+            }
+            UnifiedDrawCmd::Divider {
+                x,
+                y,
+                len,
+                horizontal,
+                color_argb,
+            } => {
+                let a = ((*color_argb >> 24) & 0xFF) as u8;
+                let col = *color_argb & 0x00FF_FFFF;
+                if *horizontal {
+                    c.blend_rect(*x, *y, *len, 1, col, a.max(24));
+                } else {
+                    c.blend_rect(*x, *y, 1, *len, col, a.max(24));
+                }
+            }
+            UnifiedDrawCmd::ColorSwatch {
+                rect: r,
+                color_argb,
+            } => {
+                let rad = (r.w.min(r.h) / 4).clamp(2, 6);
+                let a = ((*color_argb >> 24) & 0xFF) as u8;
+                let col = *color_argb & 0x00FF_FFFF;
+                c.fill_rounded_rect(r.x, r.y, r.w, r.h, rad, col, a.max(220));
+                c.stroke_rounded_rect(r.x, r.y, r.w, r.h, rad, 0xFFFFFF, 64);
+            }
+        }
+    }
+}
+
+/// Rasterizes any of the 24 cross-architecture `UnifiedAppId` Liquid Glass scenes into `fb`
+/// inside `rect` across `Desktop`, `Tablet`, or `Phone` form factors.
+#[allow(dead_code)]
+pub fn render_unified_app_scene(
+    fb: &mut [u32],
+    w: usize,
+    h: usize,
+    rect: UnifiedRect,
+    app: UnifiedAppId,
+    form: ArmFormFactor,
+) {
+    let mut canvas = Canvas::new(fb, w, h);
+    render_unified_app_scene_canvas(&mut canvas, rect, app, form);
+}
+
+/// Wave 3 (`v83.0.0`) Self-Test: verifies `wmos_core::unified_suite::unified_suite_core_selftest()`,
+/// dispatches live interactive commands across Mail, HomeIoT, Chat, and AppStore, and rasterizes
+/// all 24 `UnifiedAppId::ALL` apps across Desktop, Tablet, and Phone into `SELFTEST_FB` (`320x240`),
+/// verifying non-zero distinct rendered pixel checksums for every app and form factor.
+#[allow(dead_code)]
+pub fn unified_24apps_v83_selftest() -> bool {
+    if unified_app_catalog_count() != 24 {
+        return false;
+    }
+    if !wmos_core::unified_suite::unified_suite_core_selftest() {
+        return false;
+    }
+
+    // Verify slug resolution & interactive command mutations
+    for &app in &UnifiedAppId::ALL {
+        if !open_unified_app_by_slug(app.descriptor().slug) {
+            set_active_unified_app(None);
+            return false;
+        }
+        if active_unified_app() != Some(app) {
+            set_active_unified_app(None);
+            return false;
+        }
+    }
+
+    for cmd in [
+        "mail send arm64@wmos.io Dual_Arch_v83_Ready",
+        "home toggle 0",
+        "chat send Liquid_Glass_24Apps_Synced",
+        "store install org.wmos.xcode",
+    ] {
+        if dispatch_unified_suite_cmd(cmd).is_err() {
+            set_active_unified_app(None);
+            return false;
+        }
+    }
+
+    let fb = unsafe { &mut *SELFTEST_FB.as_ptr() };
+    let vp = UnifiedRect::new(8, 10, 304, 220);
+    let forms = [
+        ArmFormFactor::Desktop,
+        ArmFormFactor::Tablet,
+        ArmFormFactor::Phone,
+    ];
+    let mut hashes = [[0u64; UNIFIED_APP_COUNT]; 3];
+
+    for (fi, &form) in forms.iter().enumerate() {
+        for (ai, &app) in UnifiedAppId::ALL.iter().enumerate() {
+            for px in fb.iter_mut() {
+                *px = 0x050914;
+            }
+            render_unified_app_scene(fb, 320, 240, vp, app, form);
+            let (hash, distinct_luma, span) = measure_frame_stats(fb, 320, 240);
+            if hash == 0 || distinct_luma < 8 || span < 80 {
+                set_active_unified_app(None);
+                return false;
+            }
+            hashes[fi][ai] = hash;
+        }
+        // Every app within the same form factor must render a unique pixel checksum
+        for i in 0..UNIFIED_APP_COUNT {
+            for j in (i + 1)..UNIFIED_APP_COUNT {
+                if hashes[fi][i] == hashes[fi][j] {
+                    set_active_unified_app(None);
+                    return false;
+                }
+            }
+        }
+    }
+
+    // Every app must render distinct pixel checksums across Desktop, Tablet, and Phone
+    for ai in 0..UNIFIED_APP_COUNT {
+        if hashes[0][ai] == hashes[1][ai]
+            || hashes[1][ai] == hashes[2][ai]
+            || hashes[0][ai] == hashes[2][ai]
+        {
+            set_active_unified_app(None);
+            return false;
+        }
+    }
+
+    // Also verify full-shell `render_unified_ui` integration when an override app is active,
+    // then restore `None` so default Overview / legacy `ArmActiveApp` rendering is untouched.
+    let lines: [&str; 2] = ["[wmos-arm64] unified 24-app suite ok", "ready"];
+    let view = ArmShellView {
+        version: "v83.0.0",
+        form_factor: ArmFormFactor::Desktop,
+        active_app: ArmActiveApp::Overview,
+        el: 1,
+        midr: 0x410F_D083,
+        timer_mhz: 62,
+        uptime_ms: 64_000,
+        irq_ticks: 1_600,
+        heap_used_kib: 224,
+        heap_total_kib: 1024,
+        vfs_files: 16,
+        virtio_blk_sectors: 2048,
+        virtio_net_mac: Some([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]),
+        terminal_lines: &lines,
+    };
+    set_active_unified_app(Some(UnifiedAppId::Mail));
+    for px in fb.iter_mut() {
+        *px = 0;
+    }
+    render_unified_ui(fb, 320, 240, &view);
+    let (mail_shell_hash, mail_distinct, mail_span) = measure_frame_stats(fb, 320, 240);
+
+    set_active_unified_app(None);
+    for px in fb.iter_mut() {
+        *px = 0;
+    }
+    render_unified_ui(fb, 320, 240, &view);
+    let (default_shell_hash, _, _) = measure_frame_stats(fb, 320, 240);
+
+    mail_distinct >= 20 && mail_span >= 100 && mail_shell_hash != default_shell_hash
 }

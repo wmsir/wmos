@@ -1,4 +1,6 @@
 //! Fine-grained SMP synchronization primitives (`TicketSpinLock`, `RwSpinLock`),
+//! lockless Epoch-RCU (`RcuDomain`, `RcuReadGuard`, `RcuSnapshotCell`), `SeqLock`,
+//! per-CPU object magazines (`PerCpuMagazine`), MSI-X `IrqWaitQueue`,
 //! per-CPU IRQ-safe lock nesting, lock-ordering deadlock detector, and lock telemetry.
 
 use core::arch::asm;
@@ -238,6 +240,13 @@ pub fn stats() -> LockStats {
         rw_writes: RW_WRITES.load(Ordering::Relaxed),
         hierarchy_violations: HIERARCHY_VIOLATIONS.load(Ordering::Relaxed),
     }
+}
+
+/// Alias for [`stats`] returning global lock acquisition, contention, and hierarchy counters.
+#[allow(dead_code)]
+#[inline]
+pub fn lock_stats() -> LockStats {
+    stats()
 }
 
 /// Fair FIFO ticket spinlock with IRQ save/restore guard, lock-hierarchy validation, and telemetry.
@@ -731,4 +740,993 @@ pub fn self_test() -> bool {
         && after.acquisitions >= before.acquisitions + 17
         && after.rw_reads >= before.rw_reads + 4
         && after.rw_writes >= before.rw_writes + 1
+}
+
+const RCU_RECLAIM_CAP: usize = 64;
+const RCU_SNAPSHOT_SLOTS: usize = 3;
+
+/// Telemetry snapshot for an [`RcuDomain`].
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RcuStats {
+    pub current_epoch: u64,
+    pub completed_grace_epoch: u64,
+    pub rcu_reads: u64,
+    pub rcu_grace_periods: u64,
+    pub rcu_reclaimed: u64,
+    pub pending_reclaims: usize,
+}
+
+/// Cache-line-aligned per-CPU RCU reader nesting and epoch slot.
+#[repr(C, align(64))]
+struct PerCpuRcuState {
+    nesting: AtomicU32,
+    observed_epoch: AtomicU64,
+    quiescent_passes: AtomicU64,
+}
+
+impl PerCpuRcuState {
+    const fn new() -> Self {
+        Self {
+            nesting: AtomicU32::new(0),
+            observed_epoch: AtomicU64::new(0),
+            quiescent_passes: AtomicU64::new(0),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RetiredTagEntry {
+    active: bool,
+    retire_epoch: u64,
+    tag: u64,
+}
+
+impl RetiredTagEntry {
+    const fn empty() -> Self {
+        Self {
+            active: false,
+            retire_epoch: 0,
+            tag: 0,
+        }
+    }
+}
+
+struct RcuReclaimQueue {
+    entries: [RetiredTagEntry; RCU_RECLAIM_CAP],
+    count: usize,
+}
+
+impl RcuReclaimQueue {
+    const fn new() -> Self {
+        Self {
+            entries: [RetiredTagEntry::empty(); RCU_RECLAIM_CAP],
+            count: 0,
+        }
+    }
+}
+
+/// Epoch-based Read-Copy-Update synchronization domain with zero-spinlock read critical sections.
+pub struct RcuDomain {
+    global_epoch: AtomicU64,
+    completed_grace_epoch: AtomicU64,
+    rcu_reads: AtomicU64,
+    rcu_grace_periods: AtomicU64,
+    rcu_reclaimed: AtomicU64,
+    readers: [PerCpuRcuState; MAX_CPUS],
+    reclaim_queue: TicketSpinLock<RcuReclaimQueue>,
+}
+
+impl Default for RcuDomain {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RcuDomain {
+    /// Creates an epoch-based RCU domain starting at epoch `1`.
+    pub const fn new() -> Self {
+        Self {
+            global_epoch: AtomicU64::new(1),
+            completed_grace_epoch: AtomicU64::new(0),
+            rcu_reads: AtomicU64::new(0),
+            rcu_grace_periods: AtomicU64::new(0),
+            rcu_reclaimed: AtomicU64::new(0),
+            readers: [const { PerCpuRcuState::new() }; MAX_CPUS],
+            reclaim_queue: TicketSpinLock::with_level(
+                RcuReclaimQueue::new(),
+                LOCK_LEVEL_UNORDERED,
+                "rcu_reclaim_q",
+            ),
+        }
+    }
+
+    /// Enters a lockless RCU read-side critical section on the current CPU (supports nesting).
+    #[allow(dead_code)]
+    #[inline]
+    pub fn read_lock(&self) -> RcuReadGuard<'_> {
+        let cpu_idx = current_cpu_index();
+        let reader = &self.readers[cpu_idx];
+        let prev = reader.nesting.fetch_add(1, Ordering::Acquire);
+        core::sync::atomic::fence(Ordering::SeqCst);
+        if prev == 0 {
+            let epoch = self.global_epoch.load(Ordering::Acquire);
+            reader.observed_epoch.store(epoch, Ordering::Release);
+            core::sync::atomic::fence(Ordering::SeqCst);
+        }
+        self.rcu_reads.fetch_add(1, Ordering::Relaxed);
+        RcuReadGuard {
+            domain: self,
+            cpu_idx,
+            _not_send: PhantomData,
+        }
+    }
+
+    /// Explicitly drops an [`RcuReadGuard`] to exit one RCU read-side nesting level.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn read_unlock(&self, guard: RcuReadGuard<'_>) {
+        drop(guard);
+    }
+
+    /// Returns the calling CPU's current RCU read-side nesting depth.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn reader_nesting(&self) -> u32 {
+        self.readers[current_cpu_index()]
+            .nesting
+            .load(Ordering::Acquire)
+    }
+
+    /// Returns the active 64-bit RCU epoch.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn current_epoch(&self) -> u64 {
+        self.global_epoch.load(Ordering::Acquire)
+    }
+
+    /// Advances the global epoch and waits for all online CPUs to pass a quiescent state.
+    #[allow(dead_code)]
+    pub fn synchronize(&self) -> u64 {
+        let caller_cpu = current_cpu_index();
+        let old_epoch = self.global_epoch.fetch_add(1, Ordering::AcqRel);
+        let new_epoch = old_epoch.wrapping_add(1);
+        core::sync::atomic::fence(Ordering::SeqCst);
+
+        for cpu in 0..MAX_CPUS {
+            let reader = &self.readers[cpu];
+            if cpu == caller_cpu && reader.nesting.load(Ordering::Acquire) > 0 {
+                continue;
+            }
+            let mut spins = 0u32;
+            loop {
+                if reader.nesting.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                if reader.observed_epoch.load(Ordering::Acquire) >= new_epoch {
+                    break;
+                }
+                spins = spins.saturating_add(1);
+                if spins >= 10_000_000 {
+                    break;
+                }
+                core::hint::spin_loop();
+            }
+        }
+
+        core::sync::atomic::fence(Ordering::SeqCst);
+        let mut done = self.completed_grace_epoch.load(Ordering::Acquire);
+        while done < old_epoch {
+            match self.completed_grace_epoch.compare_exchange_weak(
+                done,
+                old_epoch,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(actual) => done = actual,
+            }
+        }
+        self.rcu_grace_periods.fetch_add(1, Ordering::Relaxed);
+        new_epoch
+    }
+
+    /// Queues a retired object/generation `tag` for reclamation once the current epoch expires.
+    #[allow(dead_code)]
+    pub fn defer_reclaim_tag(&self, tag: u64) -> Option<u64> {
+        let retire_epoch = self.global_epoch.load(Ordering::Acquire);
+        let mut q = self.reclaim_queue.lock();
+        if q.count >= RCU_RECLAIM_CAP {
+            let completed = self.completed_grace_epoch.load(Ordering::Acquire);
+            let mut freed = 0usize;
+            for slot in &mut q.entries {
+                if slot.active && slot.retire_epoch <= completed {
+                    *slot = RetiredTagEntry::empty();
+                    freed += 1;
+                }
+            }
+            if freed > 0 {
+                q.count = q.count.saturating_sub(freed);
+                self.rcu_reclaimed
+                    .fetch_add(freed as u64, Ordering::Relaxed);
+            }
+        }
+        if q.count >= RCU_RECLAIM_CAP {
+            return None;
+        }
+        for slot in &mut q.entries {
+            if !slot.active {
+                *slot = RetiredTagEntry {
+                    active: true,
+                    retire_epoch,
+                    tag,
+                };
+                q.count += 1;
+                return Some(retire_epoch);
+            }
+        }
+        None
+    }
+
+    /// Reclaims all deferred tags whose retirement epoch has completed a full RCU grace period.
+    #[allow(dead_code)]
+    pub fn reclaim_completed(&self) -> usize {
+        let completed = self.completed_grace_epoch.load(Ordering::Acquire);
+        let mut q = self.reclaim_queue.lock();
+        if q.count == 0 {
+            return 0;
+        }
+        let mut reclaimed = 0usize;
+        for slot in &mut q.entries {
+            if slot.active && slot.retire_epoch <= completed {
+                let _retired_tag = slot.tag;
+                *slot = RetiredTagEntry::empty();
+                reclaimed += 1;
+            }
+        }
+        if reclaimed > 0 {
+            q.count = q.count.saturating_sub(reclaimed);
+            self.rcu_reclaimed
+                .fetch_add(reclaimed as u64, Ordering::Relaxed);
+        }
+        reclaimed
+    }
+
+    /// Captures live RCU epoch, reader, grace-period, and reclamation counters.
+    #[allow(dead_code)]
+    pub fn stats(&self) -> RcuStats {
+        let pending = self.reclaim_queue.lock().count;
+        RcuStats {
+            current_epoch: self.global_epoch.load(Ordering::Acquire),
+            completed_grace_epoch: self.completed_grace_epoch.load(Ordering::Acquire),
+            rcu_reads: self.rcu_reads.load(Ordering::Relaxed),
+            rcu_grace_periods: self.rcu_grace_periods.load(Ordering::Relaxed),
+            rcu_reclaimed: self.rcu_reclaimed.load(Ordering::Relaxed),
+            pending_reclaims: pending,
+        }
+    }
+}
+
+/// RAII guard for a lockless RCU read-side critical section.
+pub struct RcuReadGuard<'a> {
+    domain: &'a RcuDomain,
+    cpu_idx: usize,
+    _not_send: PhantomData<*mut ()>,
+}
+
+impl Drop for RcuReadGuard<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        core::sync::atomic::fence(Ordering::Release);
+        let reader = &self.domain.readers[self.cpu_idx];
+        let prev = reader.nesting.fetch_sub(1, Ordering::Release);
+        if prev == 1 {
+            reader.quiescent_passes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+static GLOBAL_RCU: RcuDomain = RcuDomain::new();
+
+/// Returns a reference to the kernel-wide default [`RcuDomain`].
+#[allow(dead_code)]
+#[inline]
+pub fn global_rcu() -> &'static RcuDomain {
+    &GLOBAL_RCU
+}
+
+/// Enters a lockless RCU read-side critical section on the kernel-wide [`RcuDomain`].
+#[allow(dead_code)]
+#[inline]
+pub fn rcu_read_lock() -> RcuReadGuard<'static> {
+    GLOBAL_RCU.read_lock()
+}
+
+/// Explicitly exits an RCU read-side critical section by consuming its [`RcuReadGuard`].
+#[allow(dead_code)]
+#[inline]
+pub fn rcu_read_unlock(guard: RcuReadGuard<'_>) {
+    drop(guard);
+}
+
+/// Returns the calling CPU's current RCU read-side nesting depth on [`GLOBAL_RCU`].
+#[allow(dead_code)]
+#[inline]
+pub fn rcu_reader_nesting() -> u32 {
+    GLOBAL_RCU.reader_nesting()
+}
+
+/// Advances [`GLOBAL_RCU`] by one grace period and verifies quiescent state across all CPUs.
+#[allow(dead_code)]
+#[inline]
+pub fn synchronize_rcu() -> u64 {
+    GLOBAL_RCU.synchronize()
+}
+
+/// Enqueues a retired `tag` on [`GLOBAL_RCU`] for post-grace-period reclamation.
+#[allow(dead_code)]
+#[inline]
+pub fn defer_reclaim_tag(tag: u64) -> Option<u64> {
+    GLOBAL_RCU.defer_reclaim_tag(tag)
+}
+
+/// Reclaims all retired tags on [`GLOBAL_RCU`] whose grace period has completed.
+#[allow(dead_code)]
+#[inline]
+pub fn reclaim_completed() -> usize {
+    GLOBAL_RCU.reclaim_completed()
+}
+
+/// Returns a telemetry snapshot for [`GLOBAL_RCU`].
+#[allow(dead_code)]
+#[inline]
+pub fn rcu_stats() -> RcuStats {
+    GLOBAL_RCU.stats()
+}
+
+/// Triple-buffered wait-free RCU snapshot cell: readers read the active immutable slot with
+/// zero locks and zero retries while writers publish into an inactive slot under RCU epoch safety.
+#[repr(C, align(64))]
+pub struct RcuSnapshotCell<T: Copy> {
+    active_idx: AtomicUsize,
+    publish_seq: AtomicU64,
+    writer_lock: TicketSpinLock<()>,
+    slots: [UnsafeCell<T>; RCU_SNAPSHOT_SLOTS],
+}
+
+unsafe impl<T: Copy + Send + Sync> Sync for RcuSnapshotCell<T> {}
+unsafe impl<T: Copy + Send> Send for RcuSnapshotCell<T> {}
+
+/// Type alias exposing [`RcuSnapshotCell`] as `RcuAtomicSnapshot`.
+#[allow(dead_code)]
+pub type RcuAtomicSnapshot<T> = RcuSnapshotCell<T>;
+
+impl<T: Copy> RcuSnapshotCell<T> {
+    /// Creates a triple-buffered RCU snapshot cell initialized with `initial`.
+    #[allow(dead_code)]
+    pub const fn new(initial: T) -> Self {
+        Self {
+            active_idx: AtomicUsize::new(0),
+            publish_seq: AtomicU64::new(0),
+            writer_lock: TicketSpinLock::with_level(
+                (),
+                LOCK_LEVEL_UNORDERED,
+                "rcu_snapshot_writer",
+            ),
+            slots: [
+                UnsafeCell::new(initial),
+                UnsafeCell::new(initial),
+                UnsafeCell::new(initial),
+            ],
+        }
+    }
+
+    /// Wait-free snapshot read under an existing [`RcuReadGuard`] (zero locks, zero retries).
+    #[allow(dead_code)]
+    #[inline]
+    pub fn read_in(&self, _guard: &RcuReadGuard<'_>) -> T {
+        let idx = self.active_idx.load(Ordering::Acquire) % RCU_SNAPSHOT_SLOTS;
+        unsafe { core::ptr::read_volatile(self.slots[idx].get()) }
+    }
+
+    /// Wait-free snapshot read entering and exiting [`GLOBAL_RCU`] automatically.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn read(&self) -> T {
+        let guard = GLOBAL_RCU.read_lock();
+        self.read_in(&guard)
+    }
+
+    /// Publishes `next` into a fresh immutable slot and synchronizes `domain` before retiring the prior slot.
+    #[allow(dead_code)]
+    pub fn publish_in(&self, domain: &RcuDomain, next: T) -> u64 {
+        let _wg = self.writer_lock.lock();
+        let cur = self.active_idx.load(Ordering::Relaxed) % RCU_SNAPSHOT_SLOTS;
+        let next_idx = (cur + 1) % RCU_SNAPSHOT_SLOTS;
+        unsafe {
+            core::ptr::write_volatile(self.slots[next_idx].get(), next);
+        }
+        core::sync::atomic::fence(Ordering::Release);
+        self.active_idx.store(next_idx, Ordering::Release);
+        let seq = self.publish_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = domain.synchronize();
+        seq
+    }
+
+    /// Publishes `next` under [`GLOBAL_RCU`] epoch protection and returns the publication sequence.
+    #[allow(dead_code)]
+    pub fn publish(&self, next: T) -> u64 {
+        self.publish_in(&GLOBAL_RCU, next)
+    }
+
+    /// Returns the total number of snapshots published so far.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn publish_count(&self) -> u64 {
+        self.publish_seq.load(Ordering::Acquire)
+    }
+}
+
+/// Lockless reader sequence lock (`SeqLock`): readers perform zero locks and zero cache-line writes.
+#[repr(C, align(64))]
+pub struct SeqLock<T: Copy> {
+    seq: AtomicU64,
+    writer_lock: TicketSpinLock<()>,
+    data: UnsafeCell<T>,
+}
+
+unsafe impl<T: Copy + Send> Sync for SeqLock<T> {}
+unsafe impl<T: Copy + Send> Send for SeqLock<T> {}
+
+impl<T: Copy> SeqLock<T> {
+    /// Creates a new [`SeqLock`] initialized with `initial` at even sequence `0`.
+    #[allow(dead_code)]
+    pub const fn new(initial: T) -> Self {
+        Self {
+            seq: AtomicU64::new(0),
+            writer_lock: TicketSpinLock::with_level((), LOCK_LEVEL_UNORDERED, "seqlock_writer"),
+            data: UnsafeCell::new(initial),
+        }
+    }
+
+    /// Reads a consistent tear-free copy of `T` without acquiring any lock or dirtying cache lines.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn read(&self) -> T {
+        self.read_with_seq().0
+    }
+
+    /// Reads a tear-free copy of `T` together with the observed even sequence number.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn read_with_seq(&self) -> (T, u64) {
+        loop {
+            let s1 = self.seq.load(Ordering::Acquire);
+            if (s1 & 1) != 0 {
+                core::hint::spin_loop();
+                continue;
+            }
+            let val = unsafe { core::ptr::read_volatile(self.data.get()) };
+            core::sync::atomic::fence(Ordering::Acquire);
+            let s2 = self.seq.load(Ordering::Relaxed);
+            if s1 == s2 {
+                return (val, s1);
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// Publishes `val` by stepping sequence `even -> odd -> even` with release fences.
+    #[allow(dead_code)]
+    pub fn write(&self, val: T) -> u64 {
+        let _wg = self.writer_lock.lock();
+        let s0 = self.seq.load(Ordering::Relaxed);
+        let odd = s0.wrapping_add(1);
+        self.seq.store(odd, Ordering::Release);
+        core::sync::atomic::fence(Ordering::AcqRel);
+        unsafe {
+            core::ptr::write_volatile(self.data.get(), val);
+        }
+        core::sync::atomic::fence(Ordering::Release);
+        let even = odd.wrapping_add(1);
+        self.seq.store(even, Ordering::Release);
+        even
+    }
+
+    /// Mutates a copy of `T` in place under writer serialization and publishes atomically.
+    #[allow(dead_code)]
+    pub fn update<F: FnOnce(&mut T)>(&self, f: F) -> u64 {
+        let _wg = self.writer_lock.lock();
+        let mut cur = unsafe { core::ptr::read_volatile(self.data.get()) };
+        f(&mut cur);
+        let s0 = self.seq.load(Ordering::Relaxed);
+        let odd = s0.wrapping_add(1);
+        self.seq.store(odd, Ordering::Release);
+        core::sync::atomic::fence(Ordering::AcqRel);
+        unsafe {
+            core::ptr::write_volatile(self.data.get(), cur);
+        }
+        core::sync::atomic::fence(Ordering::Release);
+        let even = odd.wrapping_add(1);
+        self.seq.store(even, Ordering::Release);
+        even
+    }
+
+    /// Returns the current sequence counter value (even when quiescent, odd during active write).
+    #[allow(dead_code)]
+    #[inline]
+    pub fn sequence(&self) -> u64 {
+        self.seq.load(Ordering::Acquire)
+    }
+}
+
+#[repr(C, align(64))]
+struct MagazineCpuSlot<T: Copy, const CAP: usize> {
+    busy: AtomicBool,
+    len: AtomicUsize,
+    gets: AtomicU64,
+    puts: AtomicU64,
+    items: UnsafeCell<[T; CAP]>,
+}
+
+impl<T: Copy, const CAP: usize> MagazineCpuSlot<T, CAP> {
+    const fn new(fill: T) -> Self {
+        Self {
+            busy: AtomicBool::new(false),
+            len: AtomicUsize::new(0),
+            gets: AtomicU64::new(0),
+            puts: AtomicU64::new(0),
+            items: UnsafeCell::new([fill; CAP]),
+        }
+    }
+}
+
+/// 64-byte cache-line-aligned per-CPU lockless object magazine for recycling hot descriptors
+/// with local IRQs briefly masked and zero cross-core atomic cache-line contention.
+pub struct PerCpuMagazine<T: Copy, const CAP: usize> {
+    per_cpu: [MagazineCpuSlot<T, CAP>; MAX_CPUS],
+}
+
+unsafe impl<T: Copy + Send, const CAP: usize> Sync for PerCpuMagazine<T, CAP> {}
+unsafe impl<T: Copy + Send, const CAP: usize> Send for PerCpuMagazine<T, CAP> {}
+
+impl<T: Copy, const CAP: usize> PerCpuMagazine<T, CAP> {
+    /// Creates an empty per-CPU magazine across all `MAX_CPUS` slots using `empty_slot` storage filler.
+    #[allow(dead_code)]
+    pub const fn new(empty_slot: T) -> Self {
+        Self {
+            per_cpu: [
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+                MagazineCpuSlot::new(empty_slot),
+            ],
+        }
+    }
+
+    /// Pops one hot object from the executing CPU's local magazine with IRQs briefly disabled.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn try_get_local(&self) -> Option<T> {
+        if CAP == 0 {
+            return None;
+        }
+        let was_enabled = save_and_disable_irq();
+        let slot = &self.per_cpu[current_cpu_index()];
+        if slot
+            .busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            restore_irq(was_enabled);
+            return None;
+        }
+        let cur_len = slot.len.load(Ordering::Relaxed);
+        let out = if cur_len > 0 {
+            let idx = cur_len - 1;
+            let val = unsafe { (*slot.items.get())[idx] };
+            slot.len.store(idx, Ordering::Release);
+            slot.gets.fetch_add(1, Ordering::Relaxed);
+            Some(val)
+        } else {
+            None
+        };
+        slot.busy.store(false, Ordering::Release);
+        restore_irq(was_enabled);
+        out
+    }
+
+    /// Pushes one recycled object into the executing CPU's local magazine if below `CAP`.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn try_put_local(&self, item: T) -> bool {
+        if CAP == 0 {
+            return false;
+        }
+        let was_enabled = save_and_disable_irq();
+        let slot = &self.per_cpu[current_cpu_index()];
+        if slot
+            .busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            restore_irq(was_enabled);
+            return false;
+        }
+        let cur_len = slot.len.load(Ordering::Relaxed);
+        let ok = if cur_len < CAP {
+            unsafe {
+                (*slot.items.get())[cur_len] = item;
+            }
+            slot.len.store(cur_len + 1, Ordering::Release);
+            slot.puts.fetch_add(1, Ordering::Relaxed);
+            true
+        } else {
+            false
+        };
+        slot.busy.store(false, Ordering::Release);
+        restore_irq(was_enabled);
+        ok
+    }
+
+    /// Returns the number of cached objects currently resident in the calling CPU's local magazine.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn local_len(&self) -> usize {
+        self.per_cpu[current_cpu_index()].len.load(Ordering::Acquire)
+    }
+
+    /// Returns the per-CPU magazine slot capacity `CAP`.
+    #[allow(dead_code)]
+    #[inline]
+    pub const fn capacity(&self) -> usize {
+        CAP
+    }
+
+    /// Returns `(gets, puts)` counters for the calling CPU's local magazine.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn local_stats(&self) -> (u64, u64) {
+        let slot = &self.per_cpu[current_cpu_index()];
+        (
+            slot.gets.load(Ordering::Relaxed),
+            slot.puts.load(Ordering::Relaxed),
+        )
+    }
+}
+
+/// Completion outcome returned by [`IrqWaitQueue::wait_for_seq`].
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IrqWaitOutcome {
+    AlreadyComplete,
+    WokenByIrq { observed_seq: u64 },
+    BudgetExpired { observed_seq: u64 },
+}
+
+impl IrqWaitOutcome {
+    /// Returns `true` if the target sequence was satisfied immediately or via IRQ wakeup.
+    #[allow(dead_code)]
+    #[inline]
+    pub const fn is_complete(self) -> bool {
+        matches!(self, Self::AlreadyComplete | Self::WokenByIrq { .. })
+    }
+}
+
+/// Lockless MSI-X / APIC interrupt-driven completion waitqueue.
+#[repr(C, align(64))]
+pub struct IrqWaitQueue {
+    completed_seq: AtomicU64,
+    irq_wakeups: AtomicU64,
+    waiters: AtomicU32,
+    irq_vector: AtomicU8,
+}
+
+impl Default for IrqWaitQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl IrqWaitQueue {
+    /// Creates an unarmed [`IrqWaitQueue`] starting at sequence `0`.
+    #[allow(dead_code)]
+    pub const fn new() -> Self {
+        Self::with_vector(0)
+    }
+
+    /// Creates an [`IrqWaitQueue`] pre-armed with `vector`.
+    #[allow(dead_code)]
+    pub const fn with_vector(vector: u8) -> Self {
+        Self {
+            completed_seq: AtomicU64::new(0),
+            irq_wakeups: AtomicU64::new(0),
+            waiters: AtomicU32::new(0),
+            irq_vector: AtomicU8::new(vector),
+        }
+    }
+
+    /// Arms or updates the MSI-X / IDT vector routed to this waitqueue.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn arm_vector(&self, vector: u8) {
+        self.irq_vector.store(vector, Ordering::Release);
+    }
+
+    /// Returns the currently armed interrupt vector (`0` if wildcard/unarmed).
+    #[allow(dead_code)]
+    #[inline]
+    pub fn armed_vector(&self) -> u8 {
+        self.irq_vector.load(Ordering::Acquire)
+    }
+
+    /// Returns the latest completed sequence number.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn current_seq(&self) -> u64 {
+        self.completed_seq.load(Ordering::Acquire)
+    }
+
+    /// Returns the total number of IRQ wakeup notifications delivered.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn irq_wakeups(&self) -> u64 {
+        self.irq_wakeups.load(Ordering::Relaxed)
+    }
+
+    /// Returns the current active waiter count.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn active_waiters(&self) -> u32 {
+        self.waiters.load(Ordering::Acquire)
+    }
+
+    /// Lockless ISR completion producer callable directly from MSI-X/APIC interrupt handlers.
+    #[allow(dead_code)]
+    #[inline]
+    pub fn notify_from_irq(&self, vector: u8, completions: u64) -> u64 {
+        let armed = self.irq_vector.load(Ordering::Acquire);
+        if armed != 0 && vector != 0 && vector != armed {
+            return self.completed_seq.load(Ordering::Acquire);
+        }
+        if completions == 0 {
+            return self.completed_seq.load(Ordering::Acquire);
+        }
+        let prev = self.completed_seq.fetch_add(completions, Ordering::Release);
+        self.irq_wakeups.fetch_add(1, Ordering::Relaxed);
+        prev.wrapping_add(completions)
+    }
+
+    /// Waits up to `spin_budget` `PAUSE` iterations for `completed_seq >= target_seq` with zero locks.
+    #[allow(dead_code)]
+    pub fn wait_for_seq(&self, target_seq: u64, spin_budget: u32) -> IrqWaitOutcome {
+        let initial = self.completed_seq.load(Ordering::Acquire);
+        if initial >= target_seq {
+            return IrqWaitOutcome::AlreadyComplete;
+        }
+        if spin_budget == 0 {
+            return IrqWaitOutcome::BudgetExpired {
+                observed_seq: initial,
+            };
+        }
+
+        self.waiters.fetch_add(1, Ordering::AcqRel);
+        let mut observed = self.completed_seq.load(Ordering::Acquire);
+        if observed >= target_seq {
+            self.waiters.fetch_sub(1, Ordering::Release);
+            return IrqWaitOutcome::WokenByIrq {
+                observed_seq: observed,
+            };
+        }
+
+        for _ in 0..spin_budget {
+            core::hint::spin_loop();
+            observed = self.completed_seq.load(Ordering::Acquire);
+            if observed >= target_seq {
+                self.waiters.fetch_sub(1, Ordering::Release);
+                return IrqWaitOutcome::WokenByIrq {
+                    observed_seq: observed,
+                };
+            }
+        }
+
+        self.waiters.fetch_sub(1, Ordering::Release);
+        IrqWaitOutcome::BudgetExpired {
+            observed_seq: observed,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SeqLockProbeRecord {
+    tx_bytes: u64,
+    rx_bytes: u64,
+    packets: u64,
+    digest: u64,
+}
+
+impl SeqLockProbeRecord {
+    const fn new(tx_bytes: u64, rx_bytes: u64, packets: u64) -> Self {
+        Self {
+            tx_bytes,
+            rx_bytes,
+            packets,
+            digest: tx_bytes ^ rx_bytes.rotate_left(13) ^ packets.rotate_left(29),
+        }
+    }
+
+    const fn is_consistent(self) -> bool {
+        self.digest == (self.tx_bytes ^ self.rx_bytes.rotate_left(13) ^ self.packets.rotate_left(29))
+    }
+}
+
+static SELFTEST_MAGAZINE: PerCpuMagazine<u64, 8> = PerCpuMagazine::new(0);
+
+/// Boot self-test for `v83.0.0` Pillar 6A: Epoch-RCU, `RcuSnapshotCell`, `SeqLock`,
+/// `PerCpuMagazine`, Lock-Free RCU VFS Dentry Cache, and MSI-X `IrqWaitQueue`.
+#[allow(dead_code)]
+pub fn smp_rcu_async_io_v83_selftest() -> bool {
+    let rcu_before = rcu_stats();
+    let snap = RcuSnapshotCell::new((10u64, 20u64, 30u64));
+
+    let nesting_idle = rcu_reader_nesting() == 0;
+    let g1 = rcu_read_lock();
+    let n1 = rcu_reader_nesting();
+    let g2 = rcu_read_lock();
+    let n2 = rcu_reader_nesting();
+    let initial_view = snap.read_in(&g2);
+    rcu_read_unlock(g2);
+    let n_after_inner = rcu_reader_nesting();
+    rcu_read_unlock(g1);
+    let n_after_outer = rcu_reader_nesting();
+
+    let pub1 = snap.publish((101, 202, 303));
+    let view1 = snap.read();
+    let pub2 = snap.publish((777, 888, 999));
+    let view2 = snap.read();
+
+    let tag1 = defer_reclaim_tag(0x8300_0001);
+    let tag2 = defer_reclaim_tag(0x8300_0002);
+    let premature_reclaim = reclaim_completed();
+    let gp_epoch = synchronize_rcu();
+    let reclaimed_now = reclaim_completed();
+    let rcu_after = rcu_stats();
+
+    let rcu_epoch_ok = nesting_idle
+        && n1 == 1
+        && n2 == 2
+        && initial_view == (10, 20, 30)
+        && n_after_inner == 1
+        && n_after_outer == 0
+        && pub1 == 1
+        && view1 == (101, 202, 303)
+        && pub2 == 2
+        && view2 == (777, 888, 999)
+        && tag1.is_some()
+        && tag2.is_some()
+        && premature_reclaim == 0
+        && gp_epoch > rcu_before.current_epoch
+        && reclaimed_now >= 2
+        && rcu_after.rcu_reads >= rcu_before.rcu_reads + 4
+        && rcu_after.rcu_grace_periods >= rcu_before.rcu_grace_periods + 3
+        && rcu_after.rcu_reclaimed >= rcu_before.rcu_reclaimed + 2
+        && rcu_after.pending_reclaims == 0;
+
+    let seqlock = SeqLock::new(SeqLockProbeRecord::new(64, 128, 1));
+    let s_init = seqlock.read();
+    let seq_a = seqlock.write(SeqLockProbeRecord::new(4096, 8192, 32));
+    let (s_a, obs_a) = seqlock.read_with_seq();
+    let seq_b = seqlock.update(|rec| {
+        *rec = SeqLockProbeRecord::new(rec.tx_bytes + 1024, rec.rx_bytes + 2048, rec.packets + 8);
+    });
+    let (s_b, obs_b) = seqlock.read_with_seq();
+    let seqlock_ok = s_init.is_consistent()
+        && seq_a == 2
+        && obs_a == 2
+        && s_a == SeqLockProbeRecord::new(4096, 8192, 32)
+        && s_a.is_consistent()
+        && seq_b == 4
+        && obs_b == 4
+        && s_b == SeqLockProbeRecord::new(5120, 10240, 40)
+        && s_b.is_consistent();
+
+    while SELFTEST_MAGAZINE.try_get_local().is_some() {}
+    let mut push_all_ok = SELFTEST_MAGAZINE.local_len() == 0
+        && SELFTEST_MAGAZINE.capacity() == 8
+        && SELFTEST_MAGAZINE.try_get_local().is_none();
+    for idx in 0..8u64 {
+        if !SELFTEST_MAGAZINE.try_put_local(0x5000 + idx) {
+            push_all_ok = false;
+        }
+    }
+    let cap_reject_ok =
+        SELFTEST_MAGAZINE.local_len() == 8 && !SELFTEST_MAGAZINE.try_put_local(0x9999);
+    let mut lifo_ok = true;
+    for idx in (0..8u64).rev() {
+        if SELFTEST_MAGAZINE.try_get_local() != Some(0x5000 + idx) {
+            lifo_ok = false;
+        }
+    }
+    let empty_end_ok =
+        SELFTEST_MAGAZINE.local_len() == 0 && SELFTEST_MAGAZINE.try_get_local().is_none();
+    let seqlock_percpu_ok = seqlock_ok && push_all_ok && cap_reject_ok && lifo_ok && empty_end_ok;
+
+    const PROBE_PATH: &str = "/tmp/.rcu_v83_probe";
+    let _ = crate::fs::delete_file(PROBE_PATH);
+    let write_ok = crate::fs::write_file(PROBE_PATH, b"rcu-ok") == Ok(6);
+    let (hits0, _misses0, inv0) = crate::fs::rcu_dentry_cache_stats();
+    let exists_populate = crate::fs::exists(PROBE_PATH);
+    let direct_hit = crate::fs::rcu_dentry_lookup(PROBE_PATH) == Some((true, 6));
+    let exists_cached = crate::fs::exists(PROBE_PATH);
+    let size_cached = crate::fs::file_size(PROBE_PATH) == Some(6);
+    let (hits1, _misses1, _inv1) = crate::fs::rcu_dentry_cache_stats();
+    let del_ok = crate::fs::delete_file(PROBE_PATH).is_ok();
+    let post_del_lookup_miss = crate::fs::rcu_dentry_lookup(PROBE_PATH).is_none();
+    let post_del_exists_false = !crate::fs::exists(PROBE_PATH);
+    let (_hits2, _misses2, inv2) = crate::fs::rcu_dentry_cache_stats();
+    let dentry_ok = write_ok
+        && exists_populate
+        && direct_hit
+        && exists_cached
+        && size_cached
+        && hits1 >= hits0 + 3
+        && del_ok
+        && post_del_lookup_miss
+        && post_del_exists_false
+        && inv2 > inv0;
+
+    let contentions_before = lock_stats().contentions;
+    let (rx0, tx0) = crate::net::net_irq_waitqueue_seqs();
+    let expired_ok = crate::net::wait_net_rx_completion(rx0 + 3, 4)
+        == IrqWaitOutcome::BudgetExpired { observed_seq: rx0 };
+    let (rx1, tx1) = crate::net::notify_nic_msix_irq(0x61, 3, 2);
+    let seqs_match = rx1 == rx0 + 3
+        && tx1 == tx0 + 2
+        && crate::net::net_irq_waitqueue_seqs() == (rx0 + 3, tx0 + 2);
+    let immediate_ok =
+        crate::net::wait_net_rx_completion(rx1, 16) == IrqWaitOutcome::AlreadyComplete;
+    let local_wq = IrqWaitQueue::new();
+    local_wq.arm_vector(0x65);
+    let wrong_vec_ignored = local_wq.notify_from_irq(0x66, 5) == 0;
+    let right_vec_ok = local_wq.notify_from_irq(0x65, 5) == 5
+        && local_wq.wait_for_seq(5, 8) == IrqWaitOutcome::AlreadyComplete;
+    let no_lock_contention = lock_stats().contentions == contentions_before;
+    let zero_violations = lock_stats().hierarchy_violations == 0;
+
+    let rcu_dentry_irq_wq_ok = dentry_ok
+        && expired_ok
+        && seqs_match
+        && immediate_ok
+        && wrong_vec_ignored
+        && right_vec_ok
+        && no_lock_contention
+        && zero_violations;
+
+    let ok = rcu_epoch_ok && seqlock_percpu_ok && rcu_dentry_irq_wq_ok && zero_violations;
+    if ok {
+        crate::serial_println!(
+            "[wmos] smp_rcu_v83 selftest ok rcu_epoch=ok seqlock_percpu=ok rcu_dentry_irq_wq=ok"
+        );
+    } else {
+        crate::serial_println!(
+            "[wmos] smp_rcu_v83 selftest fail rcu_epoch={} seqlock_percpu={} rcu_dentry_irq_wq={} viol={}",
+            rcu_epoch_ok,
+            seqlock_percpu_ok,
+            rcu_dentry_irq_wq_ok,
+            lock_stats().hierarchy_violations
+        );
+    }
+    ok
 }

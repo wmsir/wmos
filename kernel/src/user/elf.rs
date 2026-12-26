@@ -20,6 +20,12 @@ const EM_X86_64: u16 = 62;
 
 const PT_LOAD: u32 = 1;
 const PT_DYNAMIC: u32 = 2;
+/// ELF64 program header type specifying the dynamic linker interpreter path (`PT_INTERP`).
+#[allow(dead_code)]
+pub const PT_INTERP: u32 = 3;
+/// ELF64 program header type specifying the Thread-Local Storage template (`PT_TLS`).
+#[allow(dead_code)]
+pub const PT_TLS: u32 = 7;
 
 const PF_X: u32 = 1;
 const PF_W: u32 = 2;
@@ -44,15 +50,22 @@ const R_X86_64_COPY: u32 = 5;
 const R_X86_64_GLOB_DAT: u32 = 6;
 const R_X86_64_JUMP_SLOT: u32 = 7;
 const R_X86_64_RELATIVE: u32 = 8;
+const R_X86_64_DTPMOD64: u32 = 16;
+const R_X86_64_DTPOFF64: u32 = 17;
+const R_X86_64_TPOFF64: u32 = 18;
 
 const USER_ADDR_CEIL: u64 = 0x0000_7000_0000_0000;
 const PIE_ASLR_BASE: u64 = 0x0000_0000_5555_0000;
 const DYN_LIB_BASE: u64 = 0x0000_0000_6000_0000;
+/// Base user virtual address below `USER_STACK_BASE` for the 4 KiB W^X `linux-vdso.so.1` page.
+#[allow(dead_code)]
+pub const VDSO_USER_BASE: u64 = 0x0000_7FFF_EFE0_0000;
 const USER_STACK_BASE: u64 = 0x0000_7FFF_F000_0000;
 const USER_STACK_PAGES: u64 = 128; // 512 KiB stack for real C/QuickJS/FFmpeg Ring-3 execution
 const USER_STACK_TOP: u64 = USER_STACK_BASE + USER_STACK_PAGES * PAGE_SIZE;
 const PAGE_SIZE: u64 = 4096;
 const MAX_SHARED_LIBS: usize = 8;
+const MAX_INTERP_PATH_LEN: usize = 256;
 
 // Linux x86_64 Auxiliary Vector tags
 const AT_NULL: u64 = 0;
@@ -67,6 +80,8 @@ const AT_EUID: u64 = 12;
 const AT_GID: u64 = 13;
 const AT_EGID: u64 = 14;
 const AT_RANDOM: u64 = 25;
+/// Linux x86_64 auxiliary vector tag pointing to the Ring-3 `vDSO` ELF64 header (`33`).
+pub const AT_SYSINFO_EHDR: u64 = 33;
 
 /// Output captured from a synchronous Ring-3 ELF64 execution.
 pub struct ExecOutput {
@@ -80,11 +95,21 @@ pub struct PreparedElf {
     pub entry: u64,
     pub user_rsp: u64,
     pub brk_base: u64,
+    #[allow(dead_code)]
+    pub interp: Option<String>,
+    #[allow(dead_code)]
+    pub needed_libs: Vec<String>,
+    #[allow(dead_code)]
+    pub vdso_base: u64,
+    #[allow(dead_code)]
+    pub reloc_count: usize,
 }
 
 /// Static inspection report for `ldd <elf>`.
 pub struct ElfDynamicSummary {
     pub is_dyn: bool,
+    #[allow(dead_code)]
+    pub interp: Option<String>,
     pub needed: Vec<String>,
     pub exported_syms: Vec<String>,
     pub reloc_count: usize,
@@ -107,6 +132,7 @@ struct LoadedObject {
     load_bias: u64,
     dyn_info: Option<DynTableInfo>,
     sym_count: usize,
+    tls_tp_offset: u64,
 }
 
 #[inline]
@@ -171,6 +197,101 @@ fn write_user_bytes(
         off += chunk;
     }
     Ok(())
+}
+
+/// Reads mapped bytes from `user_space` at `va` via HHDM.
+#[allow(dead_code)]
+pub fn read_user_mapped_bytes(user_space: &UserAddressSpace, va: u64, dst: &mut [u8]) -> bool {
+    read_mapped_bytes(user_space, vmm::hhdm_offset(), va, dst)
+}
+
+/// Returns the hardware leaf 4 KiB PTE flags for `virt` in `user_space`, or `None` if unmapped.
+#[allow(dead_code)]
+pub fn query_user_pte_flags(user_space: &UserAddressSpace, virt: u64) -> Option<u64> {
+    if virt >= 0x0000_8000_0000_0000 {
+        return None;
+    }
+    let hhdm = vmm::hhdm_offset();
+    let addr_mask: u64 = 0x000F_FFFF_FFFF_F000;
+    let idxs = [
+        ((virt >> 39) & 0x1FF) as usize,
+        ((virt >> 30) & 0x1FF) as usize,
+        ((virt >> 21) & 0x1FF) as usize,
+        ((virt >> 12) & 0x1FF) as usize,
+    ];
+    let mut table_phys = user_space.pml4_phys() & addr_mask;
+    if table_phys == 0 {
+        return None;
+    }
+    unsafe {
+        for &idx in &idxs[..3] {
+            let table = &*((table_phys + hhdm) as *const [u64; 512]);
+            let entry = table[idx];
+            if (entry & vmm::PRESENT) == 0 || (entry & vmm::HUGE_PAGE) != 0 {
+                return None;
+            }
+            table_phys = entry & addr_mask;
+        }
+        let pt = &*((table_phys + hhdm) as *const [u64; 512]);
+        let leaf = pt[idxs[3]];
+        if (leaf & vmm::PRESENT) == 0 {
+            None
+        } else {
+            Some(leaf)
+        }
+    }
+}
+
+/// Extracts and validates an ELF64 `PT_INTERP` (`p_type == 3`) dynamic linker path.
+pub fn extract_pt_interp(bytes: &[u8]) -> Result<Option<String>, &'static str> {
+    if bytes.len() < 64 || &bytes[0..4] != b"\x7FELF" || bytes[4] != 2 || bytes[5] != 1 {
+        return Err("Unsupported ELF format (expected ELF64 LSB)");
+    }
+    let e_phoff = read_u64(bytes, 32);
+    let e_phentsize = read_u16(bytes, 54) as usize;
+    let e_phnum = read_u16(bytes, 56) as usize;
+    if e_phentsize < 56 || e_phnum == 0 {
+        return Err("Invalid ELF program header table");
+    }
+    let ph_end = (e_phoff as usize)
+        .checked_add(e_phnum.saturating_mul(e_phentsize))
+        .ok_or("ELF program header overflow")?;
+    if ph_end > bytes.len() {
+        return Err("ELF program headers extend past file end");
+    }
+
+    for i in 0..e_phnum {
+        let ph_off = (e_phoff as usize) + i * e_phentsize;
+        let p_type = read_u32(bytes, ph_off);
+        if p_type != PT_INTERP {
+            continue;
+        }
+        let p_offset = read_u64(bytes, ph_off + 8);
+        let p_filesz = read_u64(bytes, ph_off + 32);
+        if p_filesz < 2 || p_filesz > MAX_INTERP_PATH_LEN as u64 {
+            return Err("Invalid ELF PT_INTERP segment size");
+        }
+        let end = p_offset
+            .checked_add(p_filesz)
+            .ok_or("ELF PT_INTERP file offset overflow")?;
+        if end > bytes.len() as u64 {
+            return Err("ELF PT_INTERP segment truncated");
+        }
+        let raw = &bytes[p_offset as usize..end as usize];
+        let Some(nul_pos) = raw.iter().position(|&b| b == 0) else {
+            return Err("ELF PT_INTERP path missing NUL terminator");
+        };
+        if nul_pos == 0 || !raw[nul_pos..].iter().all(|&b| b == 0) {
+            return Err("Invalid ELF PT_INTERP NUL padding");
+        }
+        let path_str = core::str::from_utf8(&raw[..nul_pos])
+            .map_err(|_| "ELF PT_INTERP path is not valid UTF-8")?;
+        if !path_str.starts_with('/') || path_str.contains("..") {
+            return Err("ELF PT_INTERP path must be canonical absolute path");
+        }
+        return Ok(Some(String::from(path_str)));
+    }
+    Ok(None)
 }
 
 /// Reads bytes from an already-mapped user address space via HHDM (bypasses RO PTE traps in kernel).
@@ -347,7 +468,7 @@ fn load_elf_object_segments(
     user_space: &mut UserAddressSpace,
     hhdm: u64,
     load_bias: u64,
-) -> Result<(u64, u64, Option<(u64, u64)>), &'static str> {
+) -> Result<(u64, u64, Option<(u64, u64)>, u64), &'static str> {
     if bytes.len() < 64 {
         return Err("ELF header truncated");
     }
@@ -376,6 +497,7 @@ fn load_elf_object_segments(
     let mut max_end_va = load_bias;
     let mut phdr_va: u64 = 0;
     let mut dyn_seg: Option<(u64, u64)> = None;
+    let mut tls_tp_offset: u64 = 0;
 
     for i in 0..e_phnum {
         let ph_off = (e_phoff as usize) + i * e_phentsize;
@@ -384,6 +506,22 @@ fn load_elf_object_segments(
             let p_vaddr = read_u64(bytes, ph_off + 16);
             let p_memsz = read_u64(bytes, ph_off + 40);
             dyn_seg = Some((load_bias.wrapping_add(p_vaddr), p_memsz));
+            continue;
+        }
+        if p_type == PT_TLS {
+            let tls_filesz = read_u64(bytes, ph_off + 32);
+            let tls_memsz = read_u64(bytes, ph_off + 40);
+            let raw_align = read_u64(bytes, ph_off + 48).max(16);
+            if tls_memsz < tls_filesz || !raw_align.is_power_of_two() {
+                return Err("Invalid ELF PT_TLS segment bounds");
+            }
+            if tls_memsz > 0 {
+                let mask = raw_align - 1;
+                tls_tp_offset = tls_memsz
+                    .checked_add(mask)
+                    .ok_or("ELF PT_TLS size overflow")?
+                    & !mask;
+            }
             continue;
         }
         if p_type != PT_LOAD {
@@ -462,24 +600,76 @@ fn load_elf_object_segments(
     if loaded_segments == 0 {
         return Err("ELF image contains no PT_LOAD segments");
     }
-    Ok((max_end_va, phdr_va, dyn_seg))
+    Ok((max_end_va, phdr_va, dyn_seg, tls_tp_offset))
 }
 
 fn find_shared_library(soname: &str) -> Option<Vec<u8>> {
-    let clean = soname.trim().trim_start_matches('/');
-    if clean.is_empty() {
+    let trimmed = soname.trim();
+    let clean = trimmed.trim_start_matches('/');
+    if clean.is_empty() || clean.contains("..") {
         return None;
     }
+    let base = clean.rsplit('/').next().unwrap_or(clean);
+    if clean.contains('/') {
+        if let Some(data) = fs::read(clean) {
+            return Some(data);
+        }
+        let disk_rel = format!("disk/{}", clean);
+        if let Some(data) = fs::read(&disk_rel) {
+            return Some(data);
+        }
+    }
     let candidates = [
-        format!("disk/lib/{}", clean),
-        format!("lib/{}", clean),
-        format!("disk/usr/lib/{}", clean),
-        format!("usr/lib/{}", clean),
-        format!("disk/bin/{}", clean),
+        format!("lib64/{}", base),
+        format!("disk/lib64/{}", base),
+        format!("usr/lib/{}", base),
+        format!("disk/usr/lib/{}", base),
+        format!("disk/lib/{}", base),
+        format!("lib/{}", base),
+        format!("disk/bin/{}", base),
     ];
     for p in &candidates {
         if let Some(data) = fs::read(p) {
             return Some(data);
+        }
+    }
+    crate::user::wayland_sysroot::resolve_sysroot_so(trimmed)
+}
+
+fn lookup_tls_symbol(
+    user_space: &UserAddressSpace,
+    hhdm: u64,
+    objects: &[LoadedObject],
+    name: &str,
+) -> Option<(usize, u64)> {
+    for idx in (0..objects.len()).rev() {
+        let obj = &objects[idx];
+        let Some(ref d) = obj.dyn_info else {
+            continue;
+        };
+        if d.symtab == 0 || d.strtab == 0 || obj.sym_count == 0 {
+            continue;
+        }
+        let symtab_va = obj.load_bias.wrapping_add(d.symtab);
+        let strtab_va = obj.load_bias.wrapping_add(d.strtab);
+        for s in 1..obj.sym_count {
+            let mut raw = [0u8; 24];
+            if !read_mapped_bytes(user_space, hhdm, symtab_va + (s as u64) * 24, &mut raw) {
+                break;
+            }
+            let st_name = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+            let st_shndx = u16::from_le_bytes([raw[6], raw[7]]);
+            let st_value = read_u64(&raw, 8);
+            if st_shndx == 0 {
+                continue;
+            }
+            if let Some(sym_name) =
+                read_mapped_cstr(user_space, hhdm, strtab_va + st_name as u64, 128)
+            {
+                if sym_name == name {
+                    return Some((idx, st_value));
+                }
+            }
         }
     }
     None
@@ -615,6 +805,56 @@ fn apply_rela_table(
                 }
                 applied += 1;
             }
+            R_X86_64_DTPMOD64 | R_X86_64_DTPOFF64 | R_X86_64_TPOFF64 => {
+                let (def_idx, sym_tls_off) = if r_sym == 0 {
+                    (obj_idx, 0u64)
+                } else {
+                    let mut sym_raw = [0u8; 24];
+                    if d.symtab == 0
+                        || !read_mapped_bytes(
+                            user_space,
+                            hhdm,
+                            symtab_va + (r_sym as u64) * 24,
+                            &mut sym_raw,
+                        )
+                    {
+                        return Err("TLS dynamic symbol index out of range");
+                    }
+                    let st_name =
+                        u32::from_le_bytes([sym_raw[0], sym_raw[1], sym_raw[2], sym_raw[3]]);
+                    let st_bind = sym_raw[4] >> 4;
+                    let st_shndx = u16::from_le_bytes([sym_raw[6], sym_raw[7]]);
+                    let st_val = read_u64(&sym_raw, 8);
+                    if st_name == 0 && st_shndx != 0 {
+                        (obj_idx, st_val)
+                    } else {
+                        let sym_name =
+                            read_mapped_cstr(user_space, hhdm, strtab_va + st_name as u64, 128)
+                                .ok_or("Invalid TLS symbol name")?;
+                        match lookup_tls_symbol(user_space, hhdm, objects, &sym_name) {
+                            Some(found) => found,
+                            None if st_shndx != 0 => (obj_idx, st_val),
+                            None if st_bind == 2 => (obj_idx, 0),
+                            None => return Err("Unresolved TLS dynamic symbol"),
+                        }
+                    }
+                };
+
+                let val = match r_type {
+                    R_X86_64_DTPMOD64 => (def_idx + 1) as u64,
+                    R_X86_64_DTPOFF64 => (sym_tls_off as i64).wrapping_add(r_addend) as u64,
+                    _ => {
+                        let mod_tp = objects[def_idx].tls_tp_offset.max(16) as i64;
+                        (sym_tls_off as i64)
+                            .wrapping_add(r_addend)
+                            .wrapping_sub(mod_tp) as u64
+                    }
+                };
+                if !write_mapped_bytes(user_space, hhdm, target_va, &val.to_le_bytes()) {
+                    return Err("Failed patching TLS GOT relocation");
+                }
+                applied += 1;
+            }
             _ => {
                 // Skip unknown non-essential relocation types safely
             }
@@ -623,7 +863,28 @@ fn apply_rela_table(
     Ok(applied)
 }
 
-/// Builds a System V AMD64 / Linux `musl` initial stack (`argc`, `argv`, `envp`, `auxv`) with CSPRNG `AT_RANDOM` & ASLR jitter.
+/// Maps the 4 KiB Ring-3 `linux-vdso.so.1` ELF64 image strictly W^X (`PRESENT | USER`,
+/// read+execute, non-writable) below the user stack and returns its virtual base address.
+fn map_vdso_page(user_space: &mut UserAddressSpace, hhdm: u64) -> Result<u64, &'static str> {
+    let vdso_va = VDSO_USER_BASE + aslr_page_jitter(64);
+    let vdso_bytes = crate::user::wayland_sysroot::build_vdso_elf64_page();
+    let phys = crate::mem::pmm::alloc_frame().ok_or("Out of physical frames for vDSO page")?;
+    unsafe {
+        copy_nonoverlapping(
+            vdso_bytes.as_ptr(),
+            (phys + hhdm) as *mut u8,
+            PAGE_SIZE as usize,
+        );
+    }
+    if let Err(e) = user_space.map_user_page_perms(vdso_va, phys, false, true) {
+        crate::mem::pmm::free_frame(phys);
+        return Err(e);
+    }
+    Ok(vdso_va)
+}
+
+/// Builds a System V AMD64 / Linux `glibc` & `musl` initial stack (`argc`, `argv`, `envp`, `auxv`)
+/// with CSPRNG `AT_RANDOM`, `AT_SYSINFO_EHDR` (`vDSO`), and ASLR jitter.
 #[allow(clippy::too_many_arguments)]
 fn build_initial_stack(
     user_space: &mut UserAddressSpace,
@@ -634,6 +895,7 @@ fn build_initial_stack(
     phnum: u64,
     entry: u64,
     base_va: u64,
+    vdso_va: u64,
 ) -> Result<u64, &'static str> {
     let stack_jitter = aslr_page_jitter(8); // 0..28 KiB random stack offset inside 512 KiB stack
     let mut sp = USER_STACK_TOP - 16 - stack_jitter;
@@ -684,7 +946,7 @@ fn build_initial_stack(
     }
     words.push(0);
 
-    let auxv: [(u64, u64); 12] = [
+    let auxv: [(u64, u64); 13] = [
         (AT_PHDR, phdr_va),
         (AT_PHENT, phent),
         (AT_PHNUM, phnum),
@@ -696,6 +958,7 @@ fn build_initial_stack(
         (AT_GID, 0),
         (AT_EGID, 0),
         (AT_RANDOM, rand_va),
+        (AT_SYSINFO_EHDR, vdso_va),
         (AT_NULL, 0),
     ];
     for (k, v) in auxv {
@@ -714,17 +977,18 @@ fn build_initial_stack(
     Ok(sp)
 }
 
-/// Inspects an ELF64 binary's dynamic section (`DT_NEEDED`, exported symbols, relocations) for `ldd`.
+/// Inspects an ELF64 binary's dynamic section (`PT_INTERP`, `DT_NEEDED`, exported symbols, relocations) for `ldd`.
 pub fn inspect_elf(bytes: &[u8]) -> Result<ElfDynamicSummary, &'static str> {
     if bytes.len() < 64 || &bytes[0..4] != b"\x7FELF" || bytes[4] != 2 || bytes[5] != 1 {
         return Err("Not a valid ELF64 LSB binary");
     }
+    let interp = extract_pt_interp(bytes)?;
     let e_type = read_u16(bytes, 16);
     let is_dyn = e_type == ET_DYN;
     let mut user_space = UserAddressSpace::create_user_space()?;
     let hhdm = vmm::hhdm_offset();
     let bias = if is_dyn { PIE_ASLR_BASE } else { 0 };
-    let (_, _, dyn_seg) = load_elf_object_segments(bytes, &mut user_space, hhdm, bias)?;
+    let (_, _, dyn_seg, _) = load_elf_object_segments(bytes, &mut user_space, hhdm, bias)?;
 
     let mut needed = Vec::new();
     let mut exported_syms = Vec::new();
@@ -770,10 +1034,17 @@ pub fn inspect_elf(bytes: &[u8]) -> Result<ElfDynamicSummary, &'static str> {
 
     Ok(ElfDynamicSummary {
         is_dyn,
+        interp,
         needed,
         exported_syms,
         reloc_count,
     })
+}
+
+/// Alias for [`inspect_elf`] returning the dynamic linker & `PT_INTERP` summary of an ELF64 image.
+#[allow(dead_code)]
+pub fn inspect_dynamic_elf(bytes: &[u8]) -> Result<ElfDynamicSummary, &'static str> {
+    inspect_elf(bytes)
 }
 
 /// Loads, dynamically links (`.so`), applies W^X & ASLR, and builds the initial stack for an ELF64 binary.
@@ -794,6 +1065,7 @@ pub fn prepare_elf(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static 
     let raw_entry = read_u64(bytes, 24);
     let e_phentsize = read_u16(bytes, 54) as usize;
     let e_phnum = read_u16(bytes, 56) as usize;
+    let interp = extract_pt_interp(bytes)?;
 
     let is_pie = e_type == ET_DYN;
     let load_bias = if is_pie {
@@ -811,7 +1083,7 @@ pub fn prepare_elf(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static 
     let mut user_space = Box::new(UserAddressSpace::create_user_space()?);
     let hhdm = vmm::hhdm_offset();
 
-    let (max_end_va, phdr_va, main_dyn_seg) =
+    let (max_end_va, phdr_va, main_dyn_seg, main_tls_tp) =
         load_elf_object_segments(bytes, &mut user_space, hhdm, load_bias)?;
 
     let mut objects: Vec<LoadedObject> = Vec::new();
@@ -838,14 +1110,38 @@ pub fn prepare_elf(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static 
         load_bias,
         dyn_info: main_dyn,
         sym_count: main_syms,
+        tls_tp_offset: main_tls_tp,
     });
 
     let mut needed_libs: Vec<String> = Vec::new();
     let mut next_lib_va = DYN_LIB_BASE + aslr_page_jitter(256);
     let mut first_lib_base: u64 = 0;
+    let mut interp_base: u64 = 0;
+
+    if let Some(ref interp_path) = interp {
+        let Some(interp_bytes) = find_shared_library(interp_path) else {
+            serial_println!("[wmos] ld.so missing PT_INTERP: {}", interp_path);
+            return Err("Required ELF PT_INTERP dynamic linker not found");
+        };
+        let ibias = next_lib_va;
+        let (iend, _, idyn_seg, itls_tp) =
+            load_elf_object_segments(&interp_bytes, &mut user_space, hhdm, ibias)?;
+        let idyn = idyn_seg.map(|(va, sz)| parse_dynamic_table(&user_space, hhdm, va, sz));
+        let isyms = idyn
+            .as_ref()
+            .map_or(0, |d| infer_sym_count(&user_space, hhdm, ibias, d));
+        interp_base = ibias;
+        objects.push(LoadedObject {
+            load_bias: ibias,
+            dyn_info: idyn,
+            sym_count: isyms,
+            tls_tp_offset: itls_tp,
+        });
+        next_lib_va = ((iend + 0x10_0000) & !0xFFF).max(ibias + 0x10_0000);
+    }
 
     let mut cursor = 0usize;
-    while cursor < pending_libs.len() && objects.len() <= MAX_SHARED_LIBS {
+    while cursor < pending_libs.len() && objects.len() <= MAX_SHARED_LIBS + 1 {
         let soname = pending_libs[cursor].clone();
         cursor += 1;
 
@@ -857,7 +1153,7 @@ pub fn prepare_elf(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static 
         if first_lib_base == 0 {
             first_lib_base = lib_bias;
         }
-        let (lib_end, _, lib_dyn_seg) =
+        let (lib_end, _, lib_dyn_seg, lib_tls_tp) =
             load_elf_object_segments(&so_bytes, &mut user_space, hhdm, lib_bias)?;
         let lib_dyn = lib_dyn_seg.map(|(va, sz)| parse_dynamic_table(&user_space, hhdm, va, sz));
         let lib_syms = lib_dyn
@@ -888,6 +1184,7 @@ pub fn prepare_elf(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static 
             load_bias: lib_bias,
             dyn_info: lib_dyn,
             sym_count: lib_syms,
+            tls_tp_offset: lib_tls_tp,
         });
         next_lib_va = ((lib_end + 0x10_0000) & !0xFFF).max(lib_bias + 0x10_0000);
     }
@@ -909,10 +1206,21 @@ pub fn prepare_elf(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static 
         reloc_count += apply_rela_table(&user_space, hhdm, &objects, idx, jmprel_va, pltrelsz, 24)?;
     }
 
+    // Map 4 KiB read+execute non-writable `linux-vdso.so.1` ELF64 page (strict W^X enforced)
+    let vdso_base = map_vdso_page(&mut user_space, hhdm)?;
+
     // Allocate 512 KiB non-executable Ring-3 user stack (W^X enforced)
     for page_idx in 0..USER_STACK_PAGES {
         user_space.ensure_user_page_perms(USER_STACK_BASE + page_idx * PAGE_SIZE, true, false)?;
     }
+
+    let aux_base = if interp_base != 0 {
+        interp_base
+    } else if first_lib_base != 0 {
+        first_lib_base
+    } else {
+        load_bias
+    };
 
     let user_rsp = build_initial_stack(
         &mut user_space,
@@ -922,7 +1230,8 @@ pub fn prepare_elf(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static 
         e_phentsize as u64,
         e_phnum as u64,
         e_entry,
-        if first_lib_base != 0 { first_lib_base } else { load_bias },
+        aux_base,
+        vdso_base,
     )?;
 
     if is_pie || !needed_libs.is_empty() {
@@ -942,6 +1251,10 @@ pub fn prepare_elf(bytes: &[u8], args: &[&str]) -> Result<PreparedElf, &'static 
         entry: e_entry,
         user_rsp,
         brk_base,
+        interp,
+        needed_libs,
+        vdso_base,
+        reloc_count,
     })
 }
 

@@ -17,3 +17,4 @@ pub mod proc;
 pub mod r3sched;
 pub mod signal;
 pub mod wasm;
+pub mod wayland_sysroot;

@@ -18,6 +18,24 @@
 
 ---
 
+## [v83.0.0] - 2026-12-26 (Wave 3 Linux glibc/musl PT_INTERP + Ring-3 vDSO + Binary Wayland Compositor, Deep Win64 Wine Multi-DLL GDI/D3D11 + Android ART/Binder/SurfaceFlinger, Multi-Core Lockless Epoch-RCU/SeqLock/IrqWaitQueue & Dual-Arch wmos-core 24-App Suite + Microsoft UEFI CA .sbat/TPM2 Kit)
+
+- **变更类型**：`feat` / `user` / `wayland` / `wine` / `android` / `smp` / `arm64` / `core` / `security` / `build` / `ci` / `docs`
+- **改动文件**：
+  - `U1-Glibc-vDSO-Wayland`：`kernel/src/user/{wayland_sysroot,elf,mod}.rs`
+  - `U2-Wine64-GDI-D3D11-ART-Binder`：`kernel/src/user/pe_apk.rs`
+  - `U3-SMP-Lockless-RCU-IrqWaitQueue`：`kernel/src/arch/sync.rs`、`kernel/src/fs/mod.rs`、`kernel/src/net/mod.rs`
+  - `U4-DualArch-24Apps-MSFT-UEFI-CA`：`wmos-core/src/{unified_suite,lib}.rs`、`kernel-aarch64/src/apps_ui.rs`、`tools/wmos_msft_uefi_ca_kit.py`
+  - 集成、校验与文档：`kernel/src/main.rs`、`kernel-aarch64/src/main.rs`、`scripts/{build-images,verify-qemu}.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `83.0.0` / `26M8300`
+- **变更摘要**：
+  - **Linux `glibc`/`musl` `PT_INTERP` 动态链接、W^X Ring-3 `vDSO` 与真实二进制 Wayland 合成器（`wayland_sysroot.rs`、`elf.rs`）**：支持 `PT_INTERP` Sysroot `.so` 解析与 TLS 重定位、4 KiB Ring-3 `linux-vdso.so.1` ELF64 页（`AT_SYSINFO_EHDR`），以及真实 32 位小端二进制 Wayland 线协议合成器 `WaylandWireCompositor`（`wl_shm_pool` `SCM_RIGHTS` `memfd` `ARGB8888` 与 `xdg_wm_base`/`xdg_toplevel` 双缓冲窗口合成）。
+  - **深度 Win64 Wine 多 DLL 子系统与 Android ART `.oat` / `/dev/binder` / `SurfaceFlinger`（`pe_apk.rs`）**：构建 64 位 Windows `GS` TEB/PEB 与 7-DLL 模块表，实现 `ntdll`/`advapi32` 层级注册表、`user32`+`gdi32` 离屏 `ARGB8888` 窗口绘制及 `d3d11`+`dxgi` Q16.16 Z-buffer 3D 三角形光栅化；Android 容器升级支持 `OatArchive` (`oat\n088\0`) 多类分派、`BinderParcel`/`BinderIpcBus` 四大系统服务与 4×4 超采样 `AndroidSurfaceCanvas`。
+  - **多核无锁 Epoch-RCU / `SeqLock` / `IrqWaitQueue`、双架构 `wmos-core` 24 应用全量统一与微软 UEFI CA 工具包（`sync.rs`、`fs/mod.rs`、`net/mod.rs`、`unified_suite.rs`、`apps_ui.rs`、`wmos_msft_uefi_ca_kit.py`）**：落地 64 字节对齐无锁 RCU 宽限期回收、`SeqLock`、`PerCpuMagazine`、64 槽无锁 RCU VFS Dentry 缓存与 MSI-X 中断完成队列；将全部 24 款商业应用跨架构统一至 `wmos-core` 并接入原生 `ARM64` 三形态 UI；配套 `PE32+` `.sbat` 注入、`MSCF` `.cab` 提交档案、外部 PKCS#7 签名拼接与 TPM 2.0 `PCR0..PCR7` 校验工具；新增 `h32_v83` 与 `[wmos-arm64] unified_24apps_v83` 聚合自检。
+- **验证结果**：
+  - 本地门禁、8 阶段双架构 CI 与 6 屏视觉终审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+
+---
+
 ## [v82.0.0] - 2026-12-26 (Wave 2 Bare-Metal GPU 3D SPIR-V Shader & 4K60 VA-API HEVC/AV1/HDR10 + Pre-Bundled Wi-Fi/BT Firmware / OEM BIOS AML Quirks / 1080p UVC 1.5 / IPP AirPrint CUPS: Intel Xe GuC/RCS & AMD RDNA PM4 3D Rings + SPIR-V 0x07230203 Q16 Shader + DMA-BUF Zero-Copy, QuickSync/VCN VA-API + HEVC/AV1/4K P010 HDR10 Scanline, ISO Built-In WMFWBND1 + CN/US/EU/JP RegDom + OEM _OSI/LPS0, 1080p Isochronous UVC & RFC 8010/8011 IPP/2.0 PDF/PWG-Raster Printing)
 
 - **变更类型**：`feat` / `gpu` / `media` / `drivers` / `arch` / `net` / `build` / `ci` / `docs`

@@ -1,4 +1,4 @@
-//! WMOS v82.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
+//! WMOS v83.0.0 Native ARM64 (`aarch64-unknown-none`) Bare-Metal Microkernel Port.
 //!
 //! Targets QEMU `virt` (`-M virt -cpu cortex-a72`), Android 13–15 AVF/pKVM virtual machines,
 //! and ARM64 SBCs/Apple Silicon guests with real PL011 UART I/O, ARM64 system register
@@ -291,7 +291,7 @@ impl ShellLogRing {
             return;
         }
         self.seeded = true;
-        self.push_raw("[wmos-arm64] boot ok (v82.0.0)");
+        self.push_raw("[wmos-arm64] boot ok (v83.0.0)");
         self.push_raw("GICv2 + MMU + VFS + VirtIO-GPU/Blk/Net");
         self.push_raw("Try: ui desktop terminal | wallpaper silk | theme light");
     }
@@ -459,7 +459,7 @@ fn render_arm_ui(
     let hst = alloc_heap::stats();
     let (live_lines, live_count) = shell_log_snapshot();
     let view = apps_ui::ArmShellView {
-        version: "v82.0.0",
+        version: "v83.0.0",
         form_factor: form,
         active_app,
         el: current_el(),
@@ -579,7 +579,7 @@ fn exec_hw_cmd(cmd: &str, args: &[String]) -> Option<(String, i32)> {
     match cmd {
         "help" => Some((
             String::from(
-                "WMOS ARM64 Shell (v82.0.0 Mac+Linux POSIX + Hardware):\n\
+                "WMOS ARM64 Shell (v83.0.0 Mac+Linux POSIX + Hardware):\n\
   Hardware : help | uname | cpuinfo | timer | irq | heap | edit [path] | edit write <path> <text> | edit append <path> <text> | blk | net | mmu | mmulive | el0 | el0live | dtb | soc | coretest | virtio | gui | ui <desktop|tablet|phone> [overview|terminal|files|sysmon|editor] | wallpaper [list|sequoia|silk|gradient] | theme [dark|light|vibrant] | lang [en|zh] | hidpi [1x|1.5x|2x] | power [lowpower|balanced|performance] | fetch [url] | ping [ip] | spotlight [expr] | cc [on|off|toggle|notif|switcher] | gesture [demo|home|switcher|cc|notif|back|tap|longpress] | vkb [en|upper|zh|num|sym|ime <pinyin>] | sha256 <text> | poweroff\n\
   POSIX/Sh : cd | pwd | pushd | popd | dirs | export | unset | env | printenv | alias | unalias | history | which | type | true | false | test/[ | [[ | echo | printf | if/for/pipes/redirs/$((...))\n\
   FS/Text  : ls | cat | mkdir | rmdir | touch | cp | mv | rm | stat | du | df | find | basename | dirname | realpath | tee | head | tail | wc | grep | sort | uniq | tr | cut | sed | base64 | shasum | sha256sum | md5sum | md5 | seq | expr\n\
@@ -863,6 +863,7 @@ fn exec_hw_cmd(cmd: &str, args: &[String]) -> Option<(String, i32)> {
                     "desktop",
                 ),
             };
+            apps_ui::set_active_unified_app(None);
             let active_app = match second {
                 Some("overview") => apps_ui::ArmActiveApp::Overview,
                 Some("terminal") | Some("term") => apps_ui::ArmActiveApp::Terminal,
@@ -877,6 +878,7 @@ fn exec_hw_cmd(cmd: &str, args: &[String]) -> Option<(String, i32)> {
                 Some("settings") => apps_ui::ArmActiveApp::Settings,
                 Some("browser") | Some("safari") => apps_ui::ArmActiveApp::Browser,
                 Some("media") | Some("music") | Some("player") => apps_ui::ArmActiveApp::MediaPlayer,
+                Some(slug) if apps_ui::open_unified_app_by_slug(slug) => default_app,
                 _ => default_app,
             };
             if let Some((w, h, flushed)) = render_arm_ui(form, active_app) {
@@ -1435,7 +1437,7 @@ fn exec_cmd(state: &mut shell_compat::ArmShellState, line: &str) {
 
 #[no_mangle]
 pub extern "C" fn kmain_aarch64() -> ! {
-    uprintln!("[wmos-arm64] boot ok (v82.0.0)");
+    uprintln!("[wmos-arm64] boot ok (v83.0.0)");
     let el = current_el();
     let midr = midr_el1();
     let part = (midr >> 4) & 0xFFF;
@@ -1596,6 +1598,17 @@ pub extern "C" fn kmain_aarch64() -> ! {
         if mscale_v81_ok { "ok" } else { "err" },
         if mscale_v81_ok { "ok" } else { "err" },
         if mscale_v81_ok { "ok" } else { "err" }
+    );
+
+    let u24_v83_ok = apps_ui::unified_24apps_v83_selftest();
+    let u24_core_ok = wmos_core::unified_suite::unified_suite_core_selftest();
+    apps_ui::set_active_unified_app(None);
+    uprintln!(
+        "[wmos-arm64] unified_24apps_v83 selftest {} catalog={} core_shared={} render_all={}",
+        if u24_v83_ok && u24_core_ok { "ok" } else { "err" },
+        apps_ui::unified_app_catalog_count(),
+        if u24_core_ok { "ok" } else { "err" },
+        if u24_v83_ok { "ok" } else { "err" }
     );
 
     if let Some(g) = gpu::init() {

@@ -2378,7 +2378,7 @@ fn next_char_boundary(s: &str, mut idx: usize) -> usize {
     idx
 }
 
-/// Aggregated v82.0.0 Daily Apps Golden Master self-test covering Chat UTF-8 CJK safety,
+/// Aggregated v83.0.0 Daily Apps Golden Master self-test covering Chat UTF-8 CJK safety,
 /// Calendar scrolling & Light-mode input legibility, Paint themed rendering, and Browser hover/IBeam states.
 #[allow(dead_code)]
 pub fn daily_apps_v68_selftest() -> bool {
@@ -2513,7 +2513,7 @@ pub fn daily_apps_v68_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 3 (`v82.0.0`): Multi-Account Authenticated Token Session, Persistent
+// Wave 3 (`v83.0.0`): Multi-Account Authenticated Token Session, Persistent
 // VFS Offline Outbox Queue & Seq-ACK History Replay Deduplication
 // ============================================================================
 
@@ -3096,7 +3096,7 @@ impl ChatApp {
     }
 }
 
-/// Wave 3 (`v82.0.0`) self-test for multi-account HMAC token sessions, VFS-backed offline outbox
+/// Wave 3 (`v83.0.0`) self-test for multi-account HMAC token sessions, VFS-backed offline outbox
 /// FIFO queue/reconnect retry, `ACK <client_msg_id> <server_seq>`, and `SYNC_HIST seq=...` deduplication.
 pub fn chat_sync_v80_selftest() -> bool {
     let secret = b"WMOS-V80-CHAT-HMAC-SECRET";

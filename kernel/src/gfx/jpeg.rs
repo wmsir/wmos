@@ -1184,7 +1184,7 @@ pub fn self_test() -> bool {
     c0.r < 32 && c0.g < 32 && c1.r > 200 && c1.g > 200
 }
 
-/// Verifies `v82.0.0` box-filter area downsampling (zero checkerboard aliasing) and
+/// Verifies `v83.0.0` box-filter area downsampling (zero checkerboard aliasing) and
 /// bilinear 4:2:0 chroma upsampling (smooth intermediate chroma values).
 pub fn jpeg_v65_quality_selftest() -> bool {
     // 1. Box-filter anti-aliasing check: 16x16 high-contrast 2x2 striped blocks -> 8x8 averages to mid-gray

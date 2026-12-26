@@ -1,4 +1,4 @@
-//! Cross-Ecosystem Windows PE32+ (`.exe`) Console/GUI Bridge & Android (`.apk`/`.dex`) Dalvik Sandbox.
+//! Cross-Ecosystem Windows PE32+ / Deep Win64 Wine Multi-DLL Subsystem & Android `.apk`/`.dex`/ART `.oat`/Binder Runtime.
 //!
 //! Part A (`WinPeContainer`):
 //! - Strict bounds-checked PE32+ (`MZ` + `PE\0\0`, `Machine == 0x8664`, `OptionalHeader64 == 0x020B`)
@@ -14,7 +14,21 @@
 //!   string-pool + plain XML manifest decoding, and bounds-checked `classes.dex` (`dex\n035\0`..`039`)
 //!   Adler-32 / MUTF-8 / ULEB128 / `code_item` parser.
 //! - Bounded 32-register Dalvik bytecode sandbox (`<= 65_536` step budget) with shims for
-//!   `java.io.PrintStream`, `android.util.Log`, `java.lang.StringBuilder`, and `android.app.Activity`.
+//!   `java.io.PrintStream`, `android.util.Log`, `java.lang.StringBuilder`, `android.app.Activity`,
+//!   and `android.graphics.Canvas`.
+//!
+//! Part C (`Wine64Subsystem`):
+//! - Byte-accurate 64-bit `TEB` (`GS:[0x00..0x1680]` + 64 TLS slots) & `PEB` (`PEB_LDR_DATA` 7-DLL table
+//!   + `RTL_USER_PROCESS_PARAMETERS`), `ntdll.dll` Heap/VFS-File/QPC APIs, `advapi32.dll` hierarchical
+//!   `WinRegistryHive` (`system.reg` serializer), `user32.dll` + `gdi32.dll` offscreen `ARGB8888` window
+//!   chrome and GDI raster engine, and pure-integer Q16.16 `d3d11.dll` + `dxgi.dll` 3D SwapChain pipeline.
+//!
+//! Part D (`OatArchive`, `BinderIpcBus`, `AndroidSurfaceCanvas`):
+//! - Android ART `.oat` (`oat\n088\0`, raw or ELF `ET_DYN` wrapped) multi-class loader and dispatcher,
+//!   4-byte-aligned `/dev/binder` `BinderParcel` & system service IPC bus (`IServiceManager`, `activity`,
+//!   `window`, `package`, `SurfaceFlinger`), and `ARGB8888` `SurfaceFlinger` / `Canvas` renderer.
+
+#![allow(dead_code)]
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -1753,6 +1767,7 @@ enum DalvikVal {
     StringBuilder(usize),
     PrintStreamOut,
     ActivityThis,
+    CanvasThis,
     Null,
 }
 
@@ -1771,6 +1786,7 @@ impl DalvikVal {
             Self::StringBuilder(id) => sb_heap.get(*id).cloned().unwrap_or_default(),
             Self::PrintStreamOut => String::from("[System.out]"),
             Self::ActivityThis => String::from("[Activity]"),
+            Self::CanvasThis => String::from("[Canvas]"),
             Self::Null => String::from("null"),
         }
     }
@@ -1784,6 +1800,7 @@ pub struct DalvikSandboxVm<'a> {
     stdout: String,
     logcat: Vec<String>,
     activity_title: Option<String>,
+    canvas: Option<&'a mut AndroidSurfaceCanvas>,
 }
 
 /// Isolated Android `.apk` (PKZIP + `AndroidManifest.xml` + `classes.dex`) container runtime.
@@ -2138,6 +2155,19 @@ impl<'a> DalvikSandboxVm<'a> {
             stdout: String::new(),
             logcat: Vec::new(),
             activity_title: None,
+            canvas: None,
+        }
+    }
+
+    fn with_canvas(dex: &'a DexFile, canvas: &'a mut AndroidSurfaceCanvas) -> Self {
+        Self {
+            dex,
+            steps: 0,
+            sb_heap: Vec::new(),
+            stdout: String::new(),
+            logcat: Vec::new(),
+            activity_title: None,
+            canvas: Some(canvas),
         }
     }
 
@@ -2387,6 +2417,28 @@ impl<'a> DalvikSandboxVm<'a> {
                     )?;
                     pc += 3;
                 }
+                0x74..=0x78 => {
+                    // invoke-virtual/range .. invoke-interface/range (3rc)
+                    let argc = ((u0 >> 8) & 0xFF) as usize;
+                    let m_idx = fetch_unit(insns, pc + 1)? as usize;
+                    let first_r = fetch_unit(insns, pc + 2)? as usize;
+                    let end_r = first_r
+                        .checked_add(argc)
+                        .ok_or("Dalvik 3rc invoke register range overflow")?;
+                    if end_r > reg_count {
+                        return Err("Dalvik 3rc invoke register index out of bounds");
+                    }
+                    let call_args = regs[first_r..end_r].to_vec();
+                    last_result = self.dispatch_invoke(
+                        m_idx,
+                        &call_args,
+                        first_r,
+                        argc,
+                        &mut regs,
+                        depth,
+                    )?;
+                    pc += 3;
+                }
                 _ => return Err("Dalvik unsupported opcode in sandbox VM"),
             }
         }
@@ -2403,16 +2455,15 @@ impl<'a> DalvikSandboxVm<'a> {
         caller_regs: &mut [DalvikVal],
         depth: usize,
     ) -> Result<DalvikVal, &'static str> {
-        let meta = self
-            .dex
+        let dex = self.dex;
+        let meta = dex
             .methods
             .get(m_idx)
             .ok_or("Dalvik invoke method_idx out of range")?;
         let _ = &meta.shorty;
 
         // 1. Intra-DEX defined methods take priority when present.
-        if let Some(local) = self
-            .dex
+        if let Some(local) = dex
             .loaded_methods
             .iter()
             .find(|m| m.method_idx == m_idx)
@@ -2500,6 +2551,80 @@ impl<'a> DalvikSandboxVm<'a> {
                 Ok(DalvikVal::Int(0))
             }
             ("Landroid/app/Activity;", "<init>") | ("Ljava/lang/Object;", "<init>") => {
+                Ok(DalvikVal::Int(0))
+            }
+            ("Landroid/graphics/Canvas;", "drawColor") => {
+                let color = call_args
+                    .get(1)
+                    .or_else(|| call_args.first())
+                    .map(DalvikVal::as_i32)
+                    .unwrap_or(0) as u32;
+                if let Some(cv) = self.canvas.as_deref_mut() {
+                    cv.draw_color(color);
+                }
+                Ok(DalvikVal::Int(0))
+            }
+            ("Landroid/graphics/Canvas;", "drawRect") => {
+                if call_args.len() >= 6 {
+                    let l = call_args[1].as_i32();
+                    let t = call_args[2].as_i32();
+                    let r = call_args[3].as_i32();
+                    let b = call_args[4].as_i32();
+                    let c = call_args[5].as_i32() as u32;
+                    if let Some(cv) = self.canvas.as_deref_mut() {
+                        cv.draw_rect(l, t, r, b, c);
+                    }
+                }
+                Ok(DalvikVal::Int(0))
+            }
+            ("Landroid/graphics/Canvas;", "drawRoundRect") => {
+                if call_args.len() >= 8 {
+                    let l = call_args[1].as_i32();
+                    let t = call_args[2].as_i32();
+                    let r = call_args[3].as_i32();
+                    let b = call_args[4].as_i32();
+                    let rx = call_args[5].as_i32();
+                    let ry = call_args[6].as_i32();
+                    let c = call_args[7].as_i32() as u32;
+                    if let Some(cv) = self.canvas.as_deref_mut() {
+                        cv.draw_round_rect(l, t, r, b, rx.min(ry), c);
+                    }
+                } else if call_args.len() >= 7 {
+                    let l = call_args[1].as_i32();
+                    let t = call_args[2].as_i32();
+                    let r = call_args[3].as_i32();
+                    let b = call_args[4].as_i32();
+                    let rad = call_args[5].as_i32();
+                    let c = call_args[6].as_i32() as u32;
+                    if let Some(cv) = self.canvas.as_deref_mut() {
+                        cv.draw_round_rect(l, t, r, b, rad, c);
+                    }
+                }
+                Ok(DalvikVal::Int(0))
+            }
+            ("Landroid/graphics/Canvas;", "drawLine") => {
+                if call_args.len() >= 6 {
+                    let x0 = call_args[1].as_i32();
+                    let y0 = call_args[2].as_i32();
+                    let x1 = call_args[3].as_i32();
+                    let y1 = call_args[4].as_i32();
+                    let c = call_args[5].as_i32() as u32;
+                    if let Some(cv) = self.canvas.as_deref_mut() {
+                        cv.draw_line(x0, y0, x1, y1, c);
+                    }
+                }
+                Ok(DalvikVal::Int(0))
+            }
+            ("Landroid/graphics/Canvas;", "drawText") => {
+                if call_args.len() >= 5 {
+                    let text = call_args[1].display_text(&self.sb_heap);
+                    let x = call_args[2].as_i32();
+                    let y = call_args[3].as_i32();
+                    let c = call_args[4].as_i32() as u32;
+                    if let Some(cv) = self.canvas.as_deref_mut() {
+                        cv.draw_text(&text, x, y, c);
+                    }
+                }
                 Ok(DalvikVal::Int(0))
             }
             (_, "setTitle") => {
@@ -3759,7 +3884,7 @@ fn build_extended_win32_shim_test_exe() -> Vec<u8> {
     pe
 }
 
-/// End-to-end Wave 3 (`v82.0.0`) self-test covering Win64 PE32+ relocation/execution/imports,
+/// End-to-end Wave 3 (`v83.0.0`) self-test covering Win64 PE32+ relocation/execution/imports,
 /// malformed PE rejection, Android `.apk`/`classes.dex` Dalvik execution, and Adler-32 tamper rejection.
 pub fn pe_apk_container_v80_selftest() -> bool {
     // 1. Valid Win64 PE32+ `.exe` relocated load + KERNEL32/USER32 stdout & GUI capture.
@@ -3891,6 +4016,4511 @@ pub fn pe_apk_container_v80_selftest() -> bool {
 
     crate::serial_println!(
         "[wmos] pe_apk_v80 selftest ok win64_pe32plus=ok win32_imports=ok apk_zip_dex=ok dalvik_vm=ok"
+    );
+    true
+}
+
+// ============================================================================
+// Part C: Deep Win64 Wine Multi-DLL Subsystem (`Wine64Subsystem` v83.0.0)
+// ============================================================================
+
+/// Linear virtual base of the 64-bit Windows Thread Environment Block (`GS:[0x30]`).
+pub const WIN64_TEB_LINEAR_BASE: u64 = 0x0000_7FFE_0000_0000;
+/// Linear virtual base of the 64-bit Windows Process Environment Block (`GS:[0x60]`).
+pub const WIN64_PEB_LINEAR_BASE: u64 = 0x0000_7FFE_0001_0000;
+/// Linear virtual base of `PEB_LDR_DATA` (`PEB[0x18]`).
+pub const WIN64_LDR_LINEAR_BASE: u64 = 0x0000_7FFE_0001_1000;
+/// Linear virtual base of `RTL_USER_PROCESS_PARAMETERS` (`PEB[0x20]`).
+pub const WIN64_PROC_PARAMS_BASE: u64 = 0x0000_7FFE_0001_2000;
+/// Default Win64 process heap base (`PEB[0x30]`).
+pub const WIN64_DEFAULT_HEAP_BASE: u64 = 0x0000_0002_0000_0000;
+
+/// Byte length of the serialized 64-bit `TEB` image (`0x1800` covers `TlsSlots[0..64]`).
+pub const WIN64_TEB_BYTES: usize = 0x1800;
+/// Byte length of the serialized 64-bit `PEB` image.
+pub const WIN64_PEB_BYTES: usize = 0x0400;
+/// Offset of the 64-entry `TlsSlots` array inside 64-bit `TEB` (`GS:[0x1480]`).
+pub const WIN64_TLS_SLOTS_OFFSET: usize = 0x1480;
+/// Number of primary TLS slots inside 64-bit `TEB`.
+pub const WIN64_TLS_SLOT_COUNT: usize = 64;
+/// Win32 `TLS_OUT_OF_INDEXES` sentinel returned when all 64 TLS slots are occupied.
+pub const TLS_OUT_OF_INDEXES: u32 = 0xFFFF_FFFF;
+
+/// Win32 `HEAP_ZERO_MEMORY` allocation flag (`0x0000_0008`).
+pub const HEAP_ZERO_MEMORY: u32 = 0x0000_0008;
+
+/// NTSTATUS success code (`0x0000_0000`).
+pub const STATUS_SUCCESS: i32 = 0;
+/// NTSTATUS invalid handle (`0xC000_0008`).
+pub const STATUS_INVALID_HANDLE: i32 = -1_073_741_816;
+/// NTSTATUS invalid parameter (`0xC000_000D`).
+pub const STATUS_INVALID_PARAMETER: i32 = -1_073_741_811;
+/// NTSTATUS end-of-file (`0xC000_0011`).
+pub const STATUS_END_OF_FILE: i32 = -1_073_741_807;
+/// NTSTATUS object name not found (`0xC000_0034`).
+pub const STATUS_OBJECT_NAME_NOT_FOUND: i32 = -1_073_741_772;
+/// NTSTATUS object name collision (`0xC000_0035`).
+pub const STATUS_OBJECT_NAME_COLLISION: i32 = -1_073_741_771;
+
+/// `NtCreateFile` disposition: supersede existing file or create new (`0`).
+pub const FILE_SUPERSEDE: u32 = 0;
+/// `NtCreateFile` disposition: open existing file only (`1`).
+pub const FILE_OPEN: u32 = 1;
+/// `NtCreateFile` disposition: create new file only (`2`).
+pub const FILE_CREATE: u32 = 2;
+/// `NtCreateFile` disposition: open existing file or create new (`3`).
+pub const FILE_OPEN_IF: u32 = 3;
+/// `NtCreateFile` disposition: open existing file and truncate (`4`).
+pub const FILE_OVERWRITE: u32 = 4;
+/// `NtCreateFile` disposition: overwrite existing file or create new (`5`).
+pub const FILE_OVERWRITE_IF: u32 = 5;
+
+/// Windows Registry predefined root key `HKEY_CLASSES_ROOT`.
+pub const HKEY_CLASSES_ROOT: u64 = 0x8000_0000;
+/// Windows Registry predefined root key `HKEY_CURRENT_USER`.
+pub const HKEY_CURRENT_USER: u64 = 0x8000_0001;
+/// Windows Registry predefined root key `HKEY_LOCAL_MACHINE`.
+pub const HKEY_LOCAL_MACHINE: u64 = 0x8000_0002;
+
+/// Registry value type `REG_SZ` (null-terminated string).
+pub const REG_SZ: u32 = 1;
+/// Registry value type `REG_BINARY` (raw byte slice).
+pub const REG_BINARY: u32 = 3;
+/// Registry value type `REG_DWORD` (32-bit little-endian integer).
+pub const REG_DWORD: u32 = 4;
+
+/// Registry disposition: newly created key.
+pub const REG_CREATED_NEW_KEY: u32 = 1;
+/// Registry disposition: existing key opened.
+pub const REG_OPENED_EXISTING_KEY: u32 = 2;
+
+/// Win32 error code `ERROR_SUCCESS`.
+pub const ERROR_SUCCESS: u32 = 0;
+/// Win32 error code `ERROR_FILE_NOT_FOUND`.
+pub const ERROR_FILE_NOT_FOUND: u32 = 2;
+/// Win32 error code `ERROR_INVALID_HANDLE`.
+pub const ERROR_INVALID_HANDLE: u32 = 6;
+/// Win32 error code `ERROR_INVALID_PARAMETER`.
+pub const ERROR_INVALID_PARAMETER: u32 = 87;
+
+/// Win32 window message `WM_CREATE`.
+pub const WM_CREATE: u32 = 0x0001;
+/// Win32 window message `WM_DESTROY`.
+pub const WM_DESTROY: u32 = 0x0002;
+/// Win32 window message `WM_PAINT`.
+pub const WM_PAINT: u32 = 0x000F;
+
+/// `ShowWindow` command `SW_HIDE`.
+pub const SW_HIDE: i32 = 0;
+/// `ShowWindow` command `SW_SHOWNORMAL`.
+pub const SW_SHOWNORMAL: i32 = 1;
+/// `ShowWindow` command `SW_SHOW`.
+pub const SW_SHOW: i32 = 5;
+
+/// `PeekMessageA` flag `PM_NOREMOVE`.
+pub const PM_NOREMOVE: u32 = 0x0000;
+/// `PeekMessageA` flag `PM_REMOVE`.
+pub const PM_REMOVE: u32 = 0x0001;
+
+/// GDI background mode `TRANSPARENT`.
+pub const TRANSPARENT: i32 = 1;
+/// GDI background mode `OPAQUE`.
+pub const OPAQUE: i32 = 2;
+/// GDI pen style `PS_SOLID`.
+pub const PS_SOLID: i32 = 0;
+
+/// GDI `BitBlt` raster op `SRCCOPY`.
+pub const SRCCOPY: u32 = 0x00CC_0020;
+/// GDI `BitBlt` raster op `BLACKNESS`.
+pub const BLACKNESS: u32 = 0x0000_0042;
+/// GDI `BitBlt` raster op `WHITENESS`.
+pub const WHITENESS: u32 = 0x00FF_0062;
+
+/// Fixed-point Q16.16 unit (`1 << 16 == 65_536`).
+pub const Q16_ONE: i32 = 1 << 16;
+
+/// Packs `(r, g, b)` into a Win32 `COLORREF` (`0x00BB_GGRR`).
+pub const fn win32_rgb(r: u8, g: u8, b: u8) -> u32 {
+    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+}
+
+/// Converts a Win32 `COLORREF` (`0x00BB_GGRR`) to opaque `ARGB8888` (`0xFFRR_GGBB`).
+pub const fn colorref_to_argb(cr: u32) -> u32 {
+    0xFF00_0000 | ((cr & 0xFF) << 16) | (cr & 0xFF00) | ((cr >> 16) & 0xFF)
+}
+
+/// Metadata entry for a DLL registered inside 64-bit `PEB_LDR_DATA`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Win64LoadedModule {
+    pub name: String,
+    pub full_path: String,
+    pub base_address: u64,
+    pub size_of_image: u32,
+    pub entry_va: u64,
+}
+
+/// Byte-accurate 64-bit Windows `TEB` (`GS:` base), `PEB`, `PEB_LDR_DATA`, and `RTL_USER_PROCESS_PARAMETERS`.
+#[derive(Clone, Debug)]
+pub struct Win64TebPebImage {
+    teb: Vec<u8>,
+    peb: Vec<u8>,
+    ldr: Vec<u8>,
+    proc_params: Vec<u8>,
+    tls_bitmap: u64,
+    modules: Vec<Win64LoadedModule>,
+    command_line: String,
+    env_entries: Vec<String>,
+}
+
+impl Win64TebPebImage {
+    /// Constructs a 64-bit `TEB` + `PEB` + 7-DLL `PEB_LDR_DATA` + `RTL_USER_PROCESS_PARAMETERS` image.
+    pub fn new(process_id: u32, thread_id: u32, image_base: u64, command_line: &str) -> Self {
+        let mut teb = vec![0u8; WIN64_TEB_BYTES];
+        let stack_limit = WIN64_STACK_BASE;
+        let stack_base = WIN64_STACK_BASE + (WIN64_STACK_BYTES as u64);
+
+        // NT_TIB & TEB64 standard offsets:
+        // GS:[0x00] ExceptionList, GS:[0x08] StackBase, GS:[0x10] StackLimit,
+        // GS:[0x30] Self, GS:[0x40] ProcessId, GS:[0x48] ThreadId,
+        // GS:[0x60] ProcessEnvironmentBlock, GS:[0x68] LastErrorValue, GS:[0x1480] TlsSlots[64].
+        write_le64(&mut teb, 0x00, u64::MAX);
+        write_le64(&mut teb, 0x08, stack_base);
+        write_le64(&mut teb, 0x10, stack_limit);
+        write_le64(&mut teb, 0x30, WIN64_TEB_LINEAR_BASE);
+        write_le64(&mut teb, 0x40, process_id as u64);
+        write_le64(&mut teb, 0x48, thread_id as u64);
+        write_le64(&mut teb, 0x60, WIN64_PEB_LINEAR_BASE);
+        write_le32(&mut teb, 0x68, 0);
+
+        let dll_specs: [(&str, u64, u32); 7] = [
+            ("ntdll.dll", 0x0000_7FF9_0000_0000, 0x001F_0000),
+            ("kernel32.dll", 0x0000_7FF9_0020_0000, 0x000C_0000),
+            ("advapi32.dll", 0x0000_7FF9_0030_0000, 0x000B_0000),
+            ("user32.dll", 0x0000_7FF9_0040_0000, 0x001A_0000),
+            ("gdi32.dll", 0x0000_7FF9_0060_0000, 0x0008_0000),
+            ("d3d11.dll", 0x0000_7FF9_0070_0000, 0x0026_0000),
+            ("dxgi.dll", 0x0000_7FF9_00A0_0000, 0x000F_0000),
+        ];
+
+        let mut modules = Vec::with_capacity(dll_specs.len());
+        // PEB_LDR_DATA header (0x58 bytes -> aligned to 0x60), followed by 7 * 0x100 LDR entries.
+        let ldr_hdr_size = 0x60usize;
+        let entry_stride = 0x100usize;
+        let mut ldr = vec![0u8; ldr_hdr_size + dll_specs.len() * entry_stride];
+        write_le32(&mut ldr, 0x00, 0x58); // Length
+        ldr[0x04] = 1; // Initialized
+        let list_head_va = WIN64_LDR_LINEAR_BASE + 0x10;
+        let first_entry_va = WIN64_LDR_LINEAR_BASE + (ldr_hdr_size as u64);
+        let last_entry_va =
+            WIN64_LDR_LINEAR_BASE + ((ldr_hdr_size + (dll_specs.len() - 1) * entry_stride) as u64);
+        write_le64(&mut ldr, 0x10, first_entry_va); // InLoadOrderModuleList.Flink
+        write_le64(&mut ldr, 0x18, last_entry_va); // InLoadOrderModuleList.Blink
+
+        for (i, &(dll_name, base_va, img_size)) in dll_specs.iter().enumerate() {
+            let full_path = format!("C:\\Windows\\System32\\{}", dll_name);
+            let entry_va = base_va + 0x1000;
+            let e_off = ldr_hdr_size + i * entry_stride;
+            let cur_entry_va = WIN64_LDR_LINEAR_BASE + (e_off as u64);
+            let flink = if i + 1 < dll_specs.len() {
+                cur_entry_va + (entry_stride as u64)
+            } else {
+                list_head_va
+            };
+            let blink = if i > 0 {
+                cur_entry_va - (entry_stride as u64)
+            } else {
+                list_head_va
+            };
+            write_le64(&mut ldr, e_off, flink);
+            write_le64(&mut ldr, e_off + 0x08, blink);
+            write_le64(&mut ldr, e_off + 0x30, base_va); // DllBase
+            write_le64(&mut ldr, e_off + 0x38, entry_va); // EntryPoint
+            write_le32(&mut ldr, e_off + 0x40, img_size); // SizeOfImage
+
+            // UNICODE_STRING BaseDllName at +0x58, UTF-16LE payload at +0x80.
+            let name_u16_bytes = encode_utf16le_bytes(dll_name, &mut ldr[e_off + 0x80..e_off + 0xFF]);
+            write_le16(&mut ldr, e_off + 0x58, name_u16_bytes as u16);
+            write_le16(&mut ldr, e_off + 0x5A, (name_u16_bytes + 2) as u16);
+            write_le64(&mut ldr, e_off + 0x60, cur_entry_va + 0x80);
+
+            modules.push(Win64LoadedModule {
+                name: String::from(dll_name),
+                full_path,
+                base_address: base_va,
+                size_of_image: img_size,
+                entry_va,
+            });
+        }
+
+        // RTL_USER_PROCESS_PARAMETERS (0x0400 bytes):
+        // +0x60 ImagePathName UNICODE_STRING, +0x70 CommandLine UNICODE_STRING, +0x80 Environment VA.
+        let mut proc_params = vec![0u8; 0x0400];
+        write_le32(&mut proc_params, 0x00, 0x0400);
+        write_le32(&mut proc_params, 0x04, 0x0400);
+        let cmd_bytes = encode_utf16le_bytes(command_line, &mut proc_params[0x100..0x200]);
+        write_le16(&mut proc_params, 0x70, cmd_bytes as u16);
+        write_le16(&mut proc_params, 0x72, (cmd_bytes + 2) as u16);
+        write_le64(&mut proc_params, 0x78, WIN64_PROC_PARAMS_BASE + 0x100);
+
+        let env_entries = vec![
+            String::from("SystemRoot=C:\\Windows"),
+            String::from("WINDIR=C:\\Windows"),
+            String::from("OS=Windows_NT"),
+            String::from("PROCESSOR_ARCHITECTURE=AMD64"),
+        ];
+        let mut env_cursor = 0x200usize;
+        for entry in &env_entries {
+            if env_cursor + (entry.len() + 2) * 2 < proc_params.len() {
+                let written = encode_utf16le_bytes(entry, &mut proc_params[env_cursor..]);
+                env_cursor += written + 2;
+            }
+        }
+        write_le64(&mut proc_params, 0x80, WIN64_PROC_PARAMS_BASE + 0x200);
+
+        // PEB64 layout:
+        // 0x10 ImageBaseAddress, 0x18 Ldr, 0x20 ProcessParameters, 0x30 ProcessHeap.
+        let mut peb = vec![0u8; WIN64_PEB_BYTES];
+        write_le64(&mut peb, 0x10, image_base);
+        write_le64(&mut peb, 0x18, WIN64_LDR_LINEAR_BASE);
+        write_le64(&mut peb, 0x20, WIN64_PROC_PARAMS_BASE);
+        write_le64(&mut peb, 0x30, WIN64_DEFAULT_HEAP_BASE);
+
+        Self {
+            teb,
+            peb,
+            ldr,
+            proc_params,
+            tls_bitmap: 0,
+            modules,
+            command_line: String::from(command_line),
+            env_entries,
+        }
+    }
+
+    /// Reads an 8-byte little-endian `u64` from `GS:[offset]` inside the 64-bit `TEB`.
+    pub fn read_gs_qword(&self, offset: usize) -> Result<u64, &'static str> {
+        read_u64_le(&self.teb, offset)
+    }
+
+    /// Writes an 8-byte little-endian `u64` into `GS:[offset]` inside the 64-bit `TEB`.
+    pub fn write_gs_qword(&mut self, offset: usize, val: u64) -> Result<(), &'static str> {
+        let dst = self
+            .teb
+            .get_mut(offset..offset + 8)
+            .ok_or("Win64 GS:[offset] write out of TEB bounds")?;
+        dst.copy_from_slice(&val.to_le_bytes());
+        Ok(())
+    }
+
+    /// Reads a 4-byte little-endian `u32` from `GS:[offset]` inside the 64-bit `TEB`.
+    pub fn read_gs_dword(&self, offset: usize) -> Result<u32, &'static str> {
+        read_u32_le(&self.teb, offset)
+    }
+
+    /// Writes a 4-byte little-endian `u32` into `GS:[offset]` inside the 64-bit `TEB`.
+    pub fn write_gs_dword(&mut self, offset: usize, val: u32) -> Result<(), &'static str> {
+        let dst = self
+            .teb
+            .get_mut(offset..offset + 4)
+            .ok_or("Win64 GS:[offset] dword write out of TEB bounds")?;
+        dst.copy_from_slice(&val.to_le_bytes());
+        Ok(())
+    }
+
+    /// Reads an 8-byte little-endian `u64` from `PEB[offset]`.
+    pub fn read_peb_qword(&self, offset: usize) -> Result<u64, &'static str> {
+        read_u64_le(&self.peb, offset)
+    }
+
+    /// Reads a 64-bit value by linear virtual address across `TEB`, `PEB`, `PEB_LDR_DATA`, and `ProcessParameters`.
+    pub fn read_virtual_qword(&self, va: u64) -> Result<u64, &'static str> {
+        if let Some(off) = va.checked_sub(WIN64_TEB_LINEAR_BASE) {
+            if (off as usize) + 8 <= self.teb.len() {
+                return read_u64_le(&self.teb, off as usize);
+            }
+        }
+        if let Some(off) = va.checked_sub(WIN64_PEB_LINEAR_BASE) {
+            if (off as usize) + 8 <= self.peb.len() {
+                return read_u64_le(&self.peb, off as usize);
+            }
+        }
+        if let Some(off) = va.checked_sub(WIN64_LDR_LINEAR_BASE) {
+            if (off as usize) + 8 <= self.ldr.len() {
+                return read_u64_le(&self.ldr, off as usize);
+            }
+        }
+        if let Some(off) = va.checked_sub(WIN64_PROC_PARAMS_BASE) {
+            if (off as usize) + 8 <= self.proc_params.len() {
+                return read_u64_le(&self.proc_params, off as usize);
+            }
+        }
+        Err("Win64 linear virtual address outside TEB/PEB regions")
+    }
+
+    /// Sets `TEB.LastErrorValue` (`GS:[0x68]`).
+    pub fn set_last_error(&mut self, err: u32) {
+        let _ = self.write_gs_dword(0x68, err);
+    }
+
+    /// Reads `TEB.LastErrorValue` (`GS:[0x68]`).
+    pub fn get_last_error(&self) -> u32 {
+        self.read_gs_dword(0x68).unwrap_or(0)
+    }
+
+    /// Win32 `TlsAlloc`: reserves one of the 64 primary TLS slots (`GS:[0x1480 + idx * 8]`).
+    pub fn tls_alloc(&mut self) -> u32 {
+        for slot in 0..WIN64_TLS_SLOT_COUNT {
+            let bit = 1u64 << slot;
+            if (self.tls_bitmap & bit) == 0 {
+                self.tls_bitmap |= bit;
+                write_le64(&mut self.peb, 0x68, self.tls_bitmap);
+                let _ = self.write_gs_qword(WIN64_TLS_SLOTS_OFFSET + slot * 8, 0);
+                return slot as u32;
+            }
+        }
+        self.set_last_error(ERROR_INVALID_PARAMETER);
+        TLS_OUT_OF_INDEXES
+    }
+
+    /// Win32 `TlsFree`: releases an allocated TLS slot.
+    pub fn tls_free(&mut self, index: u32) -> bool {
+        let idx = index as usize;
+        if idx >= WIN64_TLS_SLOT_COUNT || (self.tls_bitmap & (1u64 << idx)) == 0 {
+            self.set_last_error(ERROR_INVALID_PARAMETER);
+            return false;
+        }
+        self.tls_bitmap &= !(1u64 << idx);
+        write_le64(&mut self.peb, 0x68, self.tls_bitmap);
+        let _ = self.write_gs_qword(WIN64_TLS_SLOTS_OFFSET + idx * 8, 0);
+        true
+    }
+
+    /// Win32 `TlsSetValue`: writes a 64-bit value into `GS:[0x1480 + index * 8]`.
+    pub fn tls_set_value(&mut self, index: u32, val: u64) -> bool {
+        let idx = index as usize;
+        if idx >= WIN64_TLS_SLOT_COUNT || (self.tls_bitmap & (1u64 << idx)) == 0 {
+            self.set_last_error(ERROR_INVALID_PARAMETER);
+            return false;
+        }
+        let _ = self.write_gs_qword(WIN64_TLS_SLOTS_OFFSET + idx * 8, val);
+        self.set_last_error(ERROR_SUCCESS);
+        true
+    }
+
+    /// Win32 `TlsGetValue`: reads a 64-bit value from `GS:[0x1480 + index * 8]`.
+    pub fn tls_get_value(&mut self, index: u32) -> u64 {
+        let idx = index as usize;
+        if idx >= WIN64_TLS_SLOT_COUNT || (self.tls_bitmap & (1u64 << idx)) == 0 {
+            self.set_last_error(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+        self.set_last_error(ERROR_SUCCESS);
+        self.read_gs_qword(WIN64_TLS_SLOTS_OFFSET + idx * 8)
+            .unwrap_or(0)
+    }
+
+    /// Returns the 7 core DLL descriptors loaded into `PEB_LDR_DATA`.
+    pub fn loaded_modules(&self) -> &[Win64LoadedModule] {
+        &self.modules
+    }
+
+    /// Returns the process command line stored in `RTL_USER_PROCESS_PARAMETERS`.
+    pub fn command_line(&self) -> &str {
+        &self.command_line
+    }
+
+    /// Returns the Win64 process environment strings (`KEY=VALUE`).
+    pub fn environment_entries(&self) -> &[String] {
+        &self.env_entries
+    }
+}
+
+/// Typed Windows Registry value stored inside [`WinRegistryHive`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WinRegValue {
+    Sz(String),
+    Dword(u32),
+    Binary(Vec<u8>),
+}
+
+/// Hierarchical Windows Registry Hive (`HKEY_LOCAL_MACHINE` & `HKEY_CURRENT_USER`) for `advapi32.dll`.
+#[derive(Clone, Debug)]
+pub struct WinRegistryHive {
+    keys: BTreeMap<String, BTreeMap<String, WinRegValue>>,
+    handles: BTreeMap<u64, String>,
+    next_hkey: u64,
+}
+
+impl WinRegistryHive {
+    /// Creates a Windows Registry hive pre-seeded with core `HKLM` and `HKCU` Wine keys.
+    pub fn new() -> Self {
+        let mut hive = Self {
+            keys: BTreeMap::new(),
+            handles: BTreeMap::new(),
+            next_hkey: 0x0001_0000,
+        };
+        hive.keys.insert(String::from("HKLM"), BTreeMap::new());
+        hive.keys.insert(String::from("HKCU"), BTreeMap::new());
+        hive.keys.insert(String::from("HKCR"), BTreeMap::new());
+
+        let mut nt_ver = BTreeMap::new();
+        nt_ver.insert(
+            String::from("ProductName"),
+            WinRegValue::Sz(String::from("WMOS Wine64")),
+        );
+        nt_ver.insert(
+            String::from("SystemRoot"),
+            WinRegValue::Sz(String::from("C:\\Windows")),
+        );
+        nt_ver.insert(String::from("CurrentMajorVersionNumber"), WinRegValue::Dword(10));
+        hive.keys.insert(
+            String::from("HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion"),
+            nt_ver,
+        );
+        let mut wine_key = BTreeMap::new();
+        wine_key.insert(
+            String::from("Version"),
+            WinRegValue::Sz(String::from("wine-9.0-wmos-v83")),
+        );
+        hive.keys
+            .insert(String::from("HKCU\\Software\\Wine"), wine_key);
+        hive
+    }
+
+    fn resolve_base_path(&self, hkey: u64) -> Option<String> {
+        match hkey {
+            HKEY_CLASSES_ROOT => Some(String::from("HKCR")),
+            HKEY_CURRENT_USER => Some(String::from("HKCU")),
+            HKEY_LOCAL_MACHINE => Some(String::from("HKLM")),
+            other => self.handles.get(&other).cloned(),
+        }
+    }
+
+    fn canonical_key_path(&self, parent: u64, subkey: &str) -> Result<String, u32> {
+        let base = self.resolve_base_path(parent).ok_or(ERROR_INVALID_HANDLE)?;
+        let mut out = base;
+        for seg in subkey.split(['\\', '/']) {
+            let clean = seg.trim();
+            if clean.is_empty() {
+                continue;
+            }
+            out.push('\\');
+            out.push_str(clean);
+        }
+        Ok(out)
+    }
+
+    fn find_existing_key(&self, canonical: &str) -> Option<String> {
+        self.keys
+            .keys()
+            .find(|k| eq_ascii_icase(k, canonical))
+            .cloned()
+    }
+
+    /// `ADVAPI32!RegCreateKeyExA`: creates a registry key hierarchy (if absent) and returns `(hkey, disposition)`.
+    pub fn reg_create_key_ex_a(&mut self, parent: u64, subkey: &str) -> Result<(u64, u32), u32> {
+        let full = self.canonical_key_path(parent, subkey)?;
+        // Ensure every ancestor key exists so hierarchical traversal works consistently.
+        let mut prefix = String::new();
+        let mut created = false;
+        for (idx, seg) in full.split('\\').enumerate() {
+            if idx > 0 {
+                prefix.push('\\');
+            }
+            prefix.push_str(seg);
+            if self.find_existing_key(&prefix).is_none() {
+                self.keys.insert(prefix.clone(), BTreeMap::new());
+                created = true;
+            }
+        }
+        let actual = self.find_existing_key(&full).unwrap_or(full);
+        let hkey = self.next_hkey;
+        self.next_hkey += 1;
+        self.handles.insert(hkey, actual);
+        let disp = if created {
+            REG_CREATED_NEW_KEY
+        } else {
+            REG_OPENED_EXISTING_KEY
+        };
+        Ok((hkey, disp))
+    }
+
+    /// `ADVAPI32!RegOpenKeyExA`: opens an existing registry key and returns its `HKEY` handle.
+    pub fn reg_open_key_ex_a(&mut self, parent: u64, subkey: &str, _access: u32) -> Result<u64, u32> {
+        let full = self.canonical_key_path(parent, subkey)?;
+        let actual = self.find_existing_key(&full).ok_or(ERROR_FILE_NOT_FOUND)?;
+        let hkey = self.next_hkey;
+        self.next_hkey += 1;
+        self.handles.insert(hkey, actual);
+        Ok(hkey)
+    }
+
+    /// `ADVAPI32!RegSetValueExA`: sets a `REG_SZ`, `REG_DWORD`, or `REG_BINARY` value on `hkey`.
+    pub fn reg_set_value_ex_a(
+        &mut self,
+        hkey: u64,
+        value_name: &str,
+        reg_type: u32,
+        data: &[u8],
+    ) -> u32 {
+        let Some(key_path) = self.resolve_base_path(hkey) else {
+            return ERROR_INVALID_HANDLE;
+        };
+        let Some(actual_key) = self.find_existing_key(&key_path) else {
+            return ERROR_FILE_NOT_FOUND;
+        };
+        let parsed = match reg_type {
+            REG_SZ => {
+                let nul_trimmed = match data.iter().position(|&b| b == 0) {
+                    Some(p) => &data[..p],
+                    None => data,
+                };
+                let mut s = String::new();
+                append_sanitized_bytes(&mut s, nul_trimmed);
+                WinRegValue::Sz(s)
+            }
+            REG_DWORD => {
+                if data.len() < 4 {
+                    return ERROR_INVALID_PARAMETER;
+                }
+                let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+                WinRegValue::Dword(v)
+            }
+            REG_BINARY => WinRegValue::Binary(data.to_vec()),
+            _ => return ERROR_INVALID_PARAMETER,
+        };
+        if let Some(val_map) = self.keys.get_mut(&actual_key) {
+            let existing_name = val_map
+                .keys()
+                .find(|k| eq_ascii_icase(k, value_name))
+                .cloned()
+                .unwrap_or_else(|| String::from(value_name));
+            val_map.insert(existing_name, parsed);
+            ERROR_SUCCESS
+        } else {
+            ERROR_FILE_NOT_FOUND
+        }
+    }
+
+    /// `ADVAPI32!RegQueryValueExA`: queries `(reg_type, raw_bytes)` for `value_name` on `hkey`.
+    pub fn reg_query_value_ex_a(
+        &self,
+        hkey: u64,
+        value_name: &str,
+    ) -> Result<(u32, Vec<u8>), u32> {
+        let key_path = self.resolve_base_path(hkey).ok_or(ERROR_INVALID_HANDLE)?;
+        let actual_key = self
+            .find_existing_key(&key_path)
+            .ok_or(ERROR_FILE_NOT_FOUND)?;
+        let val_map = self.keys.get(&actual_key).ok_or(ERROR_FILE_NOT_FOUND)?;
+        let (_, val) = val_map
+            .iter()
+            .find(|(k, _)| eq_ascii_icase(k, value_name))
+            .ok_or(ERROR_FILE_NOT_FOUND)?;
+        match val {
+            WinRegValue::Sz(s) => {
+                let mut out = Vec::with_capacity(s.len() + 1);
+                out.extend_from_slice(s.as_bytes());
+                out.push(0);
+                Ok((REG_SZ, out))
+            }
+            WinRegValue::Dword(v) => Ok((REG_DWORD, v.to_le_bytes().to_vec())),
+            WinRegValue::Binary(b) => Ok((REG_BINARY, b.clone())),
+        }
+    }
+
+    /// `ADVAPI32!RegCloseKey`: closes a dynamic `HKEY` handle.
+    pub fn reg_close_key(&mut self, hkey: u64) -> u32 {
+        if matches!(hkey, HKEY_CLASSES_ROOT | HKEY_CURRENT_USER | HKEY_LOCAL_MACHINE) {
+            return ERROR_SUCCESS;
+        }
+        if self.handles.remove(&hkey).is_some() {
+            ERROR_SUCCESS
+        } else {
+            ERROR_INVALID_HANDLE
+        }
+    }
+
+    /// Serializes the registry hive to Wine's `/etc/wine/system.reg` (`WINE REGISTRY Version 2`) format.
+    pub fn serialize_system_reg(&self) -> String {
+        let mut out = String::from("WINE REGISTRY Version 2\n;; Generated by WMOS Wine64 v83.0.0\n\n");
+        for (key_path, values) in &self.keys {
+            if values.is_empty() {
+                continue;
+            }
+            let escaped_key = key_path.replace('\\', "\\\\");
+            out.push('[');
+            out.push_str(&escaped_key);
+            out.push_str("]\n");
+            for (vname, val) in values {
+                out.push('"');
+                out.push_str(vname);
+                out.push_str("\"=");
+                match val {
+                    WinRegValue::Sz(s) => {
+                        out.push('"');
+                        out.push_str(&s.replace('\\', "\\\\").replace('"', "\\\""));
+                        out.push_str("\"\n");
+                    }
+                    WinRegValue::Dword(d) => {
+                        out.push_str(&format!("dword:{:08x}\n", d));
+                    }
+                    WinRegValue::Binary(bytes) => {
+                        out.push_str("hex:");
+                        for (idx, b) in bytes.iter().enumerate() {
+                            if idx > 0 {
+                                out.push(',');
+                            }
+                            out.push_str(&format!("{:02x}", b));
+                        }
+                        out.push('\n');
+                    }
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Writes the serialized registry hive into WMOS VFS at `etc/wine/system.reg`.
+    pub fn persist_to_vfs(&self) -> Result<usize, &'static str> {
+        let _ = crate::fs::mkdir("etc/wine");
+        let text = self.serialize_system_reg();
+        crate::fs::write("etc/wine/system.reg", text.as_bytes())
+    }
+}
+
+/// Win32 integer rectangle (`RECT`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Win32Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// Win32 message queue packet (`MSG`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Win32Msg {
+    pub hwnd: u64,
+    pub message: u32,
+    pub wparam: u64,
+    pub lparam: i64,
+    pub time: u32,
+}
+
+/// Win32 `PAINTSTRUCT` returned by `BeginPaint`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Win32PaintStruct {
+    pub hdc: u64,
+    pub erase: bool,
+    pub rc_paint: Win32Rect,
+}
+
+/// Win32 `WNDCLASSEXA` registration descriptor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Win32WndClassExA {
+    pub class_name: String,
+    pub style: u32,
+    pub bg_colorref: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum GdiObject {
+    Brush { color_argb: u32 },
+    Pen { style: i32, width: i32, color_argb: u32 },
+}
+
+#[derive(Clone, Debug)]
+struct Win32WindowSurface {
+    hwnd: u64,
+    class_name: String,
+    title: String,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    border_px: u32,
+    titlebar_px: u32,
+    visible: bool,
+    needs_paint: bool,
+    bg_argb: u32,
+    pixels: Vec<u32>,
+}
+
+impl Win32WindowSurface {
+    fn client_origin_and_size(&self) -> (u32, u32, u32, u32) {
+        let bx = self.border_px;
+        let ty = self.border_px + self.titlebar_px;
+        let cw = self.width.saturating_sub(bx * 2);
+        let ch = self.height.saturating_sub(ty + bx);
+        (bx, ty, cw, ch)
+    }
+
+    fn render_chrome(&mut self) {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if w == 0 || h == 0 {
+            return;
+        }
+        // Fill outer frame + client default background.
+        for py in 0..h {
+            for px in 0..w {
+                let is_outer = px == 0 || py == 0 || px + 1 == w || py + 1 == h;
+                let is_inner = px == 1 || py == 1 || px + 2 == w || py + 2 == h;
+                self.pixels[py * w + px] = if is_outer {
+                    0xFF0F_172A
+                } else if is_inner {
+                    0xFF65_748B
+                } else {
+                    self.bg_argb
+                };
+            }
+        }
+        // Titlebar gradient & caption text.
+        let bx = self.border_px as usize;
+        let tb_h = self.titlebar_px as usize;
+        if bx * 2 < w && bx + tb_h < h && tb_h >= 10 {
+            let span_w = (w - bx * 2).max(1);
+            for ry in 0..tb_h {
+                let y = bx + ry;
+                for rx in 0..span_w {
+                    let x = bx + rx;
+                    let r = 24 + ((rx * 20) / span_w) as u32;
+                    let g = 74 + ((rx * 32) / span_w) as u32;
+                    let b = 196 + ((rx * 48) / span_w) as u32;
+                    self.pixels[y * w + x] = 0xFF00_0000 | (r << 16) | (g << 8) | b;
+                }
+            }
+            // Close button box on right side of titlebar.
+            let btn_w = 12usize.min(span_w / 3);
+            let btn_h = tb_h.saturating_sub(4).max(6);
+            let btn_x0 = w.saturating_sub(bx + btn_w + 2);
+            let btn_y0 = bx + (tb_h.saturating_sub(btn_h)) / 2;
+            for py in btn_y0..(btn_y0 + btn_h).min(h) {
+                for px in btn_x0..(btn_x0 + btn_w).min(w) {
+                    self.pixels[py * w + px] = 0xFFDC_2626;
+                }
+            }
+            // Caption text via built-in 8x8 bitmap glyph rasterizer.
+            let text_y = (bx + tb_h.saturating_sub(8) / 2) as i32;
+            let max_text_x = (btn_x0.saturating_sub(2)) as i32;
+            rasterize_text_8x8(
+                &mut self.pixels,
+                self.width,
+                self.height,
+                (bx as i32) + 4,
+                text_y,
+                max_text_x,
+                (bx + tb_h) as i32,
+                &self.title,
+                0xFFFF_FFFF,
+                None,
+            );
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum GdiSurfaceTarget {
+    WindowClient { hwnd: u64 },
+    Memory { width: u32, height: u32, pixels: Vec<u32> },
+}
+
+#[derive(Clone, Debug)]
+struct GdiDcState {
+    target: GdiSurfaceTarget,
+    selected_brush: u64,
+    selected_pen: u64,
+    bk_mode: i32,
+    bk_color_argb: u32,
+    text_color_argb: u32,
+}
+
+/// Pure-integer Q16.16 screen-space colored vertex for `D3D11` triangle rasterization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct D3d11VertexQ16 {
+    pub x_q16: i32,
+    pub y_q16: i32,
+    pub z_q16: i32,
+    pub r_q16: i32,
+    pub g_q16: i32,
+    pub b_q16: i32,
+    pub a_q16: i32,
+}
+
+/// `DXGI_SWAP_CHAIN_DESC` configuration binding a D3D11 backbuffer to a Win32 `HWND`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DxgiSwapChainDesc {
+    pub output_hwnd: u64,
+    pub width: u32,
+    pub height: u32,
+    pub buffer_count: u32,
+}
+
+#[derive(Clone, Debug)]
+struct DxgiSwapChainState {
+    output_hwnd: u64,
+    width: u32,
+    height: u32,
+    buffer_count: u32,
+    present_count: u64,
+    backbuffer: Vec<u32>,
+    zbuffer: Vec<i32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct D3d11ContextState {
+    device: u64,
+    bound_rtv_swapchain: Option<u64>,
+    bound_vertex_buffer: Option<u64>,
+    bound_stride: u32,
+    bound_offset: u32,
+}
+
+#[derive(Clone, Debug)]
+struct NtSandboxFile {
+    vfs_path: String,
+    data: Vec<u8>,
+    cursor: usize,
+    writable: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Win64HeapBlock {
+    base_va: u64,
+    bytes: Vec<u8>,
+    freed: bool,
+}
+
+/// Deep Win64 Wine Multi-DLL runtime hosting 64-bit `TEB`/`PEB`, `ntdll.dll`, `advapi32.dll`,
+/// `user32.dll`, `gdi32.dll`, `d3d11.dll`, and `dxgi.dll`.
+pub struct Wine64Subsystem {
+    pub teb_peb: Win64TebPebImage,
+    pub registry: WinRegistryHive,
+    heap_next_va: u64,
+    heap_blocks: BTreeMap<u64, Win64HeapBlock>,
+    nt_files: BTreeMap<u64, NtSandboxFile>,
+    next_nt_handle: u64,
+    qpc_monotonic_seq: i64,
+    wnd_classes: BTreeMap<String, (u16, Win32WndClassExA)>,
+    next_atom: u16,
+    windows: BTreeMap<u64, Win32WindowSurface>,
+    next_hwnd: u64,
+    msg_queue: Vec<Win32Msg>,
+    dispatched_counts: BTreeMap<u32, usize>,
+    gdi_objects: BTreeMap<u64, GdiObject>,
+    default_brush: u64,
+    default_pen: u64,
+    dcs: BTreeMap<u64, GdiDcState>,
+    next_gdi_handle: u64,
+    d3d_swapchains: BTreeMap<u64, DxgiSwapChainState>,
+    d3d_rtvs: BTreeMap<u64, u64>,
+    d3d_buffers: BTreeMap<u64, Vec<D3d11VertexQ16>>,
+    d3d_contexts: BTreeMap<u64, D3d11ContextState>,
+    next_d3d_handle: u64,
+}
+
+impl Wine64Subsystem {
+    /// Initializes a 64-bit Wine multi-DLL process environment with `TEB`/`PEB`, registry, GDI, and D3D11 state.
+    pub fn new(process_id: u32, thread_id: u32, image_base: u64, command_line: &str) -> Self {
+        let teb_peb = Win64TebPebImage::new(process_id, thread_id, image_base, command_line);
+        let registry = WinRegistryHive::new();
+        let mut gdi_objects = BTreeMap::new();
+        let default_brush = 0x0003_0001u64;
+        let default_pen = 0x0003_0002u64;
+        gdi_objects.insert(
+            default_brush,
+            GdiObject::Brush {
+                color_argb: 0xFFF8_FAFC,
+            },
+        );
+        gdi_objects.insert(
+            default_pen,
+            GdiObject::Pen {
+                style: PS_SOLID,
+                width: 1,
+                color_argb: 0xFF0F_172A,
+            },
+        );
+
+        Self {
+            teb_peb,
+            registry,
+            heap_next_va: WIN64_DEFAULT_HEAP_BASE + 0x1000,
+            heap_blocks: BTreeMap::new(),
+            nt_files: BTreeMap::new(),
+            next_nt_handle: 0x0000_0200,
+            qpc_monotonic_seq: 1,
+            wnd_classes: BTreeMap::new(),
+            next_atom: 0xC001,
+            windows: BTreeMap::new(),
+            next_hwnd: 0x0002_0001,
+            msg_queue: Vec::new(),
+            dispatched_counts: BTreeMap::new(),
+            gdi_objects,
+            default_brush,
+            default_pen,
+            dcs: BTreeMap::new(),
+            next_gdi_handle: 0x0003_0010,
+            d3d_swapchains: BTreeMap::new(),
+            d3d_rtvs: BTreeMap::new(),
+            d3d_buffers: BTreeMap::new(),
+            d3d_contexts: BTreeMap::new(),
+            next_d3d_handle: 0x0005_0001,
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // TEB / PEB / TLS (`GS:` segment + `kernel32.dll` TLS)
+    // ------------------------------------------------------------------------
+
+    /// Reads a 64-bit integer from `GS:[offset]` inside the active `TEB`.
+    pub fn read_gs_qword(&self, offset: usize) -> Result<u64, &'static str> {
+        self.teb_peb.read_gs_qword(offset)
+    }
+
+    /// Writes a 64-bit integer into `GS:[offset]` inside the active `TEB`.
+    pub fn write_gs_qword(&mut self, offset: usize, val: u64) -> Result<(), &'static str> {
+        self.teb_peb.write_gs_qword(offset, val)
+    }
+
+    /// `KERNEL32!TlsAlloc`.
+    pub fn tls_alloc(&mut self) -> u32 {
+        self.teb_peb.tls_alloc()
+    }
+
+    /// `KERNEL32!TlsFree`.
+    pub fn tls_free(&mut self, index: u32) -> bool {
+        self.teb_peb.tls_free(index)
+    }
+
+    /// `KERNEL32!TlsSetValue`.
+    pub fn tls_set_value(&mut self, index: u32, val: u64) -> bool {
+        self.teb_peb.tls_set_value(index, val)
+    }
+
+    /// `KERNEL32!TlsGetValue`.
+    pub fn tls_get_value(&mut self, index: u32) -> u64 {
+        self.teb_peb.tls_get_value(index)
+    }
+
+    // ------------------------------------------------------------------------
+    // `ntdll.dll`: Heap, File I/O (WMOS VFS backed), Performance Counter
+    // ------------------------------------------------------------------------
+
+    /// `NTDLL!RtlAllocateHeap`: allocates a 16-byte-aligned block in the process heap arena.
+    pub fn rtl_allocate_heap(&mut self, heap_handle: u64, flags: u32, size: usize) -> u64 {
+        if heap_handle == 0 || size == 0 || size > (2 * 1024 * 1024) {
+            return 0;
+        }
+        let va = self.heap_next_va;
+        let aligned = (size + 15) & !15;
+        self.heap_next_va = self.heap_next_va.wrapping_add((aligned as u64) + 16);
+        let fill = if (flags & HEAP_ZERO_MEMORY) != 0 { 0u8 } else { 0xCDu8 };
+        self.heap_blocks.insert(
+            va,
+            Win64HeapBlock {
+                base_va: va,
+                bytes: vec![fill; size],
+                freed: false,
+            },
+        );
+        va
+    }
+
+    /// `NTDLL!RtlFreeHeap`: releases an active heap allocation.
+    pub fn rtl_free_heap(&mut self, heap_handle: u64, _flags: u32, ptr: u64) -> bool {
+        if heap_handle == 0 {
+            return false;
+        }
+        if let Some(blk) = self.heap_blocks.get_mut(&ptr) {
+            if !blk.freed {
+                blk.freed = true;
+                blk.bytes.clear();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Writes bytes into an allocated `RtlAllocateHeap` block.
+    pub fn heap_write(&mut self, ptr: u64, data: &[u8]) -> Result<(), &'static str> {
+        for (&base, blk) in &mut self.heap_blocks {
+            if !blk.freed && ptr >= base {
+                let off = (ptr - base) as usize;
+                if off.checked_add(data.len()).map_or(false, |e| e <= blk.bytes.len()) {
+                    let _ = blk.base_va;
+                    blk.bytes[off..off + data.len()].copy_from_slice(data);
+                    return Ok(());
+                }
+            }
+        }
+        Err("Win64 heap write outside active RtlAllocateHeap block")
+    }
+
+    /// Reads bytes from an allocated `RtlAllocateHeap` block.
+    pub fn heap_read(&self, ptr: u64, len: usize) -> Result<Vec<u8>, &'static str> {
+        for (&base, blk) in &self.heap_blocks {
+            if !blk.freed && ptr >= base {
+                let off = (ptr - base) as usize;
+                if off.checked_add(len).map_or(false, |e| e <= blk.bytes.len()) {
+                    return Ok(blk.bytes[off..off + len].to_vec());
+                }
+            }
+        }
+        Err("Win64 heap read outside active RtlAllocateHeap block")
+    }
+
+    /// `NTDLL!NtCreateFile`: opens or creates a file mapped onto WMOS VFS (`etc/wine/drive_c/...`).
+    pub fn nt_create_file(
+        &mut self,
+        win_path: &str,
+        desired_access: u32,
+        create_disposition: u32,
+    ) -> Result<u64, i32> {
+        let vfs_path = translate_nt_path_to_vfs(win_path).ok_or(STATUS_INVALID_PARAMETER)?;
+        let existing = crate::fs::read(&vfs_path);
+        let data = match create_disposition {
+            FILE_SUPERSEDE | FILE_OVERWRITE_IF => Vec::new(),
+            FILE_OPEN => existing.ok_or(STATUS_OBJECT_NAME_NOT_FOUND)?,
+            FILE_CREATE => {
+                if existing.is_some() {
+                    return Err(STATUS_OBJECT_NAME_COLLISION);
+                }
+                Vec::new()
+            }
+            FILE_OPEN_IF => existing.unwrap_or_default(),
+            FILE_OVERWRITE => {
+                if existing.is_none() {
+                    return Err(STATUS_OBJECT_NAME_NOT_FOUND);
+                }
+                Vec::new()
+            }
+            _ => return Err(STATUS_INVALID_PARAMETER),
+        };
+        let writable = desired_access == 0 || (desired_access & 0x4000_0002) != 0;
+        if writable && matches!(create_disposition, FILE_SUPERSEDE | FILE_CREATE | FILE_OVERWRITE | FILE_OVERWRITE_IF)
+        {
+            ensure_vfs_parent_dirs(&vfs_path);
+            let _ = crate::fs::write(&vfs_path, &data);
+        }
+        let handle = self.next_nt_handle;
+        self.next_nt_handle += 4;
+        self.nt_files.insert(
+            handle,
+            NtSandboxFile {
+                vfs_path,
+                data,
+                cursor: 0,
+                writable,
+            },
+        );
+        Ok(handle)
+    }
+
+    /// `NTDLL!NtWriteFile`: writes `data` to an NT file handle and syncs into WMOS VFS.
+    pub fn nt_write_file(&mut self, handle: u64, data: &[u8]) -> Result<usize, i32> {
+        let file = self.nt_files.get_mut(&handle).ok_or(STATUS_INVALID_HANDLE)?;
+        if !file.writable {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        let end = file.cursor.saturating_add(data.len());
+        if end > file.data.len() {
+            file.data.resize(end, 0);
+        }
+        file.data[file.cursor..end].copy_from_slice(data);
+        file.cursor = end;
+        ensure_vfs_parent_dirs(&file.vfs_path);
+        let _ = crate::fs::write(&file.vfs_path, &file.data);
+        Ok(data.len())
+    }
+
+    /// `NTDLL!NtReadFile`: reads up to `max_bytes` from an NT file handle.
+    pub fn nt_read_file(&mut self, handle: u64, max_bytes: usize) -> Result<Vec<u8>, i32> {
+        let file = self.nt_files.get_mut(&handle).ok_or(STATUS_INVALID_HANDLE)?;
+        if file.cursor >= file.data.len() {
+            if max_bytes == 0 {
+                return Ok(Vec::new());
+            }
+            return Err(STATUS_END_OF_FILE);
+        }
+        let avail = (file.data.len() - file.cursor).min(max_bytes);
+        let out = file.data[file.cursor..file.cursor + avail].to_vec();
+        file.cursor += avail;
+        Ok(out)
+    }
+
+    /// `NTDLL!NtClose`: closes an open NT file handle.
+    pub fn nt_close(&mut self, handle: u64) -> i32 {
+        if self.nt_files.remove(&handle).is_some() {
+            STATUS_SUCCESS
+        } else {
+            STATUS_INVALID_HANDLE
+        }
+    }
+
+    /// `NTDLL!NtQueryPerformanceCounter`: returns monotonic `(counter, frequency_10mhz)`.
+    pub fn nt_query_performance_counter(&mut self) -> (i64, i64) {
+        let ticks = crate::arch::pit::ticks() as i64;
+        let sub = self.qpc_monotonic_seq;
+        self.qpc_monotonic_seq = self.qpc_monotonic_seq.saturating_add(1);
+        let counter = ticks.saturating_mul(100_000).saturating_add(sub * 250);
+        (counter, 10_000_000)
+    }
+
+    // ------------------------------------------------------------------------
+    // `advapi32.dll`: Registry Wrappers
+    // ------------------------------------------------------------------------
+
+    /// `ADVAPI32!RegCreateKeyExA`.
+    pub fn reg_create_key_ex_a(&mut self, parent: u64, subkey: &str) -> Result<(u64, u32), u32> {
+        self.registry.reg_create_key_ex_a(parent, subkey)
+    }
+
+    /// `ADVAPI32!RegOpenKeyExA`.
+    pub fn reg_open_key_ex_a(&mut self, parent: u64, subkey: &str, access: u32) -> Result<u64, u32> {
+        self.registry.reg_open_key_ex_a(parent, subkey, access)
+    }
+
+    /// `ADVAPI32!RegSetValueExA`.
+    pub fn reg_set_value_ex_a(&mut self, hkey: u64, name: &str, reg_type: u32, data: &[u8]) -> u32 {
+        self.registry.reg_set_value_ex_a(hkey, name, reg_type, data)
+    }
+
+    /// `ADVAPI32!RegQueryValueExA`.
+    pub fn reg_query_value_ex_a(&self, hkey: u64, name: &str) -> Result<(u32, Vec<u8>), u32> {
+        self.registry.reg_query_value_ex_a(hkey, name)
+    }
+
+    /// `ADVAPI32!RegCloseKey`.
+    pub fn reg_close_key(&mut self, hkey: u64) -> u32 {
+        self.registry.reg_close_key(hkey)
+    }
+
+    // ------------------------------------------------------------------------
+    // `user32.dll` + `gdi32.dll`: Offscreen Win32 Window & GDI Raster Engine
+    // ------------------------------------------------------------------------
+
+    /// `USER32!RegisterClassExA`: registers a window class and returns its non-zero `ATOM`.
+    pub fn register_class_ex_a(&mut self, wnd_class: Win32WndClassExA) -> u16 {
+        if wnd_class.class_name.trim().is_empty() {
+            self.teb_peb.set_last_error(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+        let key = wnd_class.class_name.to_ascii_lowercase();
+        if let Some((atom, _)) = self.wnd_classes.get(&key) {
+            return *atom;
+        }
+        let atom = self.next_atom;
+        self.next_atom = self.next_atom.wrapping_add(1).max(0xC001);
+        self.wnd_classes.insert(key, (atom, wnd_class));
+        atom
+    }
+
+    /// `USER32!CreateWindowExA`: creates an offscreen `ARGB8888` Win32 window with titlebar chrome
+    /// and queues `WM_CREATE` + `WM_PAINT`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_window_ex_a(
+        &mut self,
+        _ex_style: u32,
+        class_name: &str,
+        window_name: &str,
+        _style: u32,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<u64, &'static str> {
+        if width < 16 || height < 16 || width > 2048 || height > 2048 {
+            return Err("CreateWindowExA window dimensions outside 16..=2048 bounds");
+        }
+        let key = class_name.to_ascii_lowercase();
+        let bg_argb = self
+            .wnd_classes
+            .get(&key)
+            .map(|(_, cls)| {
+                let _ = cls.style;
+                colorref_to_argb(cls.bg_colorref)
+            })
+            .unwrap_or(0xFF1E_293B);
+
+        let hwnd = self.next_hwnd;
+        self.next_hwnd += 1;
+        let border_px = 2u32;
+        let titlebar_px = if height >= 36 { 18u32 } else { 0u32 };
+        let mut surface = Win32WindowSurface {
+            hwnd,
+            class_name: String::from(class_name),
+            title: String::from(window_name),
+            x,
+            y,
+            width,
+            height,
+            border_px,
+            titlebar_px,
+            visible: true,
+            needs_paint: true,
+            bg_argb,
+            pixels: vec![bg_argb; (width as usize) * (height as usize)],
+        };
+        let _ = (&surface.class_name, surface.x, surface.y, surface.hwnd);
+        surface.render_chrome();
+        self.windows.insert(hwnd, surface);
+
+        let tick = (crate::arch::pit::ticks() & 0xFFFF_FFFF) as u32;
+        self.msg_queue.push(Win32Msg {
+            hwnd,
+            message: WM_CREATE,
+            wparam: 0,
+            lparam: 0,
+            time: tick,
+        });
+        self.msg_queue.push(Win32Msg {
+            hwnd,
+            message: WM_PAINT,
+            wparam: 0,
+            lparam: 0,
+            time: tick,
+        });
+        Ok(hwnd)
+    }
+
+    /// `USER32!ShowWindow`: updates visibility and schedules `WM_PAINT` when shown.
+    pub fn show_window(&mut self, hwnd: u64, cmd_show: i32) -> bool {
+        let Some(win) = self.windows.get_mut(&hwnd) else {
+            return false;
+        };
+        let was_visible = win.visible;
+        win.visible = cmd_show != SW_HIDE;
+        if win.visible {
+            win.needs_paint = true;
+            if !self
+                .msg_queue
+                .iter()
+                .any(|m| m.hwnd == hwnd && m.message == WM_PAINT)
+            {
+                self.msg_queue.push(Win32Msg {
+                    hwnd,
+                    message: WM_PAINT,
+                    wparam: 0,
+                    lparam: 0,
+                    time: (crate::arch::pit::ticks() & 0xFFFF_FFFF) as u32,
+                });
+            }
+        }
+        was_visible
+    }
+
+    /// `USER32!DestroyWindow`: destroys `hwnd` and posts `WM_DESTROY` into the thread message queue.
+    pub fn destroy_window(&mut self, hwnd: u64) -> bool {
+        if self.windows.remove(&hwnd).is_some() {
+            self.msg_queue.push(Win32Msg {
+                hwnd,
+                message: WM_DESTROY,
+                wparam: 0,
+                lparam: 0,
+                time: (crate::arch::pit::ticks() & 0xFFFF_FFFF) as u32,
+            });
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `USER32!PeekMessageA`: dequeues (with `PM_REMOVE`) or inspects (`PM_NOREMOVE`) queued messages,
+    /// synthesizing `WM_PAINT` whenever a visible window has dirty regions.
+    pub fn peek_message_a(&mut self, hwnd_filter: u64, remove_flag: u32) -> Option<Win32Msg> {
+        if let Some(idx) = self
+            .msg_queue
+            .iter()
+            .position(|m| hwnd_filter == 0 || m.hwnd == hwnd_filter)
+        {
+            if (remove_flag & PM_REMOVE) != 0 {
+                return Some(self.msg_queue.remove(idx));
+            }
+            return Some(self.msg_queue[idx]);
+        }
+        for (&hwnd, win) in &mut self.windows {
+            if (hwnd_filter == 0 || hwnd == hwnd_filter) && win.visible && win.needs_paint {
+                let msg = Win32Msg {
+                    hwnd,
+                    message: WM_PAINT,
+                    wparam: 0,
+                    lparam: 0,
+                    time: (crate::arch::pit::ticks() & 0xFFFF_FFFF) as u32,
+                };
+                if (remove_flag & PM_REMOVE) != 0 {
+                    win.needs_paint = false;
+                }
+                return Some(msg);
+            }
+        }
+        None
+    }
+
+    /// `USER32!DispatchMessageA`: dispatches a Win32 message and records message telemetry.
+    pub fn dispatch_message_a(&mut self, msg: &Win32Msg) -> i64 {
+        let entry = self.dispatched_counts.entry(msg.message).or_insert(0);
+        *entry += 1;
+        let _ = (msg.wparam, msg.lparam, msg.time);
+        0
+    }
+
+    /// Returns how many times `message` (e.g. `WM_CREATE`, `WM_PAINT`, `WM_DESTROY`) was dispatched.
+    pub fn dispatched_message_count(&self, message: u32) -> usize {
+        self.dispatched_counts.get(&message).copied().unwrap_or(0)
+    }
+
+    /// `USER32!BeginPaint`: opens a client-area GDI `HDC` for `hwnd` and clears its dirty flag.
+    pub fn begin_paint(&mut self, hwnd: u64) -> Result<(u64, Win32PaintStruct), &'static str> {
+        let win = self
+            .windows
+            .get_mut(&hwnd)
+            .ok_or("BeginPaint unknown HWND")?;
+        win.needs_paint = false;
+        let (_, _, cw, ch) = win.client_origin_and_size();
+        let hdc = self.next_gdi_handle;
+        self.next_gdi_handle += 1;
+        self.dcs.insert(
+            hdc,
+            GdiDcState {
+                target: GdiSurfaceTarget::WindowClient { hwnd },
+                selected_brush: self.default_brush,
+                selected_pen: self.default_pen,
+                bk_mode: OPAQUE,
+                bk_color_argb: win.bg_argb,
+                text_color_argb: 0xFFFF_FFFF,
+            },
+        );
+        let ps = Win32PaintStruct {
+            hdc,
+            erase: true,
+            rc_paint: Win32Rect {
+                left: 0,
+                top: 0,
+                right: cw as i32,
+                bottom: ch as i32,
+            },
+        };
+        Ok((hdc, ps))
+    }
+
+    /// `USER32!EndPaint`: releases the paint `HDC` created by `BeginPaint`.
+    pub fn end_paint(&mut self, hwnd: u64, ps: &Win32PaintStruct) -> bool {
+        if !self.windows.contains_key(&hwnd) {
+            return false;
+        }
+        self.dcs.remove(&ps.hdc).is_some()
+    }
+
+    /// Creates an offscreen memory `HDC` (`CreateCompatibleDC` + `CreateCompatibleBitmap` equivalent).
+    pub fn create_memory_dc(&mut self, width: u32, height: u32) -> Result<u64, &'static str> {
+        if width == 0 || height == 0 || width > 2048 || height > 2048 {
+            return Err("Memory DC dimensions out of bounds");
+        }
+        let hdc = self.next_gdi_handle;
+        self.next_gdi_handle += 1;
+        self.dcs.insert(
+            hdc,
+            GdiDcState {
+                target: GdiSurfaceTarget::Memory {
+                    width,
+                    height,
+                    pixels: vec![0xFF00_0000; (width as usize) * (height as usize)],
+                },
+                selected_brush: self.default_brush,
+                selected_pen: self.default_pen,
+                bk_mode: OPAQUE,
+                bk_color_argb: 0xFF00_0000,
+                text_color_argb: 0xFFFF_FFFF,
+            },
+        );
+        Ok(hdc)
+    }
+
+    /// Releases an offscreen memory `HDC`.
+    pub fn delete_dc(&mut self, hdc: u64) -> bool {
+        self.dcs.remove(&hdc).is_some()
+    }
+
+    /// `GDI32!CreateSolidBrush`: creates an `HBRUSH` from a Win32 `COLORREF`.
+    pub fn create_solid_brush(&mut self, colorref: u32) -> u64 {
+        let h = self.next_gdi_handle;
+        self.next_gdi_handle += 1;
+        self.gdi_objects.insert(
+            h,
+            GdiObject::Brush {
+                color_argb: colorref_to_argb(colorref),
+            },
+        );
+        h
+    }
+
+    /// `GDI32!CreatePen`: creates an `HPEN` from style, stroke width, and Win32 `COLORREF`.
+    pub fn create_pen(&mut self, style: i32, width: i32, colorref: u32) -> u64 {
+        let h = self.next_gdi_handle;
+        self.next_gdi_handle += 1;
+        self.gdi_objects.insert(
+            h,
+            GdiObject::Pen {
+                style,
+                width: width.max(1),
+                color_argb: colorref_to_argb(colorref),
+            },
+        );
+        h
+    }
+
+    /// `GDI32!SelectObject`: binds a brush or pen into `hdc` and returns the previously bound handle.
+    pub fn select_object(&mut self, hdc: u64, hgdiobj: u64) -> u64 {
+        let Some(&obj) = self.gdi_objects.get(&hgdiobj) else {
+            return 0;
+        };
+        let Some(dc) = self.dcs.get_mut(&hdc) else {
+            return 0;
+        };
+        match obj {
+            GdiObject::Brush { .. } => {
+                let prev = dc.selected_brush;
+                dc.selected_brush = hgdiobj;
+                prev
+            }
+            GdiObject::Pen { .. } => {
+                let prev = dc.selected_pen;
+                dc.selected_pen = hgdiobj;
+                prev
+            }
+        }
+    }
+
+    /// `GDI32!DeleteObject`: deletes a user-created GDI brush or pen.
+    pub fn delete_object(&mut self, hgdiobj: u64) -> bool {
+        if hgdiobj == self.default_brush || hgdiobj == self.default_pen {
+            return false;
+        }
+        self.gdi_objects.remove(&hgdiobj).is_some()
+    }
+
+    /// `GDI32!SetBkMode`: configures `TRANSPARENT` or `OPAQUE` text background rendering.
+    pub fn set_bk_mode(&mut self, hdc: u64, mode: i32) -> i32 {
+        let Some(dc) = self.dcs.get_mut(&hdc) else {
+            return 0;
+        };
+        let prev = dc.bk_mode;
+        dc.bk_mode = if mode == TRANSPARENT {
+            TRANSPARENT
+        } else {
+            OPAQUE
+        };
+        prev
+    }
+
+    /// `GDI32!SetBkColor`: sets the background `COLORREF` for `OPAQUE` text drawing.
+    pub fn set_bk_color(&mut self, hdc: u64, colorref: u32) -> u32 {
+        let Some(dc) = self.dcs.get_mut(&hdc) else {
+            return 0;
+        };
+        let prev = dc.bk_color_argb;
+        dc.bk_color_argb = colorref_to_argb(colorref);
+        prev
+    }
+
+    /// `GDI32!SetTextColor`: sets the foreground `COLORREF` for `TextOutA`.
+    pub fn set_text_color(&mut self, hdc: u64, colorref: u32) -> u32 {
+        let Some(dc) = self.dcs.get_mut(&hdc) else {
+            return 0;
+        };
+        let prev = dc.text_color_argb;
+        dc.text_color_argb = colorref_to_argb(colorref);
+        prev
+    }
+
+    /// `USER32!FillRect`: fills `rect` inside `hdc` using `hbrush`.
+    pub fn fill_rect(&mut self, hdc: u64, rect: Win32Rect, hbrush: u64) -> bool {
+        let Some(GdiObject::Brush { color_argb }) = self.gdi_objects.get(&hbrush).copied() else {
+            return false;
+        };
+        self.with_dc_surface_mut(hdc, |pixels, stride, ox, oy, cw, ch| {
+            fill_clipped_rect(
+                pixels,
+                stride,
+                ox,
+                oy,
+                cw,
+                ch,
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
+                color_argb,
+            );
+        })
+    }
+
+    /// `GDI32!Rectangle`: fills interior with the selected brush and strokes border with the selected pen.
+    pub fn rectangle(
+        &mut self,
+        hdc: u64,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    ) -> bool {
+        let Some(dc) = self.dcs.get(&hdc) else {
+            return false;
+        };
+        let brush_argb = match self.gdi_objects.get(&dc.selected_brush).copied() {
+            Some(GdiObject::Brush { color_argb }) => color_argb,
+            _ => 0xFFF8_FAFC,
+        };
+        let (pen_w, pen_argb) = match self.gdi_objects.get(&dc.selected_pen).copied() {
+            Some(GdiObject::Pen {
+                style,
+                width,
+                color_argb,
+            }) => {
+                let _ = style;
+                (width.max(1), color_argb)
+            }
+            _ => (1, 0xFF0F_172A),
+        };
+        self.with_dc_surface_mut(hdc, |pixels, stride, ox, oy, cw, ch| {
+            fill_clipped_rect(pixels, stride, ox, oy, cw, ch, left, top, right, bottom, brush_argb);
+            fill_clipped_rect(
+                pixels,
+                stride,
+                ox,
+                oy,
+                cw,
+                ch,
+                left,
+                top,
+                right,
+                top + pen_w,
+                pen_argb,
+            );
+            fill_clipped_rect(
+                pixels,
+                stride,
+                ox,
+                oy,
+                cw,
+                ch,
+                left,
+                bottom - pen_w,
+                right,
+                bottom,
+                pen_argb,
+            );
+            fill_clipped_rect(
+                pixels,
+                stride,
+                ox,
+                oy,
+                cw,
+                ch,
+                left,
+                top,
+                left + pen_w,
+                bottom,
+                pen_argb,
+            );
+            fill_clipped_rect(
+                pixels,
+                stride,
+                ox,
+                oy,
+                cw,
+                ch,
+                right - pen_w,
+                top,
+                right,
+                bottom,
+                pen_argb,
+            );
+        })
+    }
+
+    /// `GDI32!TextOutA`: rasterizes crisp 8x8 ASCII glyphs into `hdc` at `(x, y)`.
+    pub fn text_out_a(&mut self, hdc: u64, x: i32, y: i32, text: &str) -> bool {
+        let Some(dc) = self.dcs.get(&hdc) else {
+            return false;
+        };
+        let fg = dc.text_color_argb;
+        let bg = if dc.bk_mode == OPAQUE {
+            Some(dc.bk_color_argb)
+        } else {
+            None
+        };
+        self.with_dc_surface_mut(hdc, |pixels, stride, ox, oy, cw, ch| {
+            let total_h = (pixels.len() / (stride as usize).max(1)) as u32;
+            rasterize_text_8x8(
+                pixels,
+                stride,
+                total_h,
+                (ox as i32) + x,
+                (oy as i32) + y,
+                (ox + cw) as i32,
+                (oy + ch) as i32,
+                text,
+                fg,
+                bg,
+            );
+        })
+    }
+
+    /// `GDI32!BitBlt`: copies or fills a rectangular pixel block between two GDI `HDC`s.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bit_blt(
+        &mut self,
+        dst_hdc: u64,
+        dst_x: i32,
+        dst_y: i32,
+        width: i32,
+        height: i32,
+        src_hdc: u64,
+        src_x: i32,
+        src_y: i32,
+        rop: u32,
+    ) -> bool {
+        if width <= 0 || height <= 0 {
+            return false;
+        }
+        let w = width as usize;
+        let h = height as usize;
+
+        if rop == BLACKNESS || rop == WHITENESS {
+            let fill = if rop == WHITENESS {
+                0xFFFF_FFFF
+            } else {
+                0xFF00_0000
+            };
+            return self.with_dc_surface_mut(dst_hdc, |pixels, stride, ox, oy, cw, ch| {
+                fill_clipped_rect(
+                    pixels,
+                    stride,
+                    ox,
+                    oy,
+                    cw,
+                    ch,
+                    dst_x,
+                    dst_y,
+                    dst_x + width,
+                    dst_y + height,
+                    fill,
+                );
+            });
+        }
+        if rop != SRCCOPY {
+            return false;
+        }
+
+        // Snapshot source rectangle first so even overlapping self-blits remain exact.
+        let mut temp = vec![0u32; w * h];
+        let mut valid_mask = vec![false; w * h];
+        let read_ok = self.with_dc_surface_ref(src_hdc, |pixels, stride, ox, oy, cw, ch| {
+            let st = stride as usize;
+            for ry in 0..h {
+                let sy = src_y + (ry as i32);
+                if sy < 0 || sy >= (ch as i32) {
+                    continue;
+                }
+                for rx in 0..w {
+                    let sx = src_x + (rx as i32);
+                    if sx < 0 || sx >= (cw as i32) {
+                        continue;
+                    }
+                    let idx = ((oy as usize) + (sy as usize)) * st + ((ox as usize) + (sx as usize));
+                    if let Some(&px) = pixels.get(idx) {
+                        temp[ry * w + rx] = px;
+                        valid_mask[ry * w + rx] = true;
+                    }
+                }
+            }
+        });
+        if !read_ok {
+            return false;
+        }
+
+        self.with_dc_surface_mut(dst_hdc, |pixels, stride, ox, oy, cw, ch| {
+            let st = stride as usize;
+            for ry in 0..h {
+                let dy = dst_y + (ry as i32);
+                if dy < 0 || dy >= (ch as i32) {
+                    continue;
+                }
+                for rx in 0..w {
+                    let dx = dst_x + (rx as i32);
+                    if dx < 0 || dx >= (cw as i32) || !valid_mask[ry * w + rx] {
+                        continue;
+                    }
+                    let idx = ((oy as usize) + (dy as usize)) * st + ((ox as usize) + (dx as usize));
+                    if let Some(slot) = pixels.get_mut(idx) {
+                        *slot = temp[ry * w + rx];
+                    }
+                }
+            }
+        })
+    }
+
+    fn with_dc_surface_ref<F>(&self, hdc: u64, f: F) -> bool
+    where
+        F: FnOnce(&[u32], u32, u32, u32, u32, u32),
+    {
+        let Some(dc) = self.dcs.get(&hdc) else {
+            return false;
+        };
+        match &dc.target {
+            GdiSurfaceTarget::WindowClient { hwnd } => {
+                let Some(win) = self.windows.get(hwnd) else {
+                    return false;
+                };
+                let (ox, oy, cw, ch) = win.client_origin_and_size();
+                f(&win.pixels, win.width, ox, oy, cw, ch);
+                true
+            }
+            GdiSurfaceTarget::Memory {
+                width,
+                height,
+                pixels,
+            } => {
+                f(pixels, *width, 0, 0, *width, *height);
+                true
+            }
+        }
+    }
+
+    fn with_dc_surface_mut<F>(&mut self, hdc: u64, f: F) -> bool
+    where
+        F: FnOnce(&mut [u32], u32, u32, u32, u32, u32),
+    {
+        let Some(target_clone) = self.dcs.get(&hdc).map(|dc| match &dc.target {
+            GdiSurfaceTarget::WindowClient { hwnd } => Some(*hwnd),
+            GdiSurfaceTarget::Memory { .. } => None,
+        }) else {
+            return false;
+        };
+        if let Some(hwnd) = target_clone {
+            let Some(win) = self.windows.get_mut(&hwnd) else {
+                return false;
+            };
+            let (ox, oy, cw, ch) = win.client_origin_and_size();
+            f(&mut win.pixels, win.width, ox, oy, cw, ch);
+            true
+        } else {
+            let Some(dc) = self.dcs.get_mut(&hdc) else {
+                return false;
+            };
+            if let GdiSurfaceTarget::Memory {
+                width,
+                height,
+                pixels,
+            } = &mut dc.target
+            {
+                let w = *width;
+                let h = *height;
+                f(pixels, w, 0, 0, w, h);
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    /// Returns the complete `ARGB8888` window surface buffer (chrome + client area) for `hwnd`.
+    pub fn window_pixels(&self, hwnd: u64) -> Option<&[u32]> {
+        self.windows.get(&hwnd).map(|w| w.pixels.as_slice())
+    }
+
+    /// Returns `(width, height)` of `hwnd`.
+    pub fn window_dimensions(&self, hwnd: u64) -> Option<(u32, u32)> {
+        self.windows.get(&hwnd).map(|w| (w.width, w.height))
+    }
+
+    /// Returns `(client_x, client_y, client_width, client_height)` inside `hwnd`'s window buffer.
+    pub fn window_client_geometry(&self, hwnd: u64) -> Option<(u32, u32, u32, u32)> {
+        self.windows
+            .get(&hwnd)
+            .map(Win32WindowSurface::client_origin_and_size)
+    }
+
+    /// Samples a single `ARGB8888` pixel at window-space `(x, y)` inside `hwnd`.
+    pub fn window_pixel_at(&self, hwnd: u64, x: u32, y: u32) -> Option<u32> {
+        let win = self.windows.get(&hwnd)?;
+        if x >= win.width || y >= win.height {
+            return None;
+        }
+        win.pixels
+            .get((y as usize) * (win.width as usize) + (x as usize))
+            .copied()
+    }
+
+    // ------------------------------------------------------------------------
+    // `d3d11.dll` + `dxgi.dll`: Pure-Integer Q16.16 Direct3D 11 & SwapChain
+    // ------------------------------------------------------------------------
+
+    /// `D3D11CreateDeviceAndSwapChain`: allocates `(device_handle, context_handle, swapchain_handle)`
+    /// bound to `desc.output_hwnd`.
+    pub fn d3d11_create_device_and_swap_chain(
+        &mut self,
+        desc: DxgiSwapChainDesc,
+    ) -> Result<(u64, u64, u64), &'static str> {
+        let win = self
+            .windows
+            .get(&desc.output_hwnd)
+            .ok_or("D3D11CreateDeviceAndSwapChain invalid output_hwnd")?;
+        let (_, _, cw, ch) = win.client_origin_and_size();
+        let sc_w = if desc.width == 0 { cw } else { desc.width };
+        let sc_h = if desc.height == 0 { ch } else { desc.height };
+        if sc_w == 0 || sc_h == 0 || sc_w > 2048 || sc_h > 2048 {
+            return Err("DXGI SwapChain dimensions invalid");
+        }
+        let dev = self.next_d3d_handle;
+        let ctx = self.next_d3d_handle + 1;
+        let sc = self.next_d3d_handle + 2;
+        self.next_d3d_handle += 3;
+
+        let total_px = (sc_w as usize) * (sc_h as usize);
+        self.d3d_swapchains.insert(
+            sc,
+            DxgiSwapChainState {
+                output_hwnd: desc.output_hwnd,
+                width: sc_w,
+                height: sc_h,
+                buffer_count: desc.buffer_count.max(1),
+                present_count: 0,
+                backbuffer: vec![0x0000_0000; total_px],
+                zbuffer: vec![i32::MAX; total_px],
+            },
+        );
+        self.d3d_contexts.insert(
+            ctx,
+            D3d11ContextState {
+                device: dev,
+                bound_rtv_swapchain: Some(sc),
+                bound_vertex_buffer: None,
+                bound_stride: core::mem::size_of::<D3d11VertexQ16>() as u32,
+                bound_offset: 0,
+            },
+        );
+        Ok((dev, ctx, sc))
+    }
+
+    /// `ID3D11Device::CreateRenderTargetView`: creates an `ID3D11RenderTargetView` handle for `swapchain`,
+    /// binding it as the active render target on matching device contexts.
+    pub fn d3d11_create_render_target_view(
+        &mut self,
+        device: u64,
+        swapchain: u64,
+    ) -> Result<u64, &'static str> {
+        if !self.d3d_swapchains.contains_key(&swapchain) {
+            return Err("CreateRenderTargetView unknown swapchain");
+        }
+        let rtv = self.next_d3d_handle;
+        self.next_d3d_handle += 1;
+        self.d3d_rtvs.insert(rtv, swapchain);
+        for ctx in self.d3d_contexts.values_mut() {
+            if ctx.device == device {
+                ctx.bound_rtv_swapchain = Some(swapchain);
+            }
+        }
+        Ok(rtv)
+    }
+
+    /// `ID3D11DeviceContext::ClearRenderTargetView`: fills the bound SwapChain backbuffer with `rgba_q16`
+    /// (`[r_q16, g_q16, b_q16, a_q16]` in `0..=Q16_ONE`) and resets the depth buffer to `i32::MAX`.
+    pub fn d3d11_clear_render_target_view(
+        &mut self,
+        context: u64,
+        rtv: u64,
+        rgba_q16: [i32; 4],
+    ) -> bool {
+        let Some(&sc_handle) = self.d3d_rtvs.get(&rtv) else {
+            return false;
+        };
+        if let Some(ctx) = self.d3d_contexts.get_mut(&context) {
+            ctx.bound_rtv_swapchain = Some(sc_handle);
+        } else {
+            return false;
+        }
+        let Some(sc) = self.d3d_swapchains.get_mut(&sc_handle) else {
+            return false;
+        };
+        let clear_argb = pack_rgba_q16(rgba_q16[0], rgba_q16[1], rgba_q16[2], rgba_q16[3]);
+        sc.backbuffer.fill(clear_argb);
+        sc.zbuffer.fill(i32::MAX);
+        true
+    }
+
+    /// `ID3D11Device::CreateBuffer`: uploads Q16.16 vertices into a D3D11 vertex buffer object.
+    pub fn d3d11_create_buffer(
+        &mut self,
+        _device: u64,
+        vertices: &[D3d11VertexQ16],
+    ) -> Result<u64, &'static str> {
+        if vertices.is_empty() || vertices.len() > 65_536 {
+            return Err("D3D11 CreateBuffer vertex count outside 1..=65536");
+        }
+        let buf = self.next_d3d_handle;
+        self.next_d3d_handle += 1;
+        self.d3d_buffers.insert(buf, vertices.to_vec());
+        Ok(buf)
+    }
+
+    /// `ID3D11DeviceContext::IASetVertexBuffers`: binds a vertex buffer to the Input Assembler stage.
+    pub fn d3d11_ia_set_vertex_buffers(
+        &mut self,
+        context: u64,
+        _slot: u32,
+        buffer: u64,
+        stride: u32,
+        offset: u32,
+    ) -> bool {
+        if !self.d3d_buffers.contains_key(&buffer) {
+            return false;
+        }
+        let Some(ctx) = self.d3d_contexts.get_mut(&context) else {
+            return false;
+        };
+        ctx.bound_vertex_buffer = Some(buffer);
+        ctx.bound_stride = stride;
+        ctx.bound_offset = offset;
+        true
+    }
+
+    /// `ID3D11DeviceContext::Draw`: rasterizes `vertex_count / 3` Q16.16 screen-space triangles
+    /// using pure-integer barycentric edge functions and per-pixel Z-buffer depth testing.
+    pub fn d3d11_draw(
+        &mut self,
+        context: u64,
+        vertex_count: usize,
+        start_vertex: usize,
+    ) -> Result<usize, &'static str> {
+        let ctx = *self
+            .d3d_contexts
+            .get(&context)
+            .ok_or("D3D11 Draw unknown context")?;
+        let _ = (ctx.bound_stride, ctx.bound_offset);
+        let sc_handle = ctx
+            .bound_rtv_swapchain
+            .ok_or("D3D11 Draw missing bound RenderTargetView")?;
+        let vb_handle = ctx
+            .bound_vertex_buffer
+            .ok_or("D3D11 Draw missing bound VertexBuffer")?;
+        let verts = self
+            .d3d_buffers
+            .get(&vb_handle)
+            .ok_or("D3D11 Draw invalid VertexBuffer handle")?;
+        let end_v = start_vertex
+            .checked_add(vertex_count)
+            .ok_or("D3D11 Draw vertex range overflow")?;
+        if vertex_count < 3 || end_v > verts.len() {
+            return Err("D3D11 Draw vertex range out of bounds");
+        }
+        let sc = self
+            .d3d_swapchains
+            .get_mut(&sc_handle)
+            .ok_or("D3D11 Draw invalid SwapChain handle")?;
+
+        let mut shaded_pixels = 0usize;
+        let tri_count = vertex_count / 3;
+        for t in 0..tri_count {
+            let base = start_vertex + t * 3;
+            shaded_pixels += rasterize_triangle_q16(
+                &mut sc.backbuffer,
+                &mut sc.zbuffer,
+                sc.width,
+                sc.height,
+                verts[base],
+                verts[base + 1],
+                verts[base + 2],
+            );
+        }
+        Ok(shaded_pixels)
+    }
+
+    /// `IDXGISwapChain::Present`: composites the D3D11 backbuffer onto the target Win32 `HWND` client surface.
+    pub fn dxgi_swap_chain_present(&mut self, swapchain: u64, _sync_interval: u32) -> bool {
+        let Some(sc) = self.d3d_swapchains.get_mut(&swapchain) else {
+            return false;
+        };
+        let Some(win) = self.windows.get_mut(&sc.output_hwnd) else {
+            return false;
+        };
+        let _ = sc.buffer_count;
+        sc.present_count += 1;
+        let (ox, oy, cw, ch) = win.client_origin_and_size();
+        let copy_w = sc.width.min(cw) as usize;
+        let copy_h = sc.height.min(ch) as usize;
+        let sc_stride = sc.width as usize;
+        let win_stride = win.width as usize;
+
+        for py in 0..copy_h {
+            for px in 0..copy_w {
+                let src_px = sc.backbuffer[py * sc_stride + px];
+                let dst_idx = ((oy as usize) + py) * win_stride + ((ox as usize) + px);
+                win.pixels[dst_idx] = blend_argb8888(win.pixels[dst_idx], src_px);
+            }
+        }
+        true
+    }
+
+    /// Returns a read-only slice of the raw D3D11 SwapChain backbuffer (`ARGB8888`).
+    pub fn swapchain_backbuffer(&self, swapchain: u64) -> Option<&[u32]> {
+        self.d3d_swapchains
+            .get(&swapchain)
+            .map(|sc| sc.backbuffer.as_slice())
+    }
+}
+
+fn write_le16(dst: &mut [u8], off: usize, val: u16) {
+    if let Some(s) = dst.get_mut(off..off + 2) {
+        s.copy_from_slice(&val.to_le_bytes());
+    }
+}
+
+fn write_le32(dst: &mut [u8], off: usize, val: u32) {
+    if let Some(s) = dst.get_mut(off..off + 4) {
+        s.copy_from_slice(&val.to_le_bytes());
+    }
+}
+
+fn write_le64(dst: &mut [u8], off: usize, val: u64) {
+    if let Some(s) = dst.get_mut(off..off + 8) {
+        s.copy_from_slice(&val.to_le_bytes());
+    }
+}
+
+fn encode_utf16le_bytes(text: &str, dst: &mut [u8]) -> usize {
+    let mut off = 0usize;
+    for u in text.encode_utf16() {
+        if off + 4 > dst.len() {
+            break;
+        }
+        dst[off..off + 2].copy_from_slice(&u.to_le_bytes());
+        off += 2;
+    }
+    if off + 2 <= dst.len() {
+        dst[off] = 0;
+        dst[off + 1] = 0;
+    }
+    off
+}
+
+fn translate_nt_path_to_vfs(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains("..") {
+        return None;
+    }
+    let stripped = trimmed
+        .strip_prefix("\\??\\")
+        .or_else(|| trimmed.strip_prefix("\\\\?\\"))
+        .unwrap_or(trimmed);
+    let rel = if stripped.len() >= 2 && stripped.as_bytes()[1] == b':' {
+        &stripped[2..]
+    } else {
+        stripped
+    };
+    let mut out = String::from("etc/wine/drive_c");
+    for seg in rel.split(['\\', '/']) {
+        let clean = seg.trim();
+        if clean.is_empty() || clean == "." {
+            continue;
+        }
+        out.push('/');
+        out.push_str(clean);
+    }
+    if out == "etc/wine/drive_c" {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn ensure_vfs_parent_dirs(vfs_path: &str) {
+    if let Some((parent, _)) = vfs_path.rsplit_once('/') {
+        let _ = crate::fs::mkdir(parent);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_clipped_rect(
+    pixels: &mut [u32],
+    stride: u32,
+    ox: u32,
+    oy: u32,
+    cw: u32,
+    ch: u32,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    color_argb: u32,
+) {
+    let x0 = left.max(0).min(cw as i32) as usize;
+    let y0 = top.max(0).min(ch as i32) as usize;
+    let x1 = right.max(0).min(cw as i32) as usize;
+    let y1 = bottom.max(0).min(ch as i32) as usize;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let st = stride as usize;
+    for ry in y0..y1 {
+        let row_base = ((oy as usize) + ry) * st + (ox as usize);
+        for rx in x0..x1 {
+            if let Some(slot) = pixels.get_mut(row_base + rx) {
+                *slot = blend_argb8888(*slot, color_argb);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_text_8x8(
+    pixels: &mut [u32],
+    stride: u32,
+    total_h: u32,
+    start_x: i32,
+    start_y: i32,
+    clip_right: i32,
+    clip_bottom: i32,
+    text: &str,
+    fg_argb: u32,
+    bg_argb: Option<u32>,
+) {
+    let st = stride as usize;
+    let max_x = clip_right.min(stride as i32);
+    let max_y = clip_bottom.min(total_h as i32);
+    let mut pen_x = start_x;
+    for ch in text.chars() {
+        if ch == '\n' {
+            break;
+        }
+        let glyph = crate::gfx::font::glyph(ch);
+        for (gy, &row_bits) in glyph.iter().enumerate() {
+            let py = start_y + (gy as i32);
+            if py < 0 || py >= max_y {
+                continue;
+            }
+            for gx in 0..8i32 {
+                let px = pen_x + gx;
+                if px < 0 || px >= max_x {
+                    continue;
+                }
+                let idx = (py as usize) * st + (px as usize);
+                let bit_set = (row_bits & (0x80u8 >> gx)) != 0;
+                if bit_set {
+                    if let Some(slot) = pixels.get_mut(idx) {
+                        *slot = blend_argb8888(*slot, fg_argb);
+                    }
+                } else if let Some(bg) = bg_argb {
+                    if let Some(slot) = pixels.get_mut(idx) {
+                        *slot = blend_argb8888(*slot, bg);
+                    }
+                }
+            }
+        }
+        pen_x = pen_x.saturating_add(8);
+        if pen_x >= max_x {
+            break;
+        }
+    }
+}
+
+fn blend_argb8888(dst: u32, src: u32) -> u32 {
+    let sa = (src >> 24) & 0xFF;
+    if sa == 0 {
+        return dst;
+    }
+    if sa == 255 {
+        return src;
+    }
+    let inv = 255 - sa;
+    let sr = (src >> 16) & 0xFF;
+    let sg = (src >> 8) & 0xFF;
+    let sb = src & 0xFF;
+    let dr = (dst >> 16) & 0xFF;
+    let dg = (dst >> 8) & 0xFF;
+    let db = dst & 0xFF;
+    let da = (dst >> 24) & 0xFF;
+
+    let or = (sr * sa + dr * inv + 127) / 255;
+    let og = (sg * sa + dg * inv + 127) / 255;
+    let ob = (sb * sa + db * inv + 127) / 255;
+    let oa = sa.saturating_add((da * inv + 127) / 255).min(255);
+    (oa << 24) | (or << 16) | (og << 8) | ob
+}
+
+fn q16_to_u8(val_q16: i32) -> u8 {
+    let clamped = val_q16.clamp(0, Q16_ONE) as i64;
+    (((clamped * 255) + 32_768) >> 16) as u8
+}
+
+fn pack_rgba_q16(r_q16: i32, g_q16: i32, b_q16: i32, a_q16: i32) -> u32 {
+    let r = q16_to_u8(r_q16) as u32;
+    let g = q16_to_u8(g_q16) as u32;
+    let b = q16_to_u8(b_q16) as u32;
+    let a = q16_to_u8(a_q16) as u32;
+    (a << 24) | (r << 16) | (g << 8) | b
+}
+
+#[inline]
+fn edge_fn_q4(ax: i64, ay: i64, bx: i64, by: i64, px: i64, py: i64) -> i64 {
+    (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+}
+
+fn rasterize_triangle_q16(
+    backbuffer: &mut [u32],
+    zbuffer: &mut [i32],
+    width: u32,
+    height: u32,
+    v0: D3d11VertexQ16,
+    mut v1: D3d11VertexQ16,
+    mut v2: D3d11VertexQ16,
+) -> usize {
+    if width == 0 || height == 0 {
+        return 0;
+    }
+    let x0 = (v0.x_q16 >> 12) as i64;
+    let y0 = (v0.y_q16 >> 12) as i64;
+    let mut x1 = (v1.x_q16 >> 12) as i64;
+    let mut y1 = (v1.y_q16 >> 12) as i64;
+    let mut x2 = (v2.x_q16 >> 12) as i64;
+    let mut y2 = (v2.y_q16 >> 12) as i64;
+
+    let mut area = edge_fn_q4(x0, y0, x1, y1, x2, y2);
+    if area == 0 {
+        return 0;
+    }
+    if area < 0 {
+        core::mem::swap(&mut v1, &mut v2);
+        core::mem::swap(&mut x1, &mut x2);
+        core::mem::swap(&mut y1, &mut y2);
+        area = -area;
+    }
+
+    let min_x = (x0.min(x1).min(x2) >> 4).max(0);
+    let max_x = ((x0.max(x1).max(x2) + 15) >> 4).min((width as i64) - 1);
+    let min_y = (y0.min(y1).min(y2) >> 4).max(0);
+    let max_y = ((y0.max(y1).max(y2) + 15) >> 4).min((height as i64) - 1);
+    if min_x > max_x || min_y > max_y {
+        return 0;
+    }
+
+    let stride = width as usize;
+    let mut shaded = 0usize;
+    for py in min_y..=max_y {
+        let sy = py * 16 + 8;
+        for px in min_x..=max_x {
+            let sx = px * 16 + 8;
+            let w0 = edge_fn_q4(x1, y1, x2, y2, sx, sy);
+            let w1 = edge_fn_q4(x2, y2, x0, y0, sx, sy);
+            let w2 = edge_fn_q4(x0, y0, x1, y1, sx, sy);
+            if w0 >= 0 && w1 >= 0 && w2 >= 0 {
+                let z_q16 = ((w0 * (v0.z_q16 as i64)
+                    + w1 * (v1.z_q16 as i64)
+                    + w2 * (v2.z_q16 as i64))
+                    / area) as i32;
+                let idx = (py as usize) * stride + (px as usize);
+                if z_q16 <= zbuffer[idx] {
+                    zbuffer[idx] = z_q16;
+                    let r_q16 = ((w0 * (v0.r_q16 as i64)
+                        + w1 * (v1.r_q16 as i64)
+                        + w2 * (v2.r_q16 as i64))
+                        / area) as i32;
+                    let g_q16 = ((w0 * (v0.g_q16 as i64)
+                        + w1 * (v1.g_q16 as i64)
+                        + w2 * (v2.g_q16 as i64))
+                        / area) as i32;
+                    let b_q16 = ((w0 * (v0.b_q16 as i64)
+                        + w1 * (v1.b_q16 as i64)
+                        + w2 * (v2.b_q16 as i64))
+                        / area) as i32;
+                    let a_q16 = ((w0 * (v0.a_q16 as i64)
+                        + w1 * (v1.a_q16 as i64)
+                        + w2 * (v2.a_q16 as i64))
+                        / area) as i32;
+                    let px_argb = pack_rgba_q16(r_q16, g_q16, b_q16, a_q16);
+                    backbuffer[idx] = blend_argb8888(backbuffer[idx], px_argb);
+                    shaded += 1;
+                }
+            }
+        }
+    }
+    shaded
+}
+// ============================================================================
+// Part D: Android ART `.oat` + `/dev/binder` `Parcel` IPC + `SurfaceFlinger`
+// ============================================================================
+
+/// Android ART `.oat` container magic (`"oat\n"`).
+pub const OAT_MAGIC_LOWER: [u8; 4] = *b"oat\n";
+/// Alternate uppercase `.oat` container magic (`"OAT\n"`).
+pub const OAT_MAGIC_UPPER: [u8; 4] = *b"OAT\n";
+/// Android 7.1 Nougat ART `.oat` format version (`"088\0"`).
+pub const OAT_VERSION_088: [u8; 4] = *b"088\0";
+
+/// `/dev/binder` context manager handle (`android.os.IServiceManager`).
+pub const BINDER_CONTEXT_MGR_HANDLE: u32 = 0;
+/// `/dev/binder` command protocol: synchronous transaction (`BC_TRANSACTION`).
+pub const BC_TRANSACTION: u32 = 0x4040_6300;
+/// `/dev/binder` command protocol: transaction reply (`BC_REPLY`).
+pub const BC_REPLY: u32 = 0x4040_6301;
+/// `/dev/binder` return protocol: transaction reply payload (`BR_REPLY`).
+pub const BR_REPLY: u32 = 0x8040_7203;
+/// `/dev/binder` return protocol: target binder dead (`BR_DEAD_REPLY`).
+pub const BR_DEAD_REPLY: u32 = 0x0000_7205;
+/// `/dev/binder` return protocol: kernel queued transaction (`BR_TRANSACTION_COMPLETE`).
+pub const BR_TRANSACTION_COMPLETE: u32 = 0x0000_7206;
+
+/// `Parcel` strict-mode header prefix written by `writeInterfaceToken`.
+pub const BINDER_STRICT_MODE_POLICY: i32 = 0x0040_0000;
+
+/// `IServiceManager` transaction code: `getService(String16)`.
+pub const SVC_MGR_GET_SERVICE: u32 = 1;
+/// `IServiceManager` transaction code: `checkService(String16)`.
+pub const SVC_MGR_CHECK_SERVICE: u32 = 2;
+/// `IServiceManager` transaction code: `addService(String16, handle, allowIsolated)`.
+pub const SVC_MGR_ADD_SERVICE: u32 = 3;
+
+/// `IActivityManager` transaction code: `startActivity(pkg, component)`.
+pub const AMS_START_ACTIVITY: u32 = 1;
+/// `IActivityManager` transaction code: `publishActivityResult(taskId, resultCode)`.
+pub const AMS_PUBLISH_ACTIVITY_RESULT: u32 = 2;
+
+/// `IWindowManager` transaction code: `relayoutWindow(winToken, width, height)`.
+pub const WMS_RELAYOUT_WINDOW: u32 = 1;
+/// `IWindowManager` transaction code: `getDisplayMetrics()`.
+pub const WMS_GET_DISPLAY_METRICS: u32 = 2;
+
+/// `IPackageManager` transaction code: `getPackageInfo(packageName, flags)`.
+pub const PMS_GET_PACKAGE_INFO: u32 = 1;
+
+/// `ISurfaceComposer` (`SurfaceFlinger`) transaction code: `createSurface(name, width, height)`.
+pub const SF_CREATE_SURFACE: u32 = 1;
+/// `ISurfaceComposer` (`SurfaceFlinger`) transaction code: `commitTransaction(surfaceId)`.
+pub const SF_COMMIT_TRANSACTION: u32 = 2;
+
+/// Target CPU instruction set recorded inside an Android ART `OatHeader`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum OatInstructionSet {
+    None = 0,
+    Arm = 1,
+    Arm64 = 2,
+    Thumb2 = 3,
+    X86 = 4,
+    X86_64 = 5,
+}
+
+impl OatInstructionSet {
+    /// Decodes a raw 32-bit ART `InstructionSet` discriminant.
+    pub const fn from_u32(raw: u32) -> Option<Self> {
+        match raw {
+            0 => Some(Self::None),
+            1 => Some(Self::Arm),
+            2 => Some(Self::Arm64),
+            3 => Some(Self::Thumb2),
+            4 => Some(Self::X86),
+            5 => Some(Self::X86_64),
+            _ => None,
+        }
+    }
+}
+
+/// Verification and initialization state recorded per class in an ART `OatClass` header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(i16)]
+pub enum OatClassStatus {
+    NotReady = -2,
+    Idx = 0,
+    Loaded = 1,
+    Resolved = 4,
+    Verified = 12,
+    Initialized = 14,
+}
+
+impl OatClassStatus {
+    /// Decodes a raw 16-bit ART `mirror::Class::Status` value.
+    pub const fn from_i16(raw: i16) -> Option<Self> {
+        match raw {
+            -2 => Some(Self::NotReady),
+            0 => Some(Self::Idx),
+            1 => Some(Self::Loaded),
+            4 => Some(Self::Resolved),
+            12 => Some(Self::Verified),
+            14 => Some(Self::Initialized),
+            _ => None,
+        }
+    }
+}
+
+/// Method compilation/quickening index entry inside an [`OatClassEntry`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OatMethodEntry {
+    pub dex_method_idx: u32,
+    pub class_descriptor: String,
+    pub method_name: String,
+    pub code_offset: u32,
+    pub quickened: bool,
+}
+
+/// Per-class OAT metadata record linking ART class status to DEX method descriptors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OatClassEntry {
+    pub class_descriptor: String,
+    pub status: OatClassStatus,
+    pub oat_class_type: u16,
+    pub methods: Vec<OatMethodEntry>,
+}
+
+/// Embedded DEX image and accompanying `OatClass` table inside an [`OatArchive`].
+pub struct OatDexEntry {
+    pub location: String,
+    pub location_checksum: u32,
+    pub dex_offset: u32,
+    pub dex_size: u32,
+    pub classes: Vec<OatClassEntry>,
+    pub dex: DexFile,
+}
+
+/// Execution telemetry returned when dispatching a method inside [`OatArchive`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OatInvokeReport {
+    pub dex_location: String,
+    pub class_descriptor: String,
+    pub method_name: String,
+    pub instructions_executed: usize,
+    pub return_value: i32,
+    pub activity_title: Option<String>,
+    pub stdout: String,
+    pub logcat: Vec<String>,
+}
+
+/// Parsed Android ART `.oat` (`oat\n088\0`, raw or ELF-64 `.rodata`-wrapped) archive and multi-class dispatcher.
+pub struct OatArchive {
+    pub is_elf_wrapped: bool,
+    pub magic: [u8; 4],
+    pub version: [u8; 3],
+    pub adler32_checksum: u32,
+    pub instruction_set: OatInstructionSet,
+    pub executable_offset: u32,
+    pub key_values: BTreeMap<String, String>,
+    pub dex_entries: Vec<OatDexEntry>,
+}
+
+impl OatArchive {
+    /// Parses and validates a raw `oat\n088\0` stream or an ELF-64 `ET_DYN` `.oat` shared object.
+    pub fn parse(raw: &[u8]) -> Result<Self, &'static str> {
+        if raw.len() < 36 || raw.len() > MAX_APK_ENTRY_BYTES {
+            return Err("OAT archive size outside container bounds");
+        }
+        let (is_elf_wrapped, oat) = if raw.len() >= 64 && &raw[0..4] == b"\x7FELF" {
+            let slice = extract_elf_64_oatdata_slice(raw)?;
+            (true, slice)
+        } else {
+            (false, raw)
+        };
+
+        if oat.len() < 36 {
+            return Err("OAT payload truncated below 36-byte OatHeader");
+        }
+        let magic = [oat[0], oat[1], oat[2], oat[3]];
+        if magic != OAT_MAGIC_LOWER && magic != OAT_MAGIC_UPPER {
+            return Err("OAT invalid magic (expected oat\\n or OAT\\n)");
+        }
+        if oat[4..8] != OAT_VERSION_088 {
+            return Err("OAT unsupported version (expected 088\\0)");
+        }
+        let version = [oat[4], oat[5], oat[6]];
+        let expected_adler = read_u32_le(oat, 8)?;
+        let computed_adler = dex_adler32(&oat[12..]);
+        if expected_adler != computed_adler {
+            return Err("OAT Adler-32 checksum mismatch");
+        }
+
+        let isa_raw = read_u32_le(oat, 12)?;
+        let instruction_set =
+            OatInstructionSet::from_u32(isa_raw).ok_or("OAT unsupported instruction_set")?;
+        let _isa_features = read_u32_le(oat, 16)?;
+        let dex_file_count = read_u32_le(oat, 20)? as usize;
+        let oat_dex_files_offset = read_u32_le(oat, 24)? as usize;
+        let executable_offset = read_u32_le(oat, 28)?;
+        let kv_size = read_u32_le(oat, 32)? as usize;
+
+        if dex_file_count == 0 || dex_file_count > 32 {
+            return Err("OAT dex_file_count outside 1..=32");
+        }
+        let kv_end = 36usize
+            .checked_add(kv_size)
+            .ok_or("OAT key_value_store_size overflow")?;
+        if kv_end > oat.len() {
+            return Err("OAT key_value_store truncated");
+        }
+        let key_values = parse_oat_key_value_store(&oat[36..kv_end])?;
+
+        if oat_dex_files_offset < kv_end || oat_dex_files_offset >= oat.len() {
+            return Err("OAT oat_dex_files_offset out of bounds");
+        }
+
+        let mut cur = oat_dex_files_offset;
+        let mut dex_entries = Vec::with_capacity(dex_file_count);
+        for _ in 0..dex_file_count {
+            let loc_len = read_u32_le(oat, cur)? as usize;
+            cur += 4;
+            if loc_len == 0 || loc_len > 512 || cur + loc_len + 20 > oat.len() {
+                return Err("OAT OatDexFile location header out of bounds");
+            }
+            let location = core::str::from_utf8(&oat[cur..cur + loc_len])
+                .map_err(|_| "OAT dex_file_location invalid UTF-8")?;
+            cur += loc_len;
+
+            let location_checksum = read_u32_le(oat, cur)?;
+            let dex_offset = read_u32_le(oat, cur + 4)? as usize;
+            let dex_size = read_u32_le(oat, cur + 8)? as usize;
+            let class_count = read_u32_le(oat, cur + 12)? as usize;
+            let classes_table_off = read_u32_le(oat, cur + 16)? as usize;
+            cur += 20;
+
+            let dex_end = dex_offset
+                .checked_add(dex_size)
+                .ok_or("OAT embedded DEX offset overflow")?;
+            if dex_size < DEX_HEADER_SIZE || dex_end > oat.len() {
+                return Err("OAT embedded DEX slice out of bounds");
+            }
+            let dex = DexFile::parse(&oat[dex_offset..dex_end])?;
+            if class_count != dex.class_count {
+                return Err("OAT class_offsets_count mismatch against embedded DEX class_defs");
+            }
+
+            let mut ccur = classes_table_off;
+            let mut classes = Vec::with_capacity(class_count);
+            for cls_i in 0..class_count {
+                if ccur + 12 > oat.len() {
+                    return Err("OAT OatClassEntry header truncated");
+                }
+                let cls_type_idx = read_u32_le(oat, ccur)? as usize;
+                let status_raw = read_u16_le(oat, ccur + 4)? as i16;
+                let oat_class_type = read_u16_le(oat, ccur + 6)?;
+                let mcount = read_u32_le(oat, ccur + 8)? as usize;
+                ccur += 12;
+
+                let status = OatClassStatus::from_i16(status_raw)
+                    .ok_or("OAT invalid OatClassStatus discriminant")?;
+                let class_descriptor = dex
+                    .types
+                    .get(cls_type_idx)
+                    .ok_or("OAT class type_idx out of range")?
+                    .clone();
+                if mcount > 1024 || ccur.checked_add(mcount * 12).map_or(true, |e| e > oat.len()) {
+                    return Err("OAT OatMethodEntry table out of bounds");
+                }
+
+                let mut methods = Vec::with_capacity(mcount);
+                for _ in 0..mcount {
+                    let dex_method_idx = read_u32_le(oat, ccur)?;
+                    let code_offset = read_u32_le(oat, ccur + 4)?;
+                    let flags = read_u32_le(oat, ccur + 8)?;
+                    ccur += 12;
+                    let m_meta = dex
+                        .methods
+                        .get(dex_method_idx as usize)
+                        .ok_or("OAT method index out of DEX method_ids bounds")?;
+                    methods.push(OatMethodEntry {
+                        dex_method_idx,
+                        class_descriptor: m_meta.class_desc.clone(),
+                        method_name: m_meta.name.clone(),
+                        code_offset,
+                        quickened: (flags & 1) != 0,
+                    });
+                }
+                let _ = cls_i;
+                classes.push(OatClassEntry {
+                    class_descriptor,
+                    status,
+                    oat_class_type,
+                    methods,
+                });
+            }
+
+            dex_entries.push(OatDexEntry {
+                location: String::from(location),
+                location_checksum,
+                dex_offset: dex_offset as u32,
+                dex_size: dex_size as u32,
+                classes,
+                dex,
+            });
+        }
+
+        Ok(Self {
+            is_elf_wrapped,
+            magic,
+            version,
+            adler32_checksum: expected_adler,
+            instruction_set,
+            executable_offset,
+            key_values,
+            dex_entries,
+        })
+    }
+
+    /// Dispatches a static or instance integer method across any verified class in the `.oat` archive.
+    pub fn invoke_method(
+        &self,
+        class_desc: &str,
+        method_name: &str,
+        int_args: &[i32],
+    ) -> Result<OatInvokeReport, &'static str> {
+        let (entry, cls_meta, target) = self.resolve_verified_method(class_desc, method_name)?;
+        let _ = cls_meta;
+        let mut vm = DalvikSandboxVm::new(&entry.dex);
+        let mut call_args = Vec::with_capacity(int_args.len() + 1);
+        if (target.access_flags & 0x0008) == 0 && target.code.ins_size as usize > int_args.len() {
+            call_args.push(DalvikVal::ActivityThis);
+        }
+        for &v in int_args {
+            call_args.push(DalvikVal::Int(v));
+        }
+        let ret = vm.invoke_loaded_method(target, &call_args, 0)?;
+        Ok(OatInvokeReport {
+            dex_location: entry.location.clone(),
+            class_descriptor: String::from(class_desc),
+            method_name: String::from(method_name),
+            instructions_executed: vm.steps,
+            return_value: ret.as_i32(),
+            activity_title: vm.activity_title,
+            stdout: vm.stdout,
+            logcat: vm.logcat,
+        })
+    }
+
+    /// Dispatches an Activity/View `Canvas` rendering method (`(Landroid/graphics/Canvas;)I` or `V`)
+    /// directly onto `canvas` through the DEX/OAT framework shims.
+    pub fn invoke_canvas_method(
+        &self,
+        class_desc: &str,
+        method_name: &str,
+        canvas: &mut AndroidSurfaceCanvas,
+    ) -> Result<OatInvokeReport, &'static str> {
+        let (entry, _cls_meta, target) = self.resolve_verified_method(class_desc, method_name)?;
+        let mut vm = DalvikSandboxVm::with_canvas(&entry.dex, canvas);
+        if let Some(ctor) = entry
+            .dex
+            .loaded_methods
+            .iter()
+            .find(|m| m.class_desc == class_desc && m.name == "<init>")
+        {
+            let _ = vm.invoke_loaded_method(ctor, &[DalvikVal::ActivityThis], 0)?;
+        }
+        let args = if (target.access_flags & 0x0008) != 0 {
+            vec![DalvikVal::CanvasThis]
+        } else {
+            vec![DalvikVal::ActivityThis, DalvikVal::CanvasThis]
+        };
+        let ret = vm.invoke_loaded_method(target, &args, 0)?;
+        Ok(OatInvokeReport {
+            dex_location: entry.location.clone(),
+            class_descriptor: String::from(class_desc),
+            method_name: String::from(method_name),
+            instructions_executed: vm.steps,
+            return_value: ret.as_i32(),
+            activity_title: vm.activity_title,
+            stdout: vm.stdout,
+            logcat: vm.logcat,
+        })
+    }
+
+    fn resolve_verified_method<'a>(
+        &'a self,
+        class_desc: &str,
+        method_name: &str,
+    ) -> Result<(&'a OatDexEntry, &'a OatClassEntry, &'a DexLoadedMethod), &'static str> {
+        for entry in &self.dex_entries {
+            if let Some(cls) = entry
+                .classes
+                .iter()
+                .find(|c| c.class_descriptor == class_desc)
+            {
+                if cls.status < OatClassStatus::Verified {
+                    return Err("OAT class failed ART verification gate");
+                }
+                if let Some(m) = entry
+                    .dex
+                    .loaded_methods
+                    .iter()
+                    .find(|m| m.class_desc == class_desc && m.name == method_name)
+                {
+                    return Ok((entry, cls, m));
+                }
+            }
+        }
+        Err("OAT method not found in any verified OatDexFile")
+    }
+}
+
+fn extract_elf_64_oatdata_slice(raw: &[u8]) -> Result<&[u8], &'static str> {
+    if raw[4] != 2 || raw[5] != 1 {
+        return Err("ELF OAT container must be 64-bit little-endian");
+    }
+    let e_type = read_u16_le(raw, 16)?;
+    if e_type != 3 {
+        return Err("ELF OAT container must have e_type == ET_DYN (3)");
+    }
+    let phoff = read_u64_le(raw, 32)? as usize;
+    let phentsize = read_u16_le(raw, 54)? as usize;
+    let phnum = read_u16_le(raw, 56)? as usize;
+    if phentsize >= 56 && phnum <= 16 && phoff.checked_add(phnum * phentsize).map_or(false, |e| e <= raw.len()) {
+        for i in 0..phnum {
+            let p = phoff + i * phentsize;
+            let p_type = read_u32_le(raw, p)?;
+            let p_offset = read_u64_le(raw, p + 8)? as usize;
+            let p_filesz = read_u64_le(raw, p + 32)? as usize;
+            if p_type == 1
+                && p_filesz >= 36
+                && p_offset.checked_add(p_filesz).map_or(false, |e| e <= raw.len())
+            {
+                let sub = &raw[p_offset..p_offset + p_filesz];
+                if &sub[0..4] == b"oat\n" || &sub[0..4] == b"OAT\n" {
+                    return Ok(sub);
+                }
+            }
+        }
+    }
+    Err("ELF-64 OAT container missing PT_LOAD oatdata segment")
+}
+
+fn parse_oat_key_value_store(kv: &[u8]) -> Result<BTreeMap<String, String>, &'static str> {
+    let mut map = BTreeMap::new();
+    let mut pos = 0usize;
+    while pos < kv.len() {
+        let Some(k_end_rel) = kv[pos..].iter().position(|&b| b == 0) else {
+            return Err("OAT key-value store key missing NUL terminator");
+        };
+        let key = core::str::from_utf8(&kv[pos..pos + k_end_rel])
+            .map_err(|_| "OAT key-value store key invalid UTF-8")?;
+        pos += k_end_rel + 1;
+        if key.is_empty() && pos >= kv.len() {
+            break;
+        }
+        let Some(v_end_rel) = kv[pos..].iter().position(|&b| b == 0) else {
+            return Err("OAT key-value store value missing NUL terminator");
+        };
+        let val = core::str::from_utf8(&kv[pos..pos + v_end_rel])
+            .map_err(|_| "OAT key-value store value invalid UTF-8")?;
+        pos += v_end_rel + 1;
+        if !key.is_empty() {
+            map.insert(String::from(key), String::from(val));
+        }
+    }
+    Ok(map)
+}
+
+fn build_multiclass_art_dex(label: &str) -> Vec<u8> {
+    let helper_cls = "Lcom/wmos/art83/ArtHelper;";
+    let main_cls = "Lcom/wmos/art83/ArtMainActivity;";
+    let canvas_cls = "Landroid/graphics/Canvas;";
+
+    let mut db = DexBuilder::new();
+    db.add_str(label);
+    db.add_str("WMOS-ART83");
+    db.add_type("I");
+    db.add_type("V");
+    db.add_type("Ljava/lang/Object;");
+    db.add_type("Ljava/lang/String;");
+    db.add_type("Landroid/app/Activity;");
+    db.add_type("Landroid/util/Log;");
+    db.add_type(canvas_cls);
+    db.add_type(helper_cls);
+    db.add_type(main_cls);
+
+    db.add_method("Landroid/app/Activity;", "V", "V", "<init>");
+    db.add_method("Landroid/util/Log;", "ILL", "I", "i");
+    db.add_method(canvas_cls, "VI", "V", "drawColor");
+    db.add_method(canvas_cls, "VIIIIII", "V", "drawRoundRect");
+    db.add_method(canvas_cls, "VLIII", "V", "drawText");
+    db.add_method(helper_cls, "III", "I", "computeAccent");
+    db.add_method(main_cls, "V", "V", "<init>");
+    db.add_method(main_cls, "IL", "I", "onDraw");
+    db.finalize_tables();
+
+    let label_str = db.str_idx(label);
+    let tag_str = db.str_idx("WMOS-ART83");
+    let act_super_init = db.method_idx("Landroid/app/Activity;", "V", "V", "<init>");
+    let log_i = db.method_idx("Landroid/util/Log;", "ILL", "I", "i");
+    let cv_draw_color = db.method_idx(canvas_cls, "VI", "V", "drawColor");
+    let cv_draw_rrect = db.method_idx(canvas_cls, "VIIIIII", "V", "drawRoundRect");
+    let cv_draw_text = db.method_idx(canvas_cls, "VLIII", "V", "drawText");
+    let helper_compute = db.method_idx(helper_cls, "III", "I", "computeAccent");
+
+    // Class 0 (`ArtHelper`): static `computeAccent(int a, int b) -> (a + b) * 10`.
+    let helper_insns: [u16; 7] = [
+        0x0090, 0x0302, // add-int v0, v2, v3
+        0x0113, 0x000A, // const/16 v1, 10
+        0x0092, 0x0100, // mul-int v0, v0, v1
+        0x000F, // return v0
+    ];
+
+    // Class 1 (`ArtMainActivity`): `<init>()V`.
+    let ctor_insns: [u16; 4] = [0x1070, act_super_init, 0x0000, 0x000E];
+
+    // Class 1 (`ArtMainActivity`): `onDraw(Canvas) -> int` (10 regs: v8=this, v9=Canvas).
+    let ondraw_insns: Vec<u16> = vec![
+        0x5012, // const/4 v0, 5
+        0x3112, // const/4 v1, 3
+        0x2071, helper_compute, 0x0010, // invoke-static {v0, v1}, ArtHelper.computeAccent -> 80
+        0x000A, // move-result v0
+        0x0114, 0x2038, 0xFF10, // const v1, 0xFF102038
+        0x206E, cv_draw_color, 0x0019, // invoke-virtual {v9, v1}, Canvas.drawColor
+        0x9107, // move-object v1, v9
+        0x0213, 0x000C, // const/16 v2, 12 (left)
+        0x0313, 0x0018, // const/16 v3, 24 (top)
+        0x0413, 0x0094, // const/16 v4, 148 (right)
+        0x0513, 0x005C, // const/16 v5, 92 (bottom)
+        0x0613, 0x000A, // const/16 v6, 10 (radius)
+        0x0714, 0x40AF, 0xFF1E, // const v7, 0xFF1E40AF (card fill)
+        0x0774, cv_draw_rrect, 0x0001, // invoke-virtual/range {v1..v7}, Canvas.drawRoundRect
+        0x021A, label_str, // const-string v2, label
+        0x0313, 0x0018, // const/16 v3, 24 (x)
+        0x0413, 0x0034, // const/16 v4, 52 (y)
+        0x0514, 0xFAFC, 0xFFF8, // const v5, 0xFFF8FAFC (text color)
+        0x556E, cv_draw_text, 0x4329, // invoke-virtual {v9, v2, v3, v4, v5}, Canvas.drawText
+        0x011A, tag_str, // const-string v1, "WMOS-ART83"
+        0x2071, log_i, 0x0021, // invoke-static {v1, v2}, Log.i
+        0x00D8, 0x0300, // add-int/lit8 v0, v0, 3 -> 83
+        0x000F, // return v0
+    ];
+
+    let string_ids_off = DEX_HEADER_SIZE;
+    let type_ids_off = string_ids_off + db.strings.len() * 4;
+    let proto_ids_off = type_ids_off + db.types.len() * 4;
+    let field_ids_off = proto_ids_off + db.protos.len() * 12;
+    let method_ids_off = field_ids_off + db.fields.len() * 8;
+    let class_defs_off = method_ids_off + db.methods.len() * 8;
+    let data_off = align4(class_defs_off + 2 * 32);
+
+    let mut dex = vec![0u8; data_off];
+
+    let helper_code_off = dex.len() as u32;
+    emit_code_item(&mut dex, 4, 2, 0, &helper_insns);
+    align_vec4(&mut dex);
+    let ctor_code_off = dex.len() as u32;
+    emit_code_item(&mut dex, 1, 1, 1, &ctor_insns);
+    align_vec4(&mut dex);
+    let ondraw_code_off = dex.len() as u32;
+    emit_code_item(&mut dex, 10, 2, 7, &ondraw_insns);
+    align_vec4(&mut dex);
+
+    let strings_clone = db.strings.clone();
+    for (i, s) in strings_clone.iter().enumerate() {
+        let s_off = dex.len() as u32;
+        dex[string_ids_off + i * 4..string_ids_off + i * 4 + 4]
+            .copy_from_slice(&s_off.to_le_bytes());
+        let utf16_count = s.encode_utf16().count() as u32;
+        write_uleb128(&mut dex, utf16_count);
+        dex.extend_from_slice(s.as_bytes());
+        dex.push(0);
+    }
+
+    // Class 0 data (`ArtHelper`):
+    let helper_m_idx = helper_compute as u32;
+    let helper_class_data_off = dex.len() as u32;
+    write_uleb128(&mut dex, 0);
+    write_uleb128(&mut dex, 0);
+    write_uleb128(&mut dex, 1);
+    write_uleb128(&mut dex, 0);
+    write_uleb128(&mut dex, helper_m_idx);
+    write_uleb128(&mut dex, 0x0009); // ACC_PUBLIC | ACC_STATIC
+    write_uleb128(&mut dex, helper_code_off);
+
+    // Class 1 data (`ArtMainActivity`):
+    let m_ctor = db.method_idx(main_cls, "V", "V", "<init>") as u32;
+    let m_ondraw = db.method_idx(main_cls, "IL", "I", "onDraw") as u32;
+    let mut main_methods = [
+        (m_ctor, 0x10001u32, ctor_code_off),
+        (m_ondraw, 0x0001u32, ondraw_code_off),
+    ];
+    main_methods.sort_by_key(|x| x.0);
+    let main_class_data_off = dex.len() as u32;
+    write_uleb128(&mut dex, 0);
+    write_uleb128(&mut dex, 0);
+    write_uleb128(&mut dex, main_methods.len() as u32);
+    write_uleb128(&mut dex, 0);
+    let mut prev = 0u32;
+    for &(midx, flags, coff) in &main_methods {
+        write_uleb128(&mut dex, midx - prev);
+        write_uleb128(&mut dex, flags);
+        write_uleb128(&mut dex, coff);
+        prev = midx;
+    }
+    align_vec4(&mut dex);
+
+    for (i, t) in db.types.iter().enumerate() {
+        let sidx = db.str_idx(t) as u32;
+        dex[type_ids_off + i * 4..type_ids_off + i * 4 + 4].copy_from_slice(&sidx.to_le_bytes());
+    }
+    for (i, (shorty, ret)) in db.protos.iter().enumerate() {
+        let p = proto_ids_off + i * 12;
+        dex[p..p + 4].copy_from_slice(&(db.str_idx(shorty) as u32).to_le_bytes());
+        dex[p + 4..p + 8].copy_from_slice(&(db.type_idx(ret) as u32).to_le_bytes());
+        dex[p + 8..p + 12].copy_from_slice(&0u32.to_le_bytes());
+    }
+    for (i, (cls, shorty, ret, name)) in db.methods.iter().enumerate() {
+        let m = method_ids_off + i * 8;
+        dex[m..m + 2].copy_from_slice(&db.type_idx(cls).to_le_bytes());
+        dex[m + 2..m + 4].copy_from_slice(&db.proto_idx(shorty, ret).to_le_bytes());
+        dex[m + 4..m + 8].copy_from_slice(&(db.str_idx(name) as u32).to_le_bytes());
+    }
+
+    // Emit 2 `class_def_item` records.
+    let obj_idx = db.type_idx("Ljava/lang/Object;") as u32;
+    let act_super_idx = db.type_idx("Landroid/app/Activity;") as u32;
+    let helper_type_idx = db.type_idx(helper_cls) as u32;
+    let main_type_idx = db.type_idx(main_cls) as u32;
+
+    let c0 = class_defs_off;
+    dex[c0..c0 + 4].copy_from_slice(&helper_type_idx.to_le_bytes());
+    dex[c0 + 4..c0 + 8].copy_from_slice(&0x0001u32.to_le_bytes());
+    dex[c0 + 8..c0 + 12].copy_from_slice(&obj_idx.to_le_bytes());
+    dex[c0 + 16..c0 + 20].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    dex[c0 + 24..c0 + 28].copy_from_slice(&helper_class_data_off.to_le_bytes());
+
+    let c1 = class_defs_off + 32;
+    dex[c1..c1 + 4].copy_from_slice(&main_type_idx.to_le_bytes());
+    dex[c1 + 4..c1 + 8].copy_from_slice(&0x0001u32.to_le_bytes());
+    dex[c1 + 8..c1 + 12].copy_from_slice(&act_super_idx.to_le_bytes());
+    dex[c1 + 16..c1 + 20].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    dex[c1 + 24..c1 + 28].copy_from_slice(&main_class_data_off.to_le_bytes());
+
+    let file_size = dex.len() as u32;
+    let data_size = (dex.len() - data_off) as u32;
+    dex[0..8].copy_from_slice(b"dex\n038\0");
+    dex[32..36].copy_from_slice(&file_size.to_le_bytes());
+    dex[36..40].copy_from_slice(&(DEX_HEADER_SIZE as u32).to_le_bytes());
+    dex[40..44].copy_from_slice(&DEX_ENDIAN_CONSTANT.to_le_bytes());
+    dex[56..60].copy_from_slice(&(db.strings.len() as u32).to_le_bytes());
+    dex[60..64].copy_from_slice(&(string_ids_off as u32).to_le_bytes());
+    dex[64..68].copy_from_slice(&(db.types.len() as u32).to_le_bytes());
+    dex[68..72].copy_from_slice(&(type_ids_off as u32).to_le_bytes());
+    dex[72..76].copy_from_slice(&(db.protos.len() as u32).to_le_bytes());
+    dex[76..80].copy_from_slice(&(proto_ids_off as u32).to_le_bytes());
+    dex[80..84].copy_from_slice(&0u32.to_le_bytes());
+    dex[84..88].copy_from_slice(&0u32.to_le_bytes());
+    dex[88..92].copy_from_slice(&(db.methods.len() as u32).to_le_bytes());
+    dex[92..96].copy_from_slice(&(method_ids_off as u32).to_le_bytes());
+    dex[96..100].copy_from_slice(&2u32.to_le_bytes());
+    dex[100..104].copy_from_slice(&(class_defs_off as u32).to_le_bytes());
+    dex[104..108].copy_from_slice(&data_size.to_le_bytes());
+    dex[108..112].copy_from_slice(&(data_off as u32).to_le_bytes());
+
+    let digest = crate::crypto::sha256::digest(&dex[32..]);
+    dex[12..32].copy_from_slice(&digest[..20]);
+    let checksum = dex_adler32(&dex[12..]);
+    dex[8..12].copy_from_slice(&checksum.to_le_bytes());
+    dex
+}
+
+/// Builds a spec-accurate multi-class Android ART `.oat` (`oat\n088\0`) archive, optionally wrapped
+/// inside an ELF-64 `ET_DYN` shared object (`\x7FELF` + `PT_LOAD` `.rodata` `oatdata`).
+pub fn build_synthetic_multiclass_oat(
+    isa: OatInstructionSet,
+    wrap_in_elf_64: bool,
+    canvas_label: &str,
+) -> Vec<u8> {
+    let dex_bytes = build_multiclass_art_dex(canvas_label);
+    let parsed_dex = DexFile::parse(&dex_bytes).expect("synthetic multi-class DEX valid");
+
+    let kv_blob = b"compiler-filter\0speed-profile\0dex2oat-host\0WMOS-v83\0";
+    let mut oat = Vec::with_capacity(512 + dex_bytes.len());
+    oat.extend_from_slice(&OAT_MAGIC_LOWER);
+    oat.extend_from_slice(&OAT_VERSION_088);
+    oat.extend_from_slice(&0u32.to_le_bytes()); // Adler-32 slot [8..12]
+    oat.extend_from_slice(&(isa as u32).to_le_bytes());
+    oat.extend_from_slice(&0x0000_0003u32.to_le_bytes()); // instruction_set_features_bitmap
+    oat.extend_from_slice(&1u32.to_le_bytes()); // dex_file_count = 1
+    let oat_dex_off_pos = oat.len();
+    oat.extend_from_slice(&0u32.to_le_bytes()); // oat_dex_files_offset placeholder
+    let exec_off_pos = oat.len();
+    oat.extend_from_slice(&0u32.to_le_bytes()); // executable_offset placeholder
+    oat.extend_from_slice(&(kv_blob.len() as u32).to_le_bytes());
+    oat.extend_from_slice(kv_blob);
+    align_vec4(&mut oat);
+
+    let oat_dex_files_offset = oat.len() as u32;
+    oat[oat_dex_off_pos..oat_dex_off_pos + 4].copy_from_slice(&oat_dex_files_offset.to_le_bytes());
+
+    let loc = b"base.apk!classes.dex";
+    let loc_crc = zip_crc32(&dex_bytes);
+    oat.extend_from_slice(&(loc.len() as u32).to_le_bytes());
+    oat.extend_from_slice(loc);
+    let dex_meta_pos = oat.len();
+    oat.extend_from_slice(&loc_crc.to_le_bytes());
+    oat.extend_from_slice(&0u32.to_le_bytes()); // dex_offset placeholder
+    oat.extend_from_slice(&(dex_bytes.len() as u32).to_le_bytes());
+    oat.extend_from_slice(&(parsed_dex.class_count as u32).to_le_bytes());
+    oat.extend_from_slice(&0u32.to_le_bytes()); // classes_table_off placeholder
+    align_vec4(&mut oat);
+
+    // Emit OatClassEntry + quickened OatMethodEntry table for both classes.
+    let classes_table_off = oat.len() as u32;
+    let class_descs = [
+        "Lcom/wmos/art83/ArtHelper;",
+        "Lcom/wmos/art83/ArtMainActivity;",
+    ];
+    let mut quick_code_stub_off = 0x1000u32;
+    for cdesc in &class_descs {
+        let ctype_idx = parsed_dex
+            .types
+            .iter()
+            .position(|t| t == cdesc)
+            .unwrap_or(0) as u32;
+        let cls_methods: Vec<&DexLoadedMethod> = parsed_dex
+            .loaded_methods
+            .iter()
+            .filter(|m| m.class_desc == *cdesc)
+            .collect();
+        oat.extend_from_slice(&ctype_idx.to_le_bytes());
+        oat.extend_from_slice(&(OatClassStatus::Initialized as i16 as u16).to_le_bytes());
+        oat.extend_from_slice(&0u16.to_le_bytes()); // kOatClassAllCompiled
+        oat.extend_from_slice(&(cls_methods.len() as u32).to_le_bytes());
+        for m in cls_methods {
+            oat.extend_from_slice(&(m.method_idx as u32).to_le_bytes());
+            oat.extend_from_slice(&quick_code_stub_off.to_le_bytes());
+            oat.extend_from_slice(&1u32.to_le_bytes()); // quickened = true
+            quick_code_stub_off += 0x40;
+        }
+    }
+    align_vec4(&mut oat);
+
+    let dex_offset = oat.len() as u32;
+    oat.extend_from_slice(&dex_bytes);
+    align_vec4(&mut oat);
+
+    let executable_offset = oat.len() as u32;
+    // Tiny quickened native trampoline marker at `.text` / `oatexec`.
+    oat.extend_from_slice(&[0xC3, 0x90, 0x90, 0x90]);
+
+    oat[dex_meta_pos + 4..dex_meta_pos + 8].copy_from_slice(&dex_offset.to_le_bytes());
+    oat[dex_meta_pos + 16..dex_meta_pos + 20].copy_from_slice(&classes_table_off.to_le_bytes());
+    oat[exec_off_pos..exec_off_pos + 4].copy_from_slice(&executable_offset.to_le_bytes());
+
+    let oat_adler = dex_adler32(&oat[12..]);
+    oat[8..12].copy_from_slice(&oat_adler.to_le_bytes());
+
+    if !wrap_in_elf_64 {
+        return oat;
+    }
+
+    // Wrap `oat` inside a minimal 64-bit little-endian ELF `ET_DYN` shared object (`oatdata` at 0x100).
+    let oat_file_off = 0x100usize;
+    let mut elf = vec![0u8; oat_file_off + oat.len()];
+    elf[0..4].copy_from_slice(b"\x7FELF");
+    elf[4] = 2; // ELFCLASS64
+    elf[5] = 1; // ELFDATA2LSB
+    elf[6] = 1; // EV_CURRENT
+    let e_machine: u16 = match isa {
+        OatInstructionSet::Arm64 => 183, // EM_AARCH64
+        _ => 62,                         // EM_X86_64
+    };
+    write_le16(&mut elf, 16, 3); // ET_DYN
+    write_le16(&mut elf, 18, e_machine);
+    write_le32(&mut elf, 20, 1); // EV_CURRENT
+    write_le64(&mut elf, 32, 64); // e_phoff = 64
+    write_le16(&mut elf, 52, 64); // e_ehsize = 64
+    write_le16(&mut elf, 54, 56); // e_phentsize = 56
+    write_le16(&mut elf, 56, 1); // e_phnum = 1
+
+    // Program Header #0: PT_LOAD (1) mapping `oat` at file offset `0x100`.
+    write_le32(&mut elf, 64, 1); // PT_LOAD
+    write_le32(&mut elf, 68, 5); // PF_R | PF_X
+    write_le64(&mut elf, 72, oat_file_off as u64);
+    write_le64(&mut elf, 80, 0x1000);
+    write_le64(&mut elf, 88, 0x1000);
+    write_le64(&mut elf, 96, oat.len() as u64);
+    write_le64(&mut elf, 104, oat.len() as u64);
+    write_le64(&mut elf, 112, 0x1000);
+    elf[oat_file_off..].copy_from_slice(&oat);
+    elf
+}
+
+// ----------------------------------------------------------------------------
+// `/dev/binder` 4-Byte-Aligned `BinderParcel` & System Service IPC Bus
+// ----------------------------------------------------------------------------
+
+/// Authentic 4-byte-aligned little-endian Android `Parcel` serializer/deserializer for `/dev/binder`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BinderParcel {
+    data: Vec<u8>,
+    read_pos: usize,
+}
+
+impl BinderParcel {
+    /// Creates an empty `BinderParcel`.
+    pub fn new() -> Self {
+        Self {
+            data: Vec::new(),
+            read_pos: 0,
+        }
+    }
+
+    /// Wraps an existing byte buffer as a readable `BinderParcel`.
+    pub fn from_bytes(data: Vec<u8>) -> Self {
+        Self { data, read_pos: 0 }
+    }
+
+    /// Resets the read cursor to byte `0`.
+    pub fn rewind(&mut self) {
+        self.read_pos = 0;
+    }
+
+    /// Returns the serialized byte length (always a multiple of 4).
+    pub fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// Returns `true` when the parcel contains zero bytes.
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    /// Returns the underlying serialized parcel bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Appends a 32-bit signed integer in little-endian byte order.
+    pub fn write_i32(&mut self, val: i32) {
+        align_vec4(&mut self.data);
+        self.data.extend_from_slice(&val.to_le_bytes());
+    }
+
+    /// Reads a 4-byte-aligned 32-bit signed integer in little-endian byte order.
+    pub fn read_i32(&mut self) -> Result<i32, &'static str> {
+        self.read_pos = align4(self.read_pos);
+        let v = read_u32_le(&self.data, self.read_pos)? as i32;
+        self.read_pos += 4;
+        Ok(v)
+    }
+
+    /// Appends a 32-bit unsigned integer in little-endian byte order.
+    pub fn write_u32(&mut self, val: u32) {
+        self.write_i32(val as i32);
+    }
+
+    /// Reads a 32-bit unsigned integer in little-endian byte order.
+    pub fn read_u32(&mut self) -> Result<u32, &'static str> {
+        Ok(self.read_i32()? as u32)
+    }
+
+    /// Writes an Android UTF-16LE `String16` (`i32` code-unit length + UTF-16LE units + `0x0000` + 4-byte padding).
+    pub fn write_string16(&mut self, s: &str) {
+        let units: Vec<u16> = s.encode_utf16().collect();
+        self.write_i32(units.len() as i32);
+        for u in units {
+            self.data.extend_from_slice(&u.to_le_bytes());
+        }
+        self.data.extend_from_slice(&0u16.to_le_bytes());
+        align_vec4(&mut self.data);
+    }
+
+    /// Reads an Android UTF-16LE `String16` and advances the cursor to the next 4-byte boundary.
+    pub fn read_string16(&mut self) -> Result<String, &'static str> {
+        let len_i32 = self.read_i32()?;
+        if len_i32 < 0 {
+            return Ok(String::new());
+        }
+        let unit_count = len_i32 as usize;
+        if unit_count > 4096 {
+            return Err("BinderParcel String16 exceeds 4096 UTF-16 units");
+        }
+        let byte_span = (unit_count + 1)
+            .checked_mul(2)
+            .ok_or("BinderParcel String16 byte span overflow")?;
+        if self
+            .read_pos
+            .checked_add(byte_span)
+            .map_or(true, |e| e > self.data.len())
+        {
+            return Err("BinderParcel String16 payload truncated");
+        }
+        let mut units = Vec::with_capacity(unit_count);
+        for i in 0..unit_count {
+            units.push(read_u16_le(&self.data, self.read_pos + i * 2)?);
+        }
+        let nul_term = read_u16_le(&self.data, self.read_pos + unit_count * 2)?;
+        if nul_term != 0 {
+            return Err("BinderParcel String16 missing UTF-16 NUL terminator");
+        }
+        self.read_pos = align4(self.read_pos + byte_span);
+        let mut out = String::with_capacity(unit_count);
+        for decoded in char::decode_utf16(units) {
+            out.push(decoded.unwrap_or('\u{FFFD}'));
+        }
+        Ok(out)
+    }
+
+    /// Writes an Android RPC interface token (strict-mode policy `i32` + UTF-16LE interface descriptor).
+    pub fn write_interface_token(&mut self, descriptor: &str) {
+        self.write_i32(BINDER_STRICT_MODE_POLICY);
+        self.write_string16(descriptor);
+    }
+
+    /// Reads an Android RPC interface token and returns its interface descriptor string.
+    pub fn read_interface_token(&mut self) -> Result<String, &'static str> {
+        let _policy = self.read_i32()?;
+        self.read_string16()
+    }
+
+    fn enforce_interface(&mut self, expected: &str) -> Result<(), &'static str> {
+        let actual = self.read_interface_token()?;
+        if actual == expected {
+            Ok(())
+        } else {
+            Err("BinderParcel interface descriptor mismatch")
+        }
+    }
+}
+
+/// Reply envelope produced by [`BinderIpcBus::transact`] (`/dev/binder` `BC_TRANSACTION` -> `BR_REPLY`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BinderTransactionReply {
+    pub return_protocol: Vec<u32>,
+    pub status: i32,
+    pub reply: BinderParcel,
+}
+
+#[derive(Clone, Debug)]
+struct BinderServiceEndpoint {
+    handle: u32,
+    name: String,
+    descriptor: String,
+}
+
+/// Record of an Android Activity task launched through `IActivityManager` over `/dev/binder`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BinderActivityTask {
+    pub task_id: i32,
+    pub package_name: String,
+    pub component_name: String,
+    pub last_result_code: Option<i32>,
+}
+
+/// `/dev/binder` IPC bus hosting context manager `0` (`android.os.IServiceManager`) and Android
+/// system services (`"activity"`, `"window"`, `"package"`, and `"SurfaceFlinger"`).
+pub struct BinderIpcBus {
+    services: BTreeMap<String, BinderServiceEndpoint>,
+    next_handle: u32,
+    tasks: Vec<BinderActivityTask>,
+    next_task_id: i32,
+    display_width: i32,
+    display_height: i32,
+    display_density_dpi: i32,
+    packages: BTreeMap<String, (String, i32)>,
+    surfaces: BTreeMap<u32, (String, AndroidSurfaceCanvas, u64)>,
+    next_surface_id: u32,
+    transactions_completed: u64,
+}
+
+impl BinderIpcBus {
+    /// Initializes `/dev/binder` with handle `0` (`IServiceManager`) and the 4 core Android system services.
+    pub fn new() -> Self {
+        let mut bus = Self {
+            services: BTreeMap::new(),
+            next_handle: 1,
+            tasks: Vec::new(),
+            next_task_id: 100,
+            display_width: 1080,
+            display_height: 2400,
+            display_density_dpi: 420,
+            packages: BTreeMap::new(),
+            surfaces: BTreeMap::new(),
+            next_surface_id: 1,
+            transactions_completed: 0,
+        };
+        bus.register_builtin("activity", "android.app.IActivityManager");
+        bus.register_builtin("window", "android.view.IWindowManager");
+        bus.register_builtin("package", "android.content.pm.IPackageManager");
+        bus.register_builtin("SurfaceFlinger", "android.ui.ISurfaceComposer");
+        bus.packages.insert(
+            String::from("com.wmos.art83"),
+            (String::from("83.0.0"), 8300),
+        );
+        bus.packages.insert(
+            String::from("com.wmos.sandbox"),
+            (String::from("1.0.0"), 100),
+        );
+        bus
+    }
+
+    fn register_builtin(&mut self, name: &str, descriptor: &str) -> u32 {
+        let h = self.next_handle;
+        self.next_handle += 1;
+        self.services.insert(
+            String::from(name),
+            BinderServiceEndpoint {
+                handle: h,
+                name: String::from(name),
+                descriptor: String::from(descriptor),
+            },
+        );
+        h
+    }
+
+    /// Executes a `/dev/binder` `BC_TRANSACTION` command against `target_handle` and returns
+    /// `[BR_TRANSACTION_COMPLETE, BR_REPLY]` plus the rewound reply [`BinderParcel`].
+    pub fn transact(
+        &mut self,
+        command: u32,
+        target_handle: u32,
+        code: u32,
+        _flags: u32,
+        data: &BinderParcel,
+    ) -> Result<BinderTransactionReply, &'static str> {
+        if command != BC_TRANSACTION {
+            return Err("Binder driver expected BC_TRANSACTION command");
+        }
+        let mut req = BinderParcel::from_bytes(data.as_bytes().to_vec());
+        let mut reply = BinderParcel::new();
+
+        if target_handle == BINDER_CONTEXT_MGR_HANDLE {
+            req.enforce_interface("android.os.IServiceManager")?;
+            match code {
+                SVC_MGR_GET_SERVICE | SVC_MGR_CHECK_SERVICE => {
+                    let svc_name = req.read_string16()?;
+                    let handle = self
+                        .services
+                        .get(&svc_name)
+                        .map(|ep| ep.handle)
+                        .unwrap_or(0);
+                    reply.write_i32(0); // Binder status OK
+                    reply.write_u32(handle);
+                }
+                SVC_MGR_ADD_SERVICE => {
+                    let svc_name = req.read_string16()?;
+                    let descriptor = req.read_string16()?;
+                    if svc_name.is_empty() || descriptor.is_empty() {
+                        return Err("IServiceManager::addService empty name or descriptor");
+                    }
+                    let handle = if let Some(existing) = self.services.get(&svc_name) {
+                        existing.handle
+                    } else {
+                        self.register_builtin(&svc_name, &descriptor)
+                    };
+                    reply.write_i32(0);
+                    reply.write_u32(handle);
+                }
+                _ => return Err("IServiceManager unsupported transaction code"),
+            }
+        } else {
+            let Some(svc_name) = self
+                .services
+                .values()
+                .find(|ep| ep.handle == target_handle)
+                .map(|ep| {
+                    let _ = (&ep.name, &ep.descriptor);
+                    ep.name.clone()
+                })
+            else {
+                return Ok(BinderTransactionReply {
+                    return_protocol: vec![BR_TRANSACTION_COMPLETE, BR_DEAD_REPLY],
+                    status: -32,
+                    reply,
+                });
+            };
+
+            match svc_name.as_str() {
+                "activity" => {
+                    req.enforce_interface("android.app.IActivityManager")?;
+                    match code {
+                        AMS_START_ACTIVITY => {
+                            let pkg = req.read_string16()?;
+                            let comp = req.read_string16()?;
+                            let task_id = self.next_task_id;
+                            self.next_task_id += 1;
+                            self.tasks.push(BinderActivityTask {
+                                task_id,
+                                package_name: pkg.clone(),
+                                component_name: comp,
+                                last_result_code: None,
+                            });
+                            self.packages
+                                .entry(pkg)
+                                .or_insert_with(|| (String::from("1.0.0"), 1));
+                            reply.write_i32(0); // Binder status OK
+                            reply.write_i32(task_id);
+                        }
+                        AMS_PUBLISH_ACTIVITY_RESULT => {
+                            let task_id = req.read_i32()?;
+                            let result_code = req.read_i32()?;
+                            if let Some(t) = self.tasks.iter_mut().find(|t| t.task_id == task_id) {
+                                t.last_result_code = Some(result_code);
+                                reply.write_i32(0);
+                                reply.write_i32(1);
+                            } else {
+                                reply.write_i32(0);
+                                reply.write_i32(0);
+                            }
+                        }
+                        _ => return Err("IActivityManager unsupported transaction code"),
+                    }
+                }
+                "window" => {
+                    req.enforce_interface("android.view.IWindowManager")?;
+                    match code {
+                        WMS_RELAYOUT_WINDOW => {
+                            let _win_name = req.read_string16()?;
+                            let req_w = req.read_i32()?.clamp(32, 4096);
+                            let req_h = req.read_i32()?.clamp(32, 4096);
+                            reply.write_i32(0);
+                            reply.write_i32(req_w);
+                            reply.write_i32(req_h);
+                        }
+                        WMS_GET_DISPLAY_METRICS => {
+                            reply.write_i32(0);
+                            reply.write_i32(self.display_width);
+                            reply.write_i32(self.display_height);
+                            reply.write_i32(self.display_density_dpi);
+                        }
+                        _ => return Err("IWindowManager unsupported transaction code"),
+                    }
+                }
+                "package" => {
+                    req.enforce_interface("android.content.pm.IPackageManager")?;
+                    match code {
+                        PMS_GET_PACKAGE_INFO => {
+                            let pkg = req.read_string16()?;
+                            let _flags = req.read_i32()?;
+                            if let Some((ver_name, ver_code)) = self.packages.get(&pkg) {
+                                reply.write_i32(0);
+                                reply.write_i32(1); // present = 1
+                                reply.write_string16(ver_name);
+                                reply.write_i32(*ver_code);
+                            } else {
+                                reply.write_i32(0);
+                                reply.write_i32(0); // not installed
+                            }
+                        }
+                        _ => return Err("IPackageManager unsupported transaction code"),
+                    }
+                }
+                "SurfaceFlinger" => {
+                    req.enforce_interface("android.ui.ISurfaceComposer")?;
+                    match code {
+                        SF_CREATE_SURFACE => {
+                            let layer_name = req.read_string16()?;
+                            let w = req.read_i32()? as u32;
+                            let h = req.read_i32()? as u32;
+                            let canvas = AndroidSurfaceCanvas::new(w, h, true)?;
+                            let sid = self.next_surface_id;
+                            self.next_surface_id += 1;
+                            self.surfaces.insert(sid, (layer_name, canvas, 0));
+                            reply.write_i32(0);
+                            reply.write_u32(sid);
+                        }
+                        SF_COMMIT_TRANSACTION => {
+                            let sid = req.read_u32()?;
+                            let Some((_, cv, frame_no)) = self.surfaces.get_mut(&sid) else {
+                                return Err("SurfaceFlinger commitTransaction unknown surface_id");
+                            };
+                            cv.stamp_system_chrome();
+                            *frame_no += 1;
+                            reply.write_i32(0);
+                            reply.write_u32(*frame_no as u32);
+                        }
+                        _ => return Err("ISurfaceComposer unsupported transaction code"),
+                    }
+                }
+                _ => {
+                    let expected = self
+                        .services
+                        .get(&svc_name)
+                        .map(|ep| ep.descriptor.clone())
+                        .unwrap_or_default();
+                    req.enforce_interface(&expected)?;
+                    reply.write_i32(0);
+                    reply.write_u32(code);
+                }
+            }
+        }
+
+        self.transactions_completed += 1;
+        reply.rewind();
+        let status = reply.read_i32()?;
+        reply.rewind();
+        Ok(BinderTransactionReply {
+            return_protocol: vec![BR_TRANSACTION_COMPLETE, BR_REPLY],
+            status,
+            reply,
+        })
+    }
+
+    /// Borrows a mutable `SurfaceFlinger` [`AndroidSurfaceCanvas`] layer allocated via `SF_CREATE_SURFACE`.
+    pub fn surface_canvas_mut(&mut self, surface_id: u32) -> Option<&mut AndroidSurfaceCanvas> {
+        self.surfaces.get_mut(&surface_id).map(|(_, cv, _)| cv)
+    }
+
+    /// Borrows a read-only `SurfaceFlinger` [`AndroidSurfaceCanvas`] layer allocated via `SF_CREATE_SURFACE`.
+    pub fn surface_canvas(&self, surface_id: u32) -> Option<&AndroidSurfaceCanvas> {
+        self.surfaces.get(&surface_id).map(|(_, cv, _)| cv)
+    }
+
+    /// Returns total completed `/dev/binder` transactions.
+    pub fn transactions_completed(&self) -> u64 {
+        self.transactions_completed
+    }
+
+    /// Returns active Activity tasks launched via `IActivityManager`.
+    pub fn activity_tasks(&self) -> &[BinderActivityTask] {
+        &self.tasks
+    }
+}
+
+// ----------------------------------------------------------------------------
+// `SurfaceFlinger` & `android.graphics.Canvas` Renderer (`AndroidSurfaceCanvas`)
+// ----------------------------------------------------------------------------
+
+/// Offscreen `ARGB8888` Android Activity surface & `android.graphics.Canvas` rasterizer
+/// with status bar, gesture navigation bar, anti-aliased rounded rectangles, lines, and 8x8 glyphs.
+#[derive(Clone, Debug)]
+pub struct AndroidSurfaceCanvas {
+    width: u32,
+    height: u32,
+    status_bar_h: u32,
+    nav_bar_h: u32,
+    system_chrome: bool,
+    pixels: Vec<u32>,
+}
+
+impl AndroidSurfaceCanvas {
+    /// Allocates an `ARGB8888` `SurfaceFlinger` layer of size `width x height`.
+    pub fn new(width: u32, height: u32, system_chrome: bool) -> Result<Self, &'static str> {
+        if width < 16 || height < 16 || width > 2048 || height > 2048 {
+            return Err("SurfaceFlinger layer dimensions outside 16..=2048 bounds");
+        }
+        let (status_bar_h, nav_bar_h) = if system_chrome && height >= 48 {
+            (14u32, 14u32)
+        } else {
+            (0u32, 0u32)
+        };
+        let mut s = Self {
+            width,
+            height,
+            status_bar_h,
+            nav_bar_h,
+            system_chrome,
+            pixels: vec![0xFF0B_1120; (width as usize) * (height as usize)],
+        };
+        s.stamp_system_chrome();
+        Ok(s)
+    }
+
+    /// Returns `(width, height)` in pixels.
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Returns `(status_bar_height, nav_bar_height)` in pixels.
+    pub fn system_bar_heights(&self) -> (u32, u32) {
+        (self.status_bar_h, self.nav_bar_h)
+    }
+
+    /// Returns the `ARGB8888` pixel buffer slice.
+    pub fn pixels(&self) -> &[u32] {
+        &self.pixels
+    }
+
+    /// Samples a single `ARGB8888` pixel at `(x, y)`.
+    pub fn pixel_at(&self, x: u32, y: u32) -> Option<u32> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        self.pixels
+            .get((y as usize) * (self.width as usize) + (x as usize))
+            .copied()
+    }
+
+    fn content_vertical_bounds(&self) -> (i32, i32) {
+        (
+            self.status_bar_h as i32,
+            (self.height.saturating_sub(self.nav_bar_h)) as i32,
+        )
+    }
+
+    /// Renders Android status bar (clock + signal/battery indicators) and bottom navigation pill chrome.
+    pub fn stamp_system_chrome(&mut self) {
+        if !self.system_chrome {
+            return;
+        }
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let sb_h = (self.status_bar_h as usize).min(h);
+        let nb_h = (self.nav_bar_h as usize).min(h);
+
+        // Top Android status bar (`0..sb_h`).
+        for py in 0..sb_h {
+            for px in 0..w {
+                self.pixels[py * w + px] = 0xFF09_0F1D;
+            }
+        }
+        if sb_h >= 10 && w >= 64 {
+            rasterize_text_8x8(
+                &mut self.pixels,
+                self.width,
+                self.height,
+                4,
+                ((sb_h - 8) / 2) as i32,
+                (w - 24) as i32,
+                sb_h as i32,
+                "12:00",
+                0xFFE2_E8F0,
+                None,
+            );
+            // Battery pill at top-right.
+            let bx0 = w.saturating_sub(18);
+            let bx1 = w.saturating_sub(6);
+            let by0 = (sb_h.saturating_sub(6)) / 2;
+            for py in by0..(by0 + 6).min(sb_h) {
+                for px in bx0..bx1 {
+                    self.pixels[py * w + px] = 0xFF22_C55E;
+                }
+            }
+        }
+
+        // Bottom Android gesture navigation bar (`h - nb_h..h`).
+        let nav_y0 = h.saturating_sub(nb_h);
+        for py in nav_y0..h {
+            for px in 0..w {
+                self.pixels[py * w + px] = 0xFF06_0A14;
+            }
+        }
+        if nb_h >= 6 && w >= 40 {
+            let pill_w = (w / 3).clamp(24, 72);
+            let pill_x0 = (w - pill_w) / 2;
+            let pill_y0 = nav_y0 + (nb_h.saturating_sub(3)) / 2;
+            for py in pill_y0..(pill_y0 + 3).min(h) {
+                for px in pill_x0..(pill_x0 + pill_w).min(w) {
+                    self.pixels[py * w + px] = 0xFFF1_F5F9;
+                }
+            }
+        }
+    }
+
+    /// `android.graphics.Canvas.drawColor`: fills the Activity content surface with `color_argb`.
+    pub fn draw_color(&mut self, color_argb: u32) {
+        let (cy0, cy1) = self.content_vertical_bounds();
+        let w = self.width as usize;
+        for py in (cy0.max(0) as usize)..(cy1.max(0) as usize).min(self.height as usize) {
+            for px in 0..w {
+                let idx = py * w + px;
+                self.pixels[idx] = blend_argb8888(self.pixels[idx], color_argb);
+            }
+        }
+        self.stamp_system_chrome();
+    }
+
+    /// `android.graphics.Canvas.drawRect`: fills `[left..right, top..bottom]` clipped to Activity bounds.
+    pub fn draw_rect(&mut self, left: i32, top: i32, right: i32, bottom: i32, color_argb: u32) {
+        let (cy0, cy1) = self.content_vertical_bounds();
+        let x0 = left.max(0).min(self.width as i32) as usize;
+        let x1 = right.max(0).min(self.width as i32) as usize;
+        let y0 = top.max(cy0).min(cy1) as usize;
+        let y1 = bottom.max(cy0).min(cy1) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let w = self.width as usize;
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let idx = py * w + px;
+                self.pixels[idx] = blend_argb8888(self.pixels[idx], color_argb);
+            }
+        }
+    }
+
+    /// `android.graphics.Canvas.drawRoundRect`: renders a rounded rectangle with pure-integer 4x4
+    /// supersampled anti-aliased and clipped corner radii.
+    pub fn draw_round_rect(
+        &mut self,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        radius: i32,
+        color_argb: u32,
+    ) {
+        if left >= right || top >= bottom {
+            return;
+        }
+        let max_r = ((right - left) / 2).min((bottom - top) / 2);
+        let r = radius.clamp(0, max_r);
+        if r == 0 {
+            self.draw_rect(left, top, right, bottom, color_argb);
+            return;
+        }
+
+        let (cy0, cy1) = self.content_vertical_bounds();
+        let x0 = left.max(0).min(self.width as i32);
+        let x1 = right.max(0).min(self.width as i32);
+        let y0 = top.max(cy0).min(cy1);
+        let y1 = bottom.max(cy0).min(cy1);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+
+        let base_a = (color_argb >> 24) & 0xFF;
+        let rgb_only = color_argb & 0x00FF_FFFF;
+        let r8 = r * 8;
+        let r8_sq = (r8 as i64) * (r8 as i64);
+        let inner_l = left + r;
+        let inner_r = right - r;
+        let inner_t = top + r;
+        let inner_b = bottom - r;
+        let stride = self.width as usize;
+
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let in_corner_x = px < inner_l || px >= inner_r;
+                let in_corner_y = py < inner_t || py >= inner_b;
+                let coverage_16 = if in_corner_x && in_corner_y {
+                    // Center of quarter-circle in 8x subpixel integer coordinates.
+                    let cx8 = if px < inner_l {
+                        inner_l * 8
+                    } else {
+                        inner_r * 8
+                    };
+                    let cy8 = if py < inner_t {
+                        inner_t * 8
+                    } else {
+                        inner_b * 8
+                    };
+                    let mut hits = 0u32;
+                    for sy in 0..4i32 {
+                        let sample_y8 = py * 8 + sy * 2 + 1;
+                        let dy = (sample_y8 - cy8) as i64;
+                        let dy_sq = dy * dy;
+                        for sx in 0..4i32 {
+                            let sample_x8 = px * 8 + sx * 2 + 1;
+                            let dx = (sample_x8 - cx8) as i64;
+                            if dx * dx + dy_sq <= r8_sq {
+                                hits += 1;
+                            }
+                        }
+                    }
+                    hits
+                } else {
+                    16
+                };
+
+                if coverage_16 > 0 {
+                    let eff_a = (base_a * coverage_16 + 8) / 16;
+                    let src = (eff_a << 24) | rgb_only;
+                    let idx = (py as usize) * stride + (px as usize);
+                    self.pixels[idx] = blend_argb8888(self.pixels[idx], src);
+                }
+            }
+        }
+    }
+
+    /// `android.graphics.Canvas.drawLine`: renders a 1px integer Bresenham line clipped to Activity bounds.
+    pub fn draw_line(&mut self, mut x0: i32, mut y0: i32, x1: i32, y1: i32, color_argb: u32) {
+        let (cy0, cy1) = self.content_vertical_bounds();
+        let w = self.width as i32;
+        let stride = self.width as usize;
+        let dx = (x1 - x0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let dy = -(y1 - y0).abs();
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+        let mut guard = 0usize;
+
+        while guard < 8192 {
+            if x0 >= 0 && x0 < w && y0 >= cy0 && y0 < cy1 {
+                let idx = (y0 as usize) * stride + (x0 as usize);
+                self.pixels[idx] = blend_argb8888(self.pixels[idx], color_argb);
+            }
+            if x0 == x1 && y0 == y1 {
+                break;
+            }
+            let e2 = err * 2;
+            if e2 >= dy {
+                err += dy;
+                x0 += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y0 += sy;
+            }
+            guard += 1;
+        }
+    }
+
+    /// `android.graphics.Canvas.drawText`: renders crisp 8x8 ASCII glyphs into the Activity surface.
+    pub fn draw_text(&mut self, text: &str, x: i32, y: i32, color_argb: u32) {
+        let (cy0, cy1) = self.content_vertical_bounds();
+        let draw_y = y.max(cy0);
+        rasterize_text_8x8(
+            &mut self.pixels,
+            self.width,
+            self.height,
+            x,
+            draw_y,
+            self.width as i32,
+            cy1,
+            text,
+            color_argb,
+            None,
+        );
+    }
+}
+
+// ============================================================================
+// Part E: Wave 3 (`v83.0.0`) Deep Win64 Wine + Android ART/Binder Self-Test
+// ============================================================================
+
+/// Boot self-test (`v83.0.0` Wave 3 Pillar 5B) verifying:
+/// 1. `Wine64Subsystem`: `GS:[0x30]` TEB / `GS:[0x60]` PEB + 7-DLL `PEB_LDR_DATA` + TLS,
+///    `ntdll.dll` Heap/File/QPC, `advapi32.dll` Registry (`HKCU\Software\WMOS\Wine64` + `system.reg`),
+///    `user32.dll` + `gdi32.dll` 160x120 window chrome + `FillRect` + `TextOutA("WMOS Wine64")` + `BitBlt`,
+///    and `d3d11.dll` + `dxgi.dll` Q16.16 `ClearRenderTargetView` + `Draw` triangle + `Present`.
+/// 2. Android ART `.oat` (`oat\n088\0` + 2-class embedded DEX), `/dev/binder` `BinderParcel` &
+///    `BinderIpcBus` (`IServiceManager`, `IActivityManager`, `IWindowManager`, `IPackageManager`,
+///    `SurfaceFlinger`), and `AndroidSurfaceCanvas` (`drawColor`, `drawRoundRect`, `drawText("WMOS ART83")`).
+pub fn wine64_art_binder_v83_selftest() -> bool {
+    // ------------------------------------------------------------------------
+    // Test 1: Deep Win64 Wine Multi-DLL Subsystem (`Wine64Subsystem`)
+    // ------------------------------------------------------------------------
+    let img_base = 0x0001_4000_0000u64;
+    let mut wine = Wine64Subsystem::new(0x1040, 0x1044, img_base, "C:\\app\\wmos_wine64.exe");
+
+    // 1a. Verify 64-bit TEB (`GS:` offsets) & PEB + 7-DLL `PEB_LDR_DATA` + TLS slots.
+    if wine.read_gs_qword(0x00) != Ok(u64::MAX) {
+        return false;
+    }
+    let Ok(stack_base) = wine.read_gs_qword(0x08) else {
+        return false;
+    };
+    let Ok(stack_limit) = wine.read_gs_qword(0x10) else {
+        return false;
+    };
+    if stack_base <= stack_limit
+        || wine.read_gs_qword(0x30) != Ok(WIN64_TEB_LINEAR_BASE)
+        || wine.read_gs_qword(0x40) != Ok(0x1040)
+        || wine.read_gs_qword(0x48) != Ok(0x1044)
+        || wine.read_gs_qword(0x60) != Ok(WIN64_PEB_LINEAR_BASE)
+    {
+        return false;
+    }
+    if wine.teb_peb.read_peb_qword(0x10) != Ok(img_base)
+        || wine.teb_peb.read_peb_qword(0x18) != Ok(WIN64_LDR_LINEAR_BASE)
+        || wine.teb_peb.read_peb_qword(0x20) != Ok(WIN64_PROC_PARAMS_BASE)
+        || wine.teb_peb.read_peb_qword(0x30) != Ok(WIN64_DEFAULT_HEAP_BASE)
+    {
+        return false;
+    }
+    let expected_dlls = [
+        "ntdll.dll",
+        "kernel32.dll",
+        "advapi32.dll",
+        "user32.dll",
+        "gdi32.dll",
+        "d3d11.dll",
+        "dxgi.dll",
+    ];
+    let mods = wine.teb_peb.loaded_modules();
+    if mods.len() != 7 {
+        return false;
+    }
+    for (m, &exp) in mods.iter().zip(expected_dlls.iter()) {
+        if m.name != exp || m.base_address == 0 || m.size_of_image == 0 || m.entry_va <= m.base_address
+        {
+            return false;
+        }
+    }
+    // Verify PEB_LDR_DATA doubly-linked list pointer via virtual qword reader.
+    let Ok(first_ldr_va) = wine.teb_peb.read_virtual_qword(WIN64_LDR_LINEAR_BASE + 0x10) else {
+        return false;
+    };
+    if wine.teb_peb.read_virtual_qword(first_ldr_va + 0x30) != Ok(mods[0].base_address) {
+        return false;
+    }
+    if wine.teb_peb.command_line() != "C:\\app\\wmos_wine64.exe"
+        || !wine
+            .teb_peb
+            .environment_entries()
+            .iter()
+            .any(|e| e == "SystemRoot=C:\\Windows")
+    {
+        return false;
+    }
+
+    let tls_slot = wine.tls_alloc();
+    if tls_slot == TLS_OUT_OF_INDEXES
+        || !wine.tls_set_value(tls_slot, 0xCAFE_BABE_8300_0001)
+        || wine.tls_get_value(tls_slot) != 0xCAFE_BABE_8300_0001
+        || wine.read_gs_qword(WIN64_TLS_SLOTS_OFFSET + (tls_slot as usize) * 8)
+            != Ok(0xCAFE_BABE_8300_0001)
+    {
+        return false;
+    }
+    let _ = wine.write_gs_qword(WIN64_TLS_SLOTS_OFFSET + (tls_slot as usize) * 8, 0x1234_5678);
+    if wine.tls_get_value(tls_slot) != 0x1234_5678 || !wine.tls_free(tls_slot) {
+        return false;
+    }
+    wine.teb_peb.set_last_error(42);
+    if wine.teb_peb.get_last_error() != 42 {
+        return false;
+    }
+    wine.teb_peb.set_last_error(0);
+
+    // 1b. Verify `ntdll.dll` Heap, NT File I/O, and QPC monotonic timer.
+    let heap_h = WIN64_DEFAULT_HEAP_BASE;
+    let hptr = wine.rtl_allocate_heap(heap_h, HEAP_ZERO_MEMORY, 64);
+    if hptr == 0
+        || wine.heap_write(hptr, b"NTDLL_HEAP_OK").is_err()
+        || wine.heap_read(hptr, 13).as_deref() != Ok(b"NTDLL_HEAP_OK".as_slice())
+        || !wine.rtl_free_heap(heap_h, 0, hptr)
+    {
+        return false;
+    }
+    let Ok(fh_w) = wine.nt_create_file("\\??\\C:\\temp\\wine64_v83.txt", 0x4000_0002, FILE_OVERWRITE_IF)
+    else {
+        return false;
+    };
+    if wine.nt_write_file(fh_w, b"Wine64-NT-VFS").ok() != Some(13)
+        || wine.nt_close(fh_w) != STATUS_SUCCESS
+    {
+        return false;
+    }
+    let Ok(fh_r) = wine.nt_create_file("C:\\temp\\wine64_v83.txt", 0x8000_0000, FILE_OPEN) else {
+        return false;
+    };
+    let Ok(read_back) = wine.nt_read_file(fh_r, 32) else {
+        return false;
+    };
+    if read_back.as_slice() != b"Wine64-NT-VFS" || wine.nt_close(fh_r) != STATUS_SUCCESS {
+        return false;
+    }
+    let (qpc0, qfreq) = wine.nt_query_performance_counter();
+    let (qpc1, _) = wine.nt_query_performance_counter();
+    if qfreq != 10_000_000 || qpc1 <= qpc0 {
+        return false;
+    }
+
+    // 1c. Verify `advapi32.dll` Registry on `HKCU\Software\WMOS\Wine64` + `/etc/wine/system.reg`.
+    let Ok((hkey, disp)) = wine.reg_create_key_ex_a(HKEY_CURRENT_USER, "Software\\WMOS\\Wine64")
+    else {
+        return false;
+    };
+    if disp != REG_CREATED_NEW_KEY {
+        return false;
+    }
+    if wine.reg_set_value_ex_a(hkey, "Renderer", REG_SZ, b"D3D11-Q16\0") != ERROR_SUCCESS
+        || wine.reg_set_value_ex_a(hkey, "BuildNumber", REG_DWORD, &8300u32.to_le_bytes())
+            != ERROR_SUCCESS
+        || wine.reg_set_value_ex_a(hkey, "Signature", REG_BINARY, &[0x57, 0x4D, 0x83])
+            != ERROR_SUCCESS
+        || wine.reg_close_key(hkey) != ERROR_SUCCESS
+    {
+        return false;
+    }
+    let Ok(hkey_ro) = wine.reg_open_key_ex_a(HKEY_CURRENT_USER, "Software\\WMOS\\Wine64", 0x20019)
+    else {
+        return false;
+    };
+    let Ok((t_sz, v_sz)) = wine.reg_query_value_ex_a(hkey_ro, "Renderer") else {
+        return false;
+    };
+    let Ok((t_dw, v_dw)) = wine.reg_query_value_ex_a(hkey_ro, "BuildNumber") else {
+        return false;
+    };
+    let Ok((t_bin, v_bin)) = wine.reg_query_value_ex_a(hkey_ro, "Signature") else {
+        return false;
+    };
+    if t_sz != REG_SZ
+        || v_sz.as_slice() != b"D3D11-Q16\0"
+        || t_dw != REG_DWORD
+        || v_dw.as_slice() != 8300u32.to_le_bytes()
+        || t_bin != REG_BINARY
+        || v_bin.as_slice() != [0x57, 0x4D, 0x83]
+        || wine.reg_close_key(hkey_ro) != ERROR_SUCCESS
+    {
+        return false;
+    }
+    let reg_text = wine.registry.serialize_system_reg();
+    if !reg_text.contains("[HKCU\\\\Software\\\\WMOS\\\\Wine64]")
+        || !reg_text.contains("\"Renderer\"=\"D3D11-Q16\"")
+        || !reg_text.contains("dword:0000206c")
+    {
+        return false;
+    }
+    let _ = wine.registry.persist_to_vfs();
+
+    // 1d. Verify `user32.dll` + `gdi32.dll` 160x120 window chrome, message pump, GDI primitives & `BitBlt`.
+    let atom = wine.register_class_ex_a(Win32WndClassExA {
+        class_name: String::from("WmosWine64WndClass"),
+        style: 0x0003,
+        bg_colorref: win32_rgb(18, 26, 42),
+    });
+    if atom == 0 {
+        return false;
+    }
+    let Ok(hwnd) = wine.create_window_ex_a(
+        0,
+        "WmosWine64WndClass",
+        "Wine64 D3D11",
+        0x10CF_0000,
+        32,
+        32,
+        160,
+        120,
+    ) else {
+        return false;
+    };
+    let _ = wine.show_window(hwnd, SW_SHOWNORMAL);
+    if wine.window_dimensions(hwnd) != Some((160, 120)) {
+        return false;
+    }
+    while let Some(msg) = wine.peek_message_a(hwnd, PM_REMOVE) {
+        wine.dispatch_message_a(&msg);
+    }
+    if wine.dispatched_message_count(WM_CREATE) < 1 || wine.dispatched_message_count(WM_PAINT) < 1 {
+        return false;
+    }
+
+    let Ok((hdc, ps)) = wine.begin_paint(hwnd) else {
+        return false;
+    };
+    let bg_brush = wine.create_solid_brush(win32_rgb(20, 30, 48));
+    let card_brush = wine.create_solid_brush(win32_rgb(30, 45, 72));
+    let border_pen = wine.create_pen(PS_SOLID, 1, win32_rgb(56, 189, 248));
+    if !wine.fill_rect(hdc, ps.rc_paint, bg_brush) {
+        return false;
+    }
+    let prev_b = wine.select_object(hdc, card_brush);
+    let prev_p = wine.select_object(hdc, border_pen);
+    if prev_b == 0 || prev_p == 0 || !wine.rectangle(hdc, 4, 2, 150, 18) {
+        return false;
+    }
+    let _ = wine.set_bk_mode(hdc, TRANSPARENT);
+    let _ = wine.set_bk_color(hdc, win32_rgb(0, 0, 0));
+    let _ = wine.set_text_color(hdc, win32_rgb(250, 204, 21));
+    if !wine.text_out_a(hdc, 8, 6, "WMOS Wine64") {
+        return false;
+    }
+    // Stamp a small 8x8 emerald badge via offscreen memory DC + `BitBlt(..., SRCCOPY)`.
+    let Ok(mem_dc) = wine.create_memory_dc(8, 8) else {
+        return false;
+    };
+    let badge_brush = wine.create_solid_brush(win32_rgb(16, 185, 129));
+    let _ = wine.fill_rect(
+        mem_dc,
+        Win32Rect {
+            left: 0,
+            top: 0,
+            right: 8,
+            bottom: 8,
+        },
+        badge_brush,
+    );
+    if !wine.bit_blt(hdc, 136, 6, 8, 8, mem_dc, 0, 0, SRCCOPY) {
+        return false;
+    }
+    let _ = wine.delete_dc(mem_dc);
+    let _ = wine.select_object(hdc, prev_b);
+    let _ = wine.select_object(hdc, prev_p);
+    if !wine.delete_object(bg_brush)
+        || !wine.delete_object(card_brush)
+        || !wine.delete_object(border_pen)
+        || !wine.delete_object(badge_brush)
+        || !wine.end_paint(hwnd, &ps)
+    {
+        return false;
+    }
+
+    // 1e. Verify `d3d11.dll` + `dxgi.dll` SwapChain, `ClearRenderTargetView`, Q16.16 `Draw`, and `Present`.
+    let Ok((d3d_dev, d3d_ctx, dxgi_sc)) =
+        wine.d3d11_create_device_and_swap_chain(DxgiSwapChainDesc {
+            output_hwnd: hwnd,
+            width: 0,
+            height: 0,
+            buffer_count: 2,
+        })
+    else {
+        return false;
+    };
+    let Ok(rtv) = wine.d3d11_create_render_target_view(d3d_dev, dxgi_sc) else {
+        return false;
+    };
+    // Clear backbuffer with transparent-alpha deep teal `[0, 16384, 32768, 0]` so underlying GDI header
+    // text at client `y = 6..14` remains crisp when `Present` composites the opaque 3D triangle below it!
+    if !wine.d3d11_clear_render_target_view(d3d_ctx, rtv, [0, 16_384, 32_768, 0]) {
+        return false;
+    }
+    if wine
+        .swapchain_backbuffer(dxgi_sc)
+        .and_then(|bb| bb.first().copied())
+        != Some(0x0000_4080)
+    {
+        return false;
+    }
+
+    let tri_vertices = [
+        D3d11VertexQ16 {
+            x_q16: 78 * Q16_ONE,
+            y_q16: 26 * Q16_ONE,
+            z_q16: Q16_ONE / 4,
+            r_q16: Q16_ONE,
+            g_q16: 8_192,
+            b_q16: 8_192,
+            a_q16: Q16_ONE,
+        },
+        D3d11VertexQ16 {
+            x_q16: 28 * Q16_ONE,
+            y_q16: 90 * Q16_ONE,
+            z_q16: Q16_ONE / 2,
+            r_q16: 8_192,
+            g_q16: Q16_ONE,
+            b_q16: 12_288,
+            a_q16: Q16_ONE,
+        },
+        D3d11VertexQ16 {
+            x_q16: 128 * Q16_ONE,
+            y_q16: 90 * Q16_ONE,
+            z_q16: Q16_ONE / 2,
+            r_q16: 12_288,
+            g_q16: 16_384,
+            b_q16: Q16_ONE,
+            a_q16: Q16_ONE,
+        },
+    ];
+    let Ok(vbuf) = wine.d3d11_create_buffer(d3d_dev, &tri_vertices) else {
+        return false;
+    };
+    if !wine.d3d11_ia_set_vertex_buffers(
+        d3d_ctx,
+        0,
+        vbuf,
+        core::mem::size_of::<D3d11VertexQ16>() as u32,
+        0,
+    ) {
+        return false;
+    }
+    let Ok(shaded) = wine.d3d11_draw(d3d_ctx, 3, 0) else {
+        return false;
+    };
+    if shaded < 1200 || !wine.dxgi_swap_chain_present(dxgi_sc, 1) {
+        return false;
+    }
+
+    // Verify distinct titlebar pixel, GDI text foreground pixel, GDI background pixel, and D3D11 triangle pixel!
+    let Some((cx, cy, _, _)) = wine.window_client_geometry(hwnd) else {
+        return false;
+    };
+    let Some(titlebar_px) = wine.window_pixel_at(hwnd, 90, 4) else {
+        return false;
+    };
+    let Some(client_bg_px) = wine.window_pixel_at(hwnd, cx + 4, cy + 50) else {
+        return false;
+    };
+    let Some(tri_center_px) = wine.window_pixel_at(hwnd, cx + 78, cy + 68) else {
+        return false;
+    };
+    let expected_text_argb = colorref_to_argb(win32_rgb(250, 204, 21));
+    let mut found_gdi_text_px = false;
+    for sy in (cy + 6)..(cy + 14) {
+        for sx in (cx + 8)..(cx + 96) {
+            if wine.window_pixel_at(hwnd, sx, sy) == Some(expected_text_argb) {
+                found_gdi_text_px = true;
+                break;
+            }
+        }
+    }
+    if !found_gdi_text_px
+        || titlebar_px == client_bg_px
+        || tri_center_px == client_bg_px
+        || tri_center_px == titlebar_px
+        || tri_center_px == expected_text_argb
+    {
+        return false;
+    }
+    if wine.window_pixels(hwnd).map(|p| p.len()) != Some(160 * 120) {
+        return false;
+    }
+    if !wine.destroy_window(hwnd) {
+        return false;
+    }
+    if let Some(dmsg) = wine.peek_message_a(0, PM_REMOVE) {
+        wine.dispatch_message_a(&dmsg);
+    }
+    if wine.dispatched_message_count(WM_DESTROY) < 1 {
+        return false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Test 2: Android ART `.oat` + `/dev/binder` `Parcel` IPC + `SurfaceFlinger`
+    // ------------------------------------------------------------------------
+    // 2a. Verify both raw `oat\n088\0` and ELF-64-wrapped `.oat` multi-class parsing & dispatch.
+    let raw_oat_bytes =
+        build_synthetic_multiclass_oat(OatInstructionSet::X86_64, false, "WMOS ART83");
+    let elf_oat_bytes =
+        build_synthetic_multiclass_oat(OatInstructionSet::Arm64, true, "WMOS ART83");
+    let Ok(oat_x64) = OatArchive::parse(&raw_oat_bytes) else {
+        return false;
+    };
+    let Ok(oat_elf) = OatArchive::parse(&elf_oat_bytes) else {
+        return false;
+    };
+    if oat_x64.is_elf_wrapped
+        || oat_x64.magic != OAT_MAGIC_LOWER
+        || &oat_x64.version != b"088"
+        || oat_x64.instruction_set != OatInstructionSet::X86_64
+        || oat_x64.executable_offset == 0
+        || oat_x64.dex_entries.len() != 1
+        || oat_x64.dex_entries[0].classes.len() != 2
+        || oat_x64
+            .key_values
+            .get("compiler-filter")
+            .map(String::as_str)
+            != Some("speed-profile")
+    {
+        return false;
+    }
+    if !oat_elf.is_elf_wrapped || oat_elf.instruction_set != OatInstructionSet::Arm64 {
+        return false;
+    }
+    let Ok(helper_rep) =
+        oat_x64.invoke_method("Lcom/wmos/art83/ArtHelper;", "computeAccent", &[4, 4])
+    else {
+        return false;
+    };
+    if helper_rep.return_value != 80 || helper_rep.instructions_executed < 4 {
+        return false;
+    }
+
+    // 2b. Verify `/dev/binder` `BinderParcel` 4-byte alignment & `BinderIpcBus` system services.
+    let mut bus = BinderIpcBus::new();
+
+    // Lookup `"activity"`, `"window"`, `"package"`, and `"SurfaceFlinger"` from `IServiceManager` (handle 0).
+    let lookup_service = |bus: &mut BinderIpcBus, name: &str, code: u32| -> Result<u32, &'static str> {
+        let mut p = BinderParcel::new();
+        p.write_interface_token("android.os.IServiceManager");
+        p.write_string16(name);
+        if (p.len() & 3) != 0 {
+            return Err("BinderParcel unaligned");
+        }
+        let tx = bus.transact(BC_TRANSACTION, BINDER_CONTEXT_MGR_HANDLE, code, 0, &p)?;
+        if tx.return_protocol.as_slice() != [BR_TRANSACTION_COMPLETE, BR_REPLY] || tx.status != 0 {
+            return Err("Binder IServiceManager reply status error");
+        }
+        let mut rp = tx.reply;
+        let st = rp.read_i32()?;
+        if st != 0 {
+            return Err("Binder reply status non-zero");
+        }
+        rp.read_u32()
+    };
+
+    let Ok(ams_h) = lookup_service(&mut bus, "activity", SVC_MGR_GET_SERVICE) else {
+        return false;
+    };
+    let Ok(wms_h) = lookup_service(&mut bus, "window", SVC_MGR_GET_SERVICE) else {
+        return false;
+    };
+    let Ok(pms_h) = lookup_service(&mut bus, "package", SVC_MGR_CHECK_SERVICE) else {
+        return false;
+    };
+    let Ok(sf_h) = lookup_service(&mut bus, "SurfaceFlinger", SVC_MGR_GET_SERVICE) else {
+        return false;
+    };
+    if ams_h == 0 || wms_h == 0 || pms_h == 0 || sf_h == 0 {
+        return false;
+    }
+
+    // Register a custom Binder service via `IServiceManager::addService`.
+    let mut add_p = BinderParcel::new();
+    add_p.write_interface_token("android.os.IServiceManager");
+    add_p.write_string16("wmos.telemetry");
+    add_p.write_string16("com.wmos.ITelemetryService");
+    let Ok(add_tx) = bus.transact(
+        BC_TRANSACTION,
+        BINDER_CONTEXT_MGR_HANDLE,
+        SVC_MGR_ADD_SERVICE,
+        0,
+        &add_p,
+    ) else {
+        return false;
+    };
+    if add_tx.status != 0 {
+        return false;
+    }
+
+    // `IActivityManager::startActivity` + `publishActivityResult`.
+    let mut start_p = BinderParcel::new();
+    start_p.write_interface_token("android.app.IActivityManager");
+    start_p.write_string16("com.wmos.art83");
+    start_p.write_string16("com.wmos.art83/.ArtMainActivity");
+    let Ok(mut start_tx) = bus.transact(BC_TRANSACTION, ams_h, AMS_START_ACTIVITY, 0, &start_p)
+    else {
+        return false;
+    };
+    if start_tx.return_protocol.as_slice() != [BR_TRANSACTION_COMPLETE, BR_REPLY]
+        || start_tx.status != 0
+        || start_tx.reply.read_i32() != Ok(0)
+    {
+        return false;
+    }
+    let Ok(task_id) = start_tx.reply.read_i32() else {
+        return false;
+    };
+    let mut pub_p = BinderParcel::new();
+    pub_p.write_interface_token("android.app.IActivityManager");
+    pub_p.write_i32(task_id);
+    pub_p.write_i32(83);
+    let Ok(pub_tx) = bus.transact(BC_TRANSACTION, ams_h, AMS_PUBLISH_ACTIVITY_RESULT, 0, &pub_p)
+    else {
+        return false;
+    };
+    if pub_tx.status != 0 || bus.activity_tasks().len() != 1 {
+        return false;
+    }
+
+    // `IWindowManager::relayoutWindow` & `getDisplayMetrics` + `IPackageManager::getPackageInfo`.
+    let mut wms_p = BinderParcel::new();
+    wms_p.write_interface_token("android.view.IWindowManager");
+    wms_p.write_string16("com.wmos.art83/.ArtMainActivity");
+    wms_p.write_i32(160);
+    wms_p.write_i32(120);
+    let Ok(wms_tx) = bus.transact(BC_TRANSACTION, wms_h, WMS_RELAYOUT_WINDOW, 0, &wms_p) else {
+        return false;
+    };
+    if wms_tx.status != 0 {
+        return false;
+    }
+    let mut dm_p = BinderParcel::new();
+    dm_p.write_interface_token("android.view.IWindowManager");
+    let Ok(dm_tx) = bus.transact(BC_TRANSACTION, wms_h, WMS_GET_DISPLAY_METRICS, 0, &dm_p) else {
+        return false;
+    };
+    if dm_tx.status != 0 {
+        return false;
+    }
+    let mut pms_p = BinderParcel::new();
+    pms_p.write_interface_token("android.content.pm.IPackageManager");
+    pms_p.write_string16("com.wmos.art83");
+    pms_p.write_i32(0);
+    let Ok(mut pms_tx) = bus.transact(BC_TRANSACTION, pms_h, PMS_GET_PACKAGE_INFO, 0, &pms_p)
+    else {
+        return false;
+    };
+    if pms_tx.status != 0
+        || pms_tx.reply.read_i32() != Ok(0)
+        || pms_tx.reply.read_i32() != Ok(1)
+        || pms_tx.reply.read_string16().as_deref() != Ok("83.0.0")
+    {
+        return false;
+    }
+
+    // 2c. Allocate 160x120 `SurfaceFlinger` layer via Binder, run OAT `onDraw(Canvas)` + Canvas primitives,
+    // commit transaction, and verify distinct non-blank pixels & `BR_REPLY` status `0`!
+    let mut sf_create = BinderParcel::new();
+    sf_create.write_interface_token("android.ui.ISurfaceComposer");
+    sf_create.write_string16("com.wmos.art83/ArtMainActivity#0");
+    sf_create.write_i32(160);
+    sf_create.write_i32(120);
+    let Ok(mut sf_tx) = bus.transact(BC_TRANSACTION, sf_h, SF_CREATE_SURFACE, 0, &sf_create) else {
+        return false;
+    };
+    if sf_tx.return_protocol.as_slice() != [BR_TRANSACTION_COMPLETE, BR_REPLY]
+        || sf_tx.status != 0
+        || sf_tx.reply.read_i32() != Ok(0)
+    {
+        return false;
+    }
+    let Ok(surface_id) = sf_tx.reply.read_u32() else {
+        return false;
+    };
+
+    {
+        let Some(surface) = bus.surface_canvas_mut(surface_id) else {
+            return false;
+        };
+        let Ok(oat_draw_rep) = oat_x64.invoke_canvas_method(
+            "Lcom/wmos/art83/ArtMainActivity;",
+            "onDraw",
+            surface,
+        ) else {
+            return false;
+        };
+        if oat_draw_rep.return_value != 83
+            || !oat_draw_rep
+                .logcat
+                .iter()
+                .any(|l| l == "I/WMOS-ART83: WMOS ART83")
+        {
+            return false;
+        }
+        // Also exercise `drawRect` and `drawLine` accent underline on the Activity canvas.
+        surface.draw_rect(24, 66, 136, 70, 0xFF38_BDF8);
+        surface.draw_line(24, 74, 136, 74, 0xFF22_C55E);
+    }
+
+    let mut sf_commit = BinderParcel::new();
+    sf_commit.write_interface_token("android.ui.ISurfaceComposer");
+    sf_commit.write_u32(surface_id);
+    let Ok(commit_tx) = bus.transact(BC_TRANSACTION, sf_h, SF_COMMIT_TRANSACTION, 0, &sf_commit)
+    else {
+        return false;
+    };
+    if commit_tx.return_protocol.as_slice() != [BR_TRANSACTION_COMPLETE, BR_REPLY]
+        || commit_tx.status != 0
+        || bus.transactions_completed() < 10
+    {
+        return false;
+    }
+
+    let Some(final_surface) = bus.surface_canvas(surface_id) else {
+        return false;
+    };
+    if final_surface.dimensions() != (160, 120)
+        || final_surface.system_bar_heights() != (14, 14)
+        || final_surface.pixels().len() != 160 * 120
+    {
+        return false;
+    }
+    let Some(status_px) = final_surface.pixel_at(80, 2) else {
+        return false;
+    };
+    let Some(nav_pill_px) = final_surface.pixel_at(80, 112) else {
+        return false;
+    };
+    let Some(bg_px) = final_surface.pixel_at(4, 20) else {
+        return false;
+    };
+    let Some(card_px) = final_surface.pixel_at(80, 40) else {
+        return false;
+    };
+    let mut found_art_text_px = false;
+    for sy in 52..60 {
+        for sx in 24..112 {
+            if final_surface.pixel_at(sx, sy) == Some(0xFFF8_FAFC) {
+                found_art_text_px = true;
+                break;
+            }
+        }
+    }
+    if !found_art_text_px
+        || bg_px != 0xFF10_2038
+        || card_px != 0xFF1E_40AF
+        || status_px == bg_px
+        || nav_pill_px == bg_px
+        || card_px == bg_px
+    {
+        return false;
+    }
+
+    crate::serial_println!(
+        "[wmos] wine_art_v83 selftest ok teb_peb_gdi_d3d=ok binder_art_surface=ok"
     );
     true
 }

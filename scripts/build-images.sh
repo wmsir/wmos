@@ -731,7 +731,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=82.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=83.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -785,7 +785,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v82.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v83.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -834,6 +834,7 @@ python3 tools/wmos_signage_fleet.py --self-test
 python3 tools/wmos_devkit_sim.py --self-test
 python3 tools/wmos_cloud_ops.py --self-test
 python3 tools/wmos_uefi_submission.py --self-test
+python3 tools/wmos_msft_uefi_ca_kit.py --self-test
 python3 tools/wmos_dap_bridge.py --self-test
 python3 tools/wmos_ui_designer.py --self-test
 python3 tools/wmos_pdu_burnin.py --self-test
@@ -907,7 +908,7 @@ wasm_b64 = base64.b64encode(wasm_mvp_fib_add).decode("ascii")
 
 manifest = {
     "engine": "WMOS Native Engine v81",
-    "version": "82.0.0",
+    "version": "83.0.0",
     "label": "Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)",
     "vtx_required": False,
     "capabilities": [
@@ -1147,6 +1148,7 @@ tar -czf dist/wmos-pc-installer-kit.tar.gz \
     tools/wmos_chrome_microvm_guest.c \
     tools/wmos_build_linux_chrome_disk.sh \
     tools/wmos_uefi_authenticode.py \
+    tools/wmos_msft_uefi_ca_kit.py \
     dist/secureboot-enroll \
     docs/LINUX_CHROME_MICROVM.md \
     docs/PC_INSTALL_GUIDE.md

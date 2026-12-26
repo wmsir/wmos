@@ -3388,7 +3388,7 @@ fn verify_web_dom_storage_v76() -> bool {
     gh_rep.recommend_linux_chrome && feishu_rep.recommend_linux_chrome && wx_rep.recommend_linux_chrome
 }
 
-/// Unified WMOS v82.0.0 self-test covering Web Engine v7 (DOM/Storage/SPA),
+/// Unified WMOS v83.0.0 self-test covering Web Engine v7 (DOM/Storage/SPA),
 /// Cloud E2EE Multi-Domain Sync, and Signed App Store Dependency Resolver & Upgrades.
 #[allow(dead_code)]
 pub fn web_cloud_store_v76_selftest() -> bool {
@@ -6783,7 +6783,7 @@ pub fn ws_decode_frame(buf: &[u8]) -> Option<(WsFrame, usize)> {
     ))
 }
 
-/// Deterministic WMOS v82.0.0 self-test covering Blink/Servo-grade CSS custom properties,
+/// Deterministic WMOS v83.0.0 self-test covering Blink/Servo-grade CSS custom properties,
 /// sticky/z-index stacking, structural & hover pseudo-classes, `::before`/`::after`,
 /// `box-shadow`, `linear-gradient`, `MutationObserverHub`, `compute_viewport_intersections`,
 /// `IndexedDbStore`, `SessionStorageStore`, and RFC 6455 `WebSocket` handshake & codec.
@@ -7004,7 +7004,7 @@ pub fn web_spa_css_v78_selftest() -> bool {
 }
 
 // ============================================================================
-// 8. Wave 1 (v82.0.0) Non-VT-x Modern Web Engine Core:
+// 8. Wave 1 (v83.0.0) Non-VT-x Modern Web Engine Core:
 //    Q16.16 Fixed-Point CSS calc() + Nested Flex/Grid Box-Tree Solver
 // ============================================================================
 
@@ -12932,10 +12932,10 @@ fn verify_stun_wire_packet(pkt: &[u8], ice_pwd: &[u8]) -> Result<StunParsedMsg, 
 }
 
 // ============================================================================
-// 12. Wave 1 (v82.0.0) End-to-End Native Web Engine Self-Test
+// 12. Wave 1 (v83.0.0) End-to-End Native Web Engine Self-Test
 // ============================================================================
 
-/// Runs deterministic Wave 1 (`v82.0.0`) Non-VT-x Native Modern Web Engine self-tests:
+/// Runs deterministic Wave 1 (`v83.0.0`) Non-VT-x Native Modern Web Engine self-tests:
 /// 1. Nested 2D CSS Flexbox + Grid (`repeat(3, 1fr)` & `auto-fit minmax`) + Q16.16 `calc(100% - 24px)`,
 /// 2. Live `<script>` DOM runtime + `addEventListener('click')` + `requestAnimationFrame` + `WebAssembly.instantiate` via `crate::user::wasm`,
 /// 3. `<canvas>` `WebGlLiteContext` Q16.16 `Mat4Q16` Z-buffered 3D triangle shader & RGBA texture pipeline,

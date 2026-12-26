@@ -5185,7 +5185,7 @@ pub fn icons_v71_selftest() -> bool {
 }
 
 // ============================================================================
-// v82.0.0 Apple SF-Style Analytical SDF Micro-Glyphs & Self-Test
+// v83.0.0 Apple SF-Style Analytical SDF Micro-Glyphs & Self-Test
 // ============================================================================
 
 /// SF-style crescent moon glyph (Focus / Do Not Disturb) via single-pass two-disc SDF subtraction.
@@ -5393,7 +5393,7 @@ pub fn draw_lock_icon_aa(fb: &mut Framebuffer, x: usize, y: usize, size: usize, 
     }
 }
 
-/// Self-test for WMOS v82.0.0 Apple Release-Grade icon craft:
+/// Self-test for WMOS v83.0.0 Apple Release-Grade icon craft:
 /// 1. `cache`: verifies premultiplied sprite cache miss->hit and consistent blending across backgrounds;
 /// 2. `sf_micro`: verifies all 5 new SF micro-glyphs (`moon`, `nightshift`, `check`, `math`, `lock`);
 /// 3. `file_types`: verifies extension-aware Finder document icons produce 5 pairwise distinct hashes;

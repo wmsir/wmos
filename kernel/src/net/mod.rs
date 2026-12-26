@@ -121,6 +121,69 @@ static NET: NetLock = NetLock {
 static IP_IDENT: AtomicU16 = AtomicU16::new(1);
 static EPHEMERAL_UDP: AtomicU16 = AtomicU16::new(0);
 
+/// Default PCIe MSI-X interrupt vector for NIC RX queue completions.
+#[allow(dead_code)]
+pub const NIC_MSIX_RX_VECTOR: u8 = 0x61;
+/// Default PCIe MSI-X interrupt vector for NIC TX queue completions.
+#[allow(dead_code)]
+pub const NIC_MSIX_TX_VECTOR: u8 = 0x62;
+
+/// Lockless MSI-X interrupt-driven completion waitqueue for NIC RX packets.
+#[allow(dead_code)]
+pub static NET_RX_IRQ_WQ: crate::arch::sync::IrqWaitQueue =
+    crate::arch::sync::IrqWaitQueue::with_vector(NIC_MSIX_RX_VECTOR);
+/// Lockless MSI-X interrupt-driven completion waitqueue for NIC TX descriptors.
+#[allow(dead_code)]
+pub static NET_TX_IRQ_WQ: crate::arch::sync::IrqWaitQueue =
+    crate::arch::sync::IrqWaitQueue::with_vector(NIC_MSIX_TX_VECTOR);
+
+/// Lockless NIC MSI-X interrupt completion producer advancing RX/TX waitqueue sequences.
+#[allow(dead_code)]
+#[inline]
+pub fn notify_nic_msix_irq(vector: u8, rx_packets: u32, tx_completions: u32) -> (u64, u64) {
+    let rx_armed = NET_RX_IRQ_WQ.armed_vector();
+    let tx_armed = NET_TX_IRQ_WQ.armed_vector();
+    let valid_nic_vec = vector == rx_armed || vector == tx_armed;
+    let rx_seq = if valid_nic_vec && rx_packets > 0 {
+        NET_RX_IRQ_WQ.notify_from_irq(rx_armed, rx_packets as u64)
+    } else {
+        NET_RX_IRQ_WQ.notify_from_irq(vector, 0)
+    };
+    let tx_seq = if valid_nic_vec && tx_completions > 0 {
+        NET_TX_IRQ_WQ.notify_from_irq(tx_armed, tx_completions as u64)
+    } else {
+        NET_TX_IRQ_WQ.notify_from_irq(vector, 0)
+    };
+    (rx_seq, tx_seq)
+}
+
+/// Waits up to `budget` pause iterations for [`NET_RX_IRQ_WQ`] to reach `target_seq` with zero locks.
+#[allow(dead_code)]
+#[inline]
+pub fn wait_net_rx_completion(
+    target_seq: u64,
+    budget: u32,
+) -> crate::arch::sync::IrqWaitOutcome {
+    NET_RX_IRQ_WQ.wait_for_seq(target_seq, budget)
+}
+
+/// Waits up to `budget` pause iterations for [`NET_TX_IRQ_WQ`] to reach `target_seq` with zero locks.
+#[allow(dead_code)]
+#[inline]
+pub fn wait_net_tx_completion(
+    target_seq: u64,
+    budget: u32,
+) -> crate::arch::sync::IrqWaitOutcome {
+    NET_TX_IRQ_WQ.wait_for_seq(target_seq, budget)
+}
+
+/// Returns `(rx_completed_seq, tx_completed_seq)` across the lockless NIC MSI-X waitqueues.
+#[allow(dead_code)]
+#[inline]
+pub fn net_irq_waitqueue_seqs() -> (u64, u64) {
+    (NET_RX_IRQ_WQ.current_seq(), NET_TX_IRQ_WQ.current_seq())
+}
+
 struct IrqGuard<'a> {
     lock: &'a NetLock,
     saved_if: bool,
@@ -703,6 +766,8 @@ pub(crate) fn resolve_next_hop_mac(dst_ip: [u8; 4]) -> Result<[u8; 6], &'static 
 
 /// Initializes the IPv4/ARP/ICMP/UDP/TCP network stack when an e1000 NIC is present.
 pub fn init() -> bool {
+    NET_RX_IRQ_WQ.arm_vector(NIC_MSIX_RX_VECTOR);
+    NET_TX_IRQ_WQ.arm_vector(NIC_MSIX_TX_VECTOR);
     let Some(nic_info) = nic::info() else {
         return false;
     };
@@ -1328,7 +1393,7 @@ pub fn resolve_host(raw: &str) -> Result<(String, [u8; 4], bool), &'static str> 
     Ok((String::from(host), ip, true))
 }
 
-/// Verifies `v82.0.0` custom `prefs.hostname` self-resolution helper and `auto_dhcp` toggle reflection.
+/// Verifies `v83.0.0` custom `prefs.hostname` self-resolution helper and `auto_dhcp` toggle reflection.
 #[allow(dead_code)]
 pub fn net_prefs_v66_selftest() -> bool {
     let cur_prefs = crate::prefs::get();

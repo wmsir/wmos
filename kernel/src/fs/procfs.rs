@@ -22,7 +22,7 @@ use crate::user::proc::{self, ProcInfo, ProcState};
 /// Static Linux-compatible kernel version banner reported by `/proc/version`.
 #[allow(dead_code)]
 pub const PROC_VERSION: &str =
-    "Linux version 6.1.0-wmos (WMOS v82.0.0 x86_64 SMP) #1 SMP PREEMPT\n";
+    "Linux version 6.1.0-wmos (WMOS v83.0.0 x86_64 SMP) #1 SMP PREEMPT\n";
 
 /// Kernel release string reported by `/sys/kernel/osrelease`.
 #[allow(dead_code)]
@@ -30,7 +30,7 @@ pub const SYS_OSRELEASE: &str = "6.1.0-wmos\n";
 
 /// DMI product name reported by `/sys/class/dmi/id/product_name`.
 #[allow(dead_code)]
-pub const SYS_DMI_PRODUCT_NAME: &str = "WMOS Commercial Workstation v82.0.0\n";
+pub const SYS_DMI_PRODUCT_NAME: &str = "WMOS Commercial Workstation v83.0.0\n";
 
 /// Kernel sysctl `/proc/sys/kernel/io_uring_disabled` (`0` = enabled).
 #[allow(dead_code)]
@@ -822,7 +822,7 @@ pub fn read_virtual(path: &str) -> Option<Vec<u8>> {
             "class/dmi/id/bios_vendor" => Some(b"Limine UEFI/BIOS\n".to_vec()),
             "kernel/osrelease" => Some(SYS_OSRELEASE.as_bytes().to_vec()),
             "kernel/ostype" => Some(b"Linux\n".to_vec()),
-            "kernel/version" => Some(b"#1 SMP PREEMPT WMOS v82.0.0\n".to_vec()),
+            "kernel/version" => Some(b"#1 SMP PREEMPT WMOS v83.0.0\n".to_vec()),
             "devices/system/cpu/online" => {
                 let mut s = current_cpu_online_range();
                 s.push('\n');

@@ -14,6 +14,7 @@ pub mod net_proto;
 pub mod pinyin_ime;
 pub mod ringbuf;
 pub mod tar_vfs;
+pub mod unified_suite;
 
 use alloc::vec::Vec;
 
@@ -386,6 +387,11 @@ pub fn wmos_core_selftest() -> bool {
     match lookup_file(&archive, "./bin/init") {
         Ok(Some(content)) if content == b"\x7FELF" => {}
         _ => return false,
+    }
+
+    // 6. Cross-architecture 24-application commercial suite & Liquid Glass scene emitter
+    if !unified_suite::unified_suite_core_selftest() {
+        return false;
     }
 
     true
