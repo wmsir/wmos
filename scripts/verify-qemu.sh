@@ -4561,7 +4561,7 @@ qemu-system-x86_64 \
     -device "ahci,id=ahci0" \
     -device "ide-hd,drive=rootdisk,bus=ahci0.0" \
     -drive "id=gccdisk,file=dist/wmos-gnu-gcc.img,if=none,format=raw,snapshot=on" \
-    -device "ide-hd,drive=gccdisk,bus=ahci0.1" \
+    -device "virtio-blk-pci,drive=gccdisk" \
     -serial "file:dist/qemu-gnu-gcc.log" \
     -monitor "unix:/tmp/wmos-gcc-mon.sock,server,nowait" \
     -display none \
