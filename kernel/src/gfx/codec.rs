@@ -1,8 +1,10 @@
-//! WMOS v81.0.0 Pluggable Media Codec Plugin Manager (`codec`).
+//! WMOS v82.0.0 Pluggable Media Codec Plugin Manager & Hardware VA-API HAL (`codec`).
 //!
-//! Manages built-in core decoders (`h264-baseline`) and installable Ring-3 ELF64
+//! Manages built-in core decoders (`h264-baseline`), installable Ring-3 ELF64
 //! codec plugins (`/disk/plugins/wmos_ffdec.elf` & `/disk/lib/codecs/*.elf`) with
-//! ELF64 + SHA-256 verification and persistent `/disk/codecs.cfg` state.
+//! ELF64 + SHA-256 verification and persistent `/disk/codecs.cfg` state, and
+//! Hardware Video Acceleration VA-API command builders (`Intel QuickSync VDBOX`,
+//! `AMD VCN 3.0/4.0 Unified Ring`, `VirtIO-Video`, and `CpuSimdFallback`).
 
 use alloc::format;
 use alloc::string::String;
@@ -589,3 +591,598 @@ pub fn remove(id_or_alias: &str) -> Result<String, &'static str> {
     serial_println!("[wmos] codec remove {} ok", canonical);
     Ok(String::from(canonical))
 }
+
+// ============================================================================
+// WMOS v82.0.0 Hardware Video Acceleration VA-API HAL
+// (Intel Gen11/Xe QuickSync VDBOX, AMD VCN 3.0/4.0 Unified Ring, VirtIO-Video)
+// ============================================================================
+
+#[allow(dead_code)]
+pub mod vaapi_hal {
+use alloc::vec::Vec;
+use crate::drivers::pci;
+
+/// FourCC code for 8-bit 4:2:0 semi-planar `NV12` (`'N','V','1','2'`).
+pub const VA_FOURCC_NV12: u32 = 0x3231_564E;
+/// FourCC code for 10-bit MSB-aligned 4:2:0 semi-planar `P010` (`'P','0','1','0'`).
+pub const VA_FOURCC_P010: u32 = 0x3031_3050;
+
+/// Intel Gen11/Xe VDBOX Media Instruction sub-opcodes (`InstructionType=3, Pipeline=2`).
+pub const MFX_PIPE_MODE_SELECT: u16 = 0x7000;
+pub const MFX_SURFACE_STATE: u16 = 0x7001;
+pub const MFX_PIPE_BUF_ADDR_STATE: u16 = 0x7002;
+pub const MFX_IND_OBJ_BASE_ADDR_STATE: u16 = 0x7003;
+pub const MFD_AVC_BSD_OBJECT: u16 = 0x70A8;
+
+pub const HCP_PIPE_MODE_SELECT: u16 = 0x7100;
+pub const HCP_SURFACE_STATE: u16 = 0x7101;
+pub const HCP_PIPE_BUF_ADDR_STATE: u16 = 0x7102;
+pub const HCP_IND_OBJ_BASE_ADDR_STATE: u16 = 0x7103;
+pub const HCP_BSD_OBJECT: u16 = 0x7120;
+
+pub const AVP_PIPE_MODE_SELECT: u16 = 0x7300;
+pub const AVP_SURFACE_STATE: u16 = 0x7301;
+pub const AVP_PIPE_BUF_ADDR_STATE: u16 = 0x7302;
+pub const AVP_IND_OBJ_BASE_ADDR_STATE: u16 = 0x7303;
+pub const AVP_BSD_OBJECT: u16 = 0x7320;
+
+/// Intel VCS Command Streamer `MI_FLUSH_DW` (`5` dwords, Post-Sync Write Immediate Qword `1 << 14`)
+/// and `MI_BATCH_BUFFER_END`.
+pub const INTEL_MI_FLUSH_DW_QWORD_FENCE: u32 = 0x2600_4003;
+pub const INTEL_MI_BATCH_BUFFER_END: u32 = 0x0500_0000;
+
+/// AMD VCN 3.0 / 4.0 Unified Ring Indirect Buffer (`RDECODE_IB_*`) parameter tags and codec IDs.
+pub const RDECODE_IB_PARAM_DECODE_BUFFER: u32 = 0x0000_0001;
+pub const RDECODE_IB_PARAM_SESSION_INFO: u32 = 0x0000_0002;
+pub const RDECODE_CMD_MSG_BUFFER: u32 = 0x0000_0000;
+pub const RDECODE_CMD_DPB_BUFFER: u32 = 0x0000_0001;
+pub const RDECODE_CMD_DECODING_TARGET_BUFFER: u32 = 0x0000_0002;
+pub const RDECODE_CMD_BITSTREAM_BUFFER: u32 = 0x0000_0003;
+pub const RDECODE_CMD_FENCE: u32 = 0x0000_0005;
+pub const RDECODE_IB_NOP: u32 = 0x8000_0000;
+
+pub const UVD_CTX_CODEC_H264: u32 = 0x0000_0000;
+pub const UVD_CTX_CODEC_HEVC: u32 = 0x0000_0010;
+pub const UVD_CTX_CODEC_AV1: u32 = 0x0000_0011;
+
+/// OASIS VirtIO-Video v1.2 command opcodes, queue types, and coded/raw formats.
+pub const VIRTIO_VIDEO_CMD_QUERY_CAPABILITY: u32 = 0x0100;
+pub const VIRTIO_VIDEO_CMD_STREAM_CREATE: u32 = 0x0103;
+pub const VIRTIO_VIDEO_CMD_STREAM_DESTROY: u32 = 0x0104;
+pub const VIRTIO_VIDEO_CMD_RESOURCE_CREATE: u32 = 0x0105;
+pub const VIRTIO_VIDEO_CMD_RESOURCE_QUEUE: u32 = 0x0106;
+
+pub const VIRTIO_VIDEO_QUEUE_TYPE_INPUT: u32 = 0x0100;
+pub const VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT: u32 = 0x0101;
+pub const VIRTIO_VIDEO_MEM_TYPE_GUEST_PAGES: u32 = 0x0000;
+
+pub const VIRTIO_VIDEO_FORMAT_NV12: u32 = 0x0000_0002;
+pub const VIRTIO_VIDEO_FORMAT_P010: u32 = 0x0000_0006;
+pub const VIRTIO_VIDEO_FORMAT_H264: u32 = 0x0000_1000;
+pub const VIRTIO_VIDEO_FORMAT_HEVC: u32 = 0x0000_1001;
+pub const VIRTIO_VIDEO_FORMAT_AV1: u32 = 0x0000_1004;
+
+/// Hardware / software VA-API decode acceleration backend kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaApiBackendKind {
+    IntelQuickSyncVdbox,
+    AmdVcnDecodeRing,
+    VirtioVideoQueue,
+    CpuSimdFallback,
+}
+
+impl VaApiBackendKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::IntelQuickSyncVdbox => "intel-quicksync-vdbox",
+            Self::AmdVcnDecodeRing => "amd-vcn-decode-ring",
+            Self::VirtioVideoQueue => "virtio-video-queue",
+            Self::CpuSimdFallback => "cpu-simd-fallback",
+        }
+    }
+
+    pub const fn is_hardware(self) -> bool {
+        !matches!(self, Self::CpuSimdFallback)
+    }
+}
+
+/// Hardware VA-API codec profile selector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaCodecProfile {
+    H264High,
+    HevcMain,
+    HevcMain10,
+    Av1Main8,
+    Av1Main10,
+}
+
+impl VaCodecProfile {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::H264High => "H264High",
+            Self::HevcMain => "HevcMain",
+            Self::HevcMain10 => "HevcMain10",
+            Self::Av1Main8 => "Av1Main8",
+            Self::Av1Main10 => "Av1Main10",
+        }
+    }
+
+    pub const fn bit_depth(self) -> u8 {
+        match self {
+            Self::HevcMain10 | Self::Av1Main10 => 10,
+            Self::H264High | Self::HevcMain | Self::Av1Main8 => 8,
+        }
+    }
+
+    pub const fn preferred_pixel_format(self) -> VaPixelFormat {
+        match self {
+            Self::HevcMain10 | Self::Av1Main10 => VaPixelFormat::P010,
+            Self::H264High | Self::HevcMain | Self::Av1Main8 => VaPixelFormat::Nv12,
+        }
+    }
+}
+
+/// Semi-planar decoded surface format (`NV12` 8-bit 4:2:0 or `P010` 10-bit MSB-aligned 4:2:0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaPixelFormat {
+    Nv12,
+    P010,
+}
+
+impl VaPixelFormat {
+    pub const fn fourcc(self) -> u32 {
+        match self {
+            Self::Nv12 => VA_FOURCC_NV12,
+            Self::P010 => VA_FOURCC_P010,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Nv12 => "NV12",
+            Self::P010 => "P010",
+        }
+    }
+
+    pub const fn bytes_per_sample(self) -> usize {
+        match self {
+            Self::Nv12 => 1,
+            Self::P010 => 2,
+        }
+    }
+}
+
+/// Decoded semi-planar hardware/software video surface descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VaDecodeSurfaceDesc {
+    pub surface_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub pixel_format: VaPixelFormat,
+    pub luma_phys_or_offset: u64,
+    pub chroma_phys_or_offset: u64,
+    pub pts_us: u64,
+}
+
+impl VaDecodeSurfaceDesc {
+    /// Constructs a 64-byte pitch-aligned `NV12` or `P010` surface descriptor starting at `base_phys_or_offset`.
+    pub const fn new_aligned(
+        surface_id: u32,
+        width: u32,
+        height: u32,
+        pixel_format: VaPixelFormat,
+        base_phys_or_offset: u64,
+        pts_us: u64,
+    ) -> Self {
+        let bps = pixel_format.bytes_per_sample() as u64;
+        let raw_pitch = (width as u64).saturating_mul(bps);
+        let pitch = (raw_pitch + 63) & !63;
+        let aligned_h = ((height as u64) + 1) & !1;
+        let luma_bytes = pitch.saturating_mul(aligned_h);
+        Self {
+            surface_id,
+            width,
+            height,
+            pixel_format,
+            luma_phys_or_offset: base_phys_or_offset,
+            chroma_phys_or_offset: base_phys_or_offset.saturating_add(luma_bytes),
+            pts_us,
+        }
+    }
+
+    #[inline]
+    pub const fn pitch_bytes(&self) -> u32 {
+        let raw = self.width.saturating_mul(self.pixel_format.bytes_per_sample() as u32);
+        (raw + 63) & !63
+    }
+
+    #[inline]
+    pub const fn luma_plane_bytes(&self) -> u32 {
+        let h_even = (self.height + 1) & !1;
+        self.pitch_bytes().saturating_mul(h_even)
+    }
+
+    #[inline]
+    pub const fn chroma_plane_bytes(&self) -> u32 {
+        let chroma_h = (self.height + 1) / 2;
+        self.pitch_bytes().saturating_mul(chroma_h)
+    }
+}
+
+/// Probes enumerated PCI devices for an active hardware VA-API decode engine,
+/// falling back cleanly to [`VaApiBackendKind::CpuSimdFallback`] on virtual VGA / UEFI GOP.
+pub fn detect_vaapi_backend() -> VaApiBackendKind {
+    let devs = pci::devices();
+    for d in &devs {
+        // VirtIO-Video Decoder / Encoder (PCI Vendor 0x1AF4, VirtIO Device IDs 0x105D..=0x105E)
+        if d.vendor_id == 0x1AF4 && (d.device_id == 0x105D || d.device_id == 0x105E) {
+            return VaApiBackendKind::VirtioVideoQueue;
+        }
+    }
+    for d in &devs {
+        // Intel Gen11/Xe integrated or discrete GPU Display / Multimedia Video controller
+        if d.vendor_id == 0x8086
+            && (d.class_code == 0x03 || (d.class_code == 0x04 && d.subclass == 0x00))
+        {
+            return VaApiBackendKind::IntelQuickSyncVdbox;
+        }
+        // AMD Radeon / RDNA VCN 3.0/4.0 Display / Multimedia Video controller (0x1002 ATI/AMD GPU)
+        if d.vendor_id == 0x1002
+            && (d.class_code == 0x03 || (d.class_code == 0x04 && d.subclass == 0x00))
+        {
+            return VaApiBackendKind::AmdVcnDecodeRing;
+        }
+    }
+    VaApiBackendKind::CpuSimdFallback
+}
+
+/// Encodes an Intel Gen11/Xe VDBOX Media Instruction header dword:
+/// `[31:16] = sub_opcode`, `[11:0] = (total_dwords - 2)`.
+#[inline]
+pub const fn intel_vdbox_cmd_hdr(sub_opcode: u16, total_dwords: usize) -> u32 {
+    let bias_len = if total_dwords >= 2 {
+        (total_dwords - 2) as u32
+    } else {
+        0
+    };
+    ((sub_opcode as u32) << 16) | (bias_len & 0x0FFF)
+}
+
+/// Constructed Intel Gen11/Xe VDBOX VCS ring batch buffer with post-sync qword status fence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntelVdboxBatchPacket {
+    pub profile: VaCodecProfile,
+    pub pipe_mode_opcode: u16,
+    pub bsd_object_opcode: u16,
+    pub dwords: Vec<u32>,
+    pub fence_phys_addr: u64,
+    pub fence_seqno: u64,
+}
+
+/// Builds an Intel Gen11/Xe QuickSync VDBOX (`HCP` for HEVC, `AVP` for AV1, `MFX/MFD` for H.264)
+/// bitstream slice decode command batch buffer ending with `MI_FLUSH_DW` status fence + `MI_BATCH_BUFFER_END`.
+pub fn build_intel_vdbox_slice_batch(
+    profile: VaCodecProfile,
+    surface: &VaDecodeSurfaceDesc,
+    bitstream_phys: u64,
+    bitstream_offset: u32,
+    bitstream_len: u32,
+    fence_phys_addr: u64,
+    fence_seqno: u64,
+) -> Result<IntelVdboxBatchPacket, &'static str> {
+    if surface.width < 16 || surface.height < 16 || surface.width > 8192 || surface.height > 8192 {
+        return Err("Intel VDBOX surface dimensions out of 16..=8192 bounds");
+    }
+    if bitstream_len == 0 {
+        return Err("Intel VDBOX slice bitstream length must be non-zero");
+    }
+    if (fence_phys_addr & 0x7) != 0 {
+        return Err("Intel VDBOX status fence physical address must be 8-byte qword aligned");
+    }
+
+    let (pipe_op, surf_op, buf_op, ind_op, bsd_op, codec_sel) = match profile {
+        VaCodecProfile::H264High => (
+            MFX_PIPE_MODE_SELECT,
+            MFX_SURFACE_STATE,
+            MFX_PIPE_BUF_ADDR_STATE,
+            MFX_IND_OBJ_BASE_ADDR_STATE,
+            MFD_AVC_BSD_OBJECT,
+            0u32,
+        ),
+        VaCodecProfile::HevcMain | VaCodecProfile::HevcMain10 => (
+            HCP_PIPE_MODE_SELECT,
+            HCP_SURFACE_STATE,
+            HCP_PIPE_BUF_ADDR_STATE,
+            HCP_IND_OBJ_BASE_ADDR_STATE,
+            HCP_BSD_OBJECT,
+            1u32,
+        ),
+        VaCodecProfile::Av1Main8 | VaCodecProfile::Av1Main10 => (
+            AVP_PIPE_MODE_SELECT,
+            AVP_SURFACE_STATE,
+            AVP_PIPE_BUF_ADDR_STATE,
+            AVP_IND_OBJ_BASE_ADDR_STATE,
+            AVP_BSD_OBJECT,
+            2u32,
+        ),
+    };
+
+    let is_p010 = surface.pixel_format == VaPixelFormat::P010 || profile.bit_depth() == 10;
+    let surf_fmt_code: u32 = if is_p010 { 13 } else { 4 }; // 4 = PLANAR_420_8 (NV12), 13 = PLANAR_420_16 (P010)
+    let pitch_minus1 = surface.pitch_bytes().saturating_sub(1) & 0x3FFFF;
+
+    let mut dw = Vec::with_capacity(32);
+
+    // 1. *_PIPE_MODE_SELECT (5 dwords): Decode mode (bit 0 = 0), codec select, 10-bit depth flag
+    dw.push(intel_vdbox_cmd_hdr(pipe_op, 5));
+    dw.push((codec_sel << 5) | ((is_p010 as u32) << 10) | (1 << 1)); // Stream-out / status enable
+    dw.push(0);
+    dw.push(0);
+    dw.push(surface.surface_id);
+
+    // 2. *_SURFACE_STATE (3 dwords): width-1, height-1, surface format + pitch-1
+    dw.push(intel_vdbox_cmd_hdr(surf_op, 3));
+    dw.push(((surface.height - 1) << 16) | ((surface.width - 1) & 0xFFFF));
+    dw.push((surf_fmt_code << 27) | (1 << 26) | pitch_minus1); // Interleave Chroma = 1 (NV12/P010)
+
+    // 3. *_PIPE_BUF_ADDR_STATE (7 dwords): 64-bit Luma + 64-bit Chroma target plane physical addresses
+    dw.push(intel_vdbox_cmd_hdr(buf_op, 7));
+    dw.push((surface.luma_phys_or_offset & 0xFFFF_FFFF) as u32);
+    dw.push((surface.luma_phys_or_offset >> 32) as u32);
+    dw.push(0); // MOCS / memory compression control
+    dw.push((surface.chroma_phys_or_offset & 0xFFFF_FFFF) as u32);
+    dw.push((surface.chroma_phys_or_offset >> 32) as u32);
+    dw.push(0);
+
+    // 4. *_IND_OBJ_BASE_ADDR_STATE (6 dwords): 64-bit Bitstream base + 64-bit upper bound
+    let bs_end = bitstream_phys
+        .saturating_add(bitstream_offset as u64)
+        .saturating_add(bitstream_len as u64)
+        .saturating_add(4095)
+        & !4095u64;
+    dw.push(intel_vdbox_cmd_hdr(ind_op, 6));
+    dw.push((bitstream_phys & 0xFFFF_FFFF) as u32);
+    dw.push((bitstream_phys >> 32) as u32);
+    dw.push(0);
+    dw.push((bs_end & 0xFFFF_FFFF) as u32);
+    dw.push((bs_end >> 32) as u32);
+
+    // 5. Bitstream Slice Data Object (`MFD_AVC_BSD_OBJECT` / `HCP_BSD_OBJECT` / `AVP_BSD_OBJECT`, 3 dwords)
+    dw.push(intel_vdbox_cmd_hdr(bsd_op, 3));
+    dw.push(bitstream_len);
+    dw.push(bitstream_offset);
+
+    // 6. `MI_FLUSH_DW` (5 dwords) writing 64-bit `fence_seqno` to `fence_phys_addr` + `MI_BATCH_BUFFER_END`
+    dw.push(INTEL_MI_FLUSH_DW_QWORD_FENCE);
+    dw.push((fence_phys_addr & 0xFFFF_FFF8) as u32);
+    dw.push((fence_phys_addr >> 32) as u32);
+    dw.push((fence_seqno & 0xFFFF_FFFF) as u32);
+    dw.push((fence_seqno >> 32) as u32);
+    dw.push(INTEL_MI_BATCH_BUFFER_END);
+
+    // Pad to qword (2-dword) VCS batch ring alignment
+    if (dw.len() & 1) != 0 {
+        dw.push(0);
+    }
+
+    Ok(IntelVdboxBatchPacket {
+        profile,
+        pipe_mode_opcode: pipe_op,
+        bsd_object_opcode: bsd_op,
+        dwords: dw,
+        fence_phys_addr,
+        fence_seqno,
+    })
+}
+
+/// Constructed AMD VCN 3.0 / 4.0 Unified Decode Ring Indirect Buffer (`IB`) packet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AmdVcnDecodeIbPacket {
+    pub profile: VaCodecProfile,
+    pub codec_ctx_id: u32,
+    pub session_id: u32,
+    pub ib_dwords: Vec<u32>,
+    pub fence_phys_addr: u64,
+    pub fence_seqno: u32,
+}
+
+/// Builds an AMD VCN 3.0 / 4.0 Unified Ring Indirect Buffer (`RDECODE_IB_PARAM_SESSION_INFO` +
+/// `RDECODE_IB_PARAM_DECODE_BUFFER` + `UVD_CTX_CODEC_*` + VCN fence completion packet), padded to 8 dwords.
+pub fn build_amd_vcn_decode_ib(
+    profile: VaCodecProfile,
+    session_id: u32,
+    surface: &VaDecodeSurfaceDesc,
+    msg_buf_phys: u64,
+    bitstream_phys: u64,
+    bitstream_len: u32,
+    fence_phys_addr: u64,
+    fence_seqno: u32,
+) -> Result<AmdVcnDecodeIbPacket, &'static str> {
+    if surface.width < 16 || surface.height < 16 || surface.width > 8192 || surface.height > 8192 {
+        return Err("AMD VCN surface dimensions out of 16..=8192 bounds");
+    }
+    if bitstream_len == 0 {
+        return Err("AMD VCN bitstream buffer length must be non-zero");
+    }
+    if (fence_phys_addr & 0x3) != 0 {
+        return Err("AMD VCN fence address must be 4-byte dword aligned");
+    }
+
+    let codec_ctx_id = match profile {
+        VaCodecProfile::H264High => UVD_CTX_CODEC_H264,
+        VaCodecProfile::HevcMain | VaCodecProfile::HevcMain10 => UVD_CTX_CODEC_HEVC,
+        VaCodecProfile::Av1Main8 | VaCodecProfile::Av1Main10 => UVD_CTX_CODEC_AV1,
+    };
+    let is_10bit = surface.pixel_format == VaPixelFormat::P010 || profile.bit_depth() == 10;
+
+    let mut ib = Vec::with_capacity(24);
+
+    // Sub-packet 1: `RDECODE_IB_PARAM_SESSION_INFO` (3 dwords = 12 bytes)
+    ib.push(12);
+    ib.push(RDECODE_IB_PARAM_SESSION_INFO);
+    ib.push(session_id);
+
+    // Sub-packet 2: `RDECODE_IB_PARAM_DECODE_BUFFER` (17 dwords = 68 bytes)
+    let valid_buf_mask: u32 = (1 << RDECODE_CMD_MSG_BUFFER)
+        | (1 << RDECODE_CMD_DECODING_TARGET_BUFFER)
+        | (1 << RDECODE_CMD_BITSTREAM_BUFFER)
+        | (1 << RDECODE_CMD_FENCE);
+    ib.push(68);
+    ib.push(RDECODE_IB_PARAM_DECODE_BUFFER);
+    ib.push(valid_buf_mask);
+    ib.push(codec_ctx_id | ((is_10bit as u32) << 16));
+    ib.push((surface.height << 16) | (surface.width & 0xFFFF));
+    // Message buffer physical address (hi, lo)
+    ib.push((msg_buf_phys >> 32) as u32);
+    ib.push((msg_buf_phys & 0xFFFF_FFFF) as u32);
+    // Target Luma + Chroma surface plane physical addresses (hi, lo)
+    ib.push((surface.luma_phys_or_offset >> 32) as u32);
+    ib.push((surface.luma_phys_or_offset & 0xFFFF_FFFF) as u32);
+    ib.push((surface.chroma_phys_or_offset >> 32) as u32);
+    ib.push((surface.chroma_phys_or_offset & 0xFFFF_FFFF) as u32);
+    // Bitstream slice buffer physical address (hi, lo) + byte length
+    ib.push((bitstream_phys >> 32) as u32);
+    ib.push((bitstream_phys & 0xFFFF_FFFF) as u32);
+    ib.push(bitstream_len);
+    // Unified ring completion fence (hi, lo, seqno)
+    ib.push((fence_phys_addr >> 32) as u32);
+    ib.push((fence_phys_addr & 0xFFFF_FFFF) as u32);
+    ib.push(fence_seqno);
+
+    // Align VCN unified ring IB submission to 8-dword boundary with `RDECODE_IB_NOP`
+    while (ib.len() & 7) != 0 {
+        ib.push(RDECODE_IB_NOP);
+    }
+
+    Ok(AmdVcnDecodeIbPacket {
+        profile,
+        codec_ctx_id,
+        session_id,
+        ib_dwords: ib,
+        fence_phys_addr,
+        fence_seqno,
+    })
+}
+
+/// Framed OASIS VirtIO-Video v1.2 `cmdq` request buffer (little-endian wire representation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VirtioVideoQueueFrame {
+    pub cmd_type: u32,
+    pub stream_id: u32,
+    pub bytes: Vec<u8>,
+}
+
+#[inline]
+fn push_le32(buf: &mut Vec<u8>, v: u32) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+#[inline]
+fn push_le64(buf: &mut Vec<u8>, v: u64) {
+    buf.extend_from_slice(&v.to_le_bytes());
+}
+
+/// Maps [`VaCodecProfile`] to the VirtIO-Video coded bitstream format constant (`VIRTIO_VIDEO_FORMAT_*`).
+pub const fn virtio_video_coded_format(profile: VaCodecProfile) -> u32 {
+    match profile {
+        VaCodecProfile::H264High => VIRTIO_VIDEO_FORMAT_H264,
+        VaCodecProfile::HevcMain | VaCodecProfile::HevcMain10 => VIRTIO_VIDEO_FORMAT_HEVC,
+        VaCodecProfile::Av1Main8 | VaCodecProfile::Av1Main10 => VIRTIO_VIDEO_FORMAT_AV1,
+    }
+}
+
+/// Builds a `VIRTIO_VIDEO_CMD_STREAM_CREATE` (`0x0103`) 84-byte little-endian `cmdq` request frame.
+pub fn build_virtio_video_stream_create(
+    stream_id: u32,
+    profile: VaCodecProfile,
+    tag: &str,
+) -> Result<VirtioVideoQueueFrame, &'static str> {
+    if stream_id == 0 {
+        return Err("VirtIO-Video stream_id must be non-zero");
+    }
+    let mut bytes = Vec::with_capacity(84);
+    // `struct virtio_video_cmd_hdr { le32 type; le32 stream_id; }`
+    push_le32(&mut bytes, VIRTIO_VIDEO_CMD_STREAM_CREATE);
+    push_le32(&mut bytes, stream_id);
+    // `in_mem_type`, `out_mem_type`, `coded_format`
+    push_le32(&mut bytes, VIRTIO_VIDEO_MEM_TYPE_GUEST_PAGES);
+    push_le32(&mut bytes, VIRTIO_VIDEO_MEM_TYPE_GUEST_PAGES);
+    push_le32(&mut bytes, virtio_video_coded_format(profile));
+    // `char tag[64]` zero-padded UTF-8/ASCII debug tag
+    let mut tag_buf = [0u8; 64];
+    let raw = tag.as_bytes();
+    let copy_len = raw.len().min(63);
+    tag_buf[..copy_len].copy_from_slice(&raw[..copy_len]);
+    bytes.extend_from_slice(&tag_buf);
+
+    Ok(VirtioVideoQueueFrame {
+        cmd_type: VIRTIO_VIDEO_CMD_STREAM_CREATE,
+        stream_id,
+        bytes,
+    })
+}
+
+/// Builds a `VIRTIO_VIDEO_CMD_RESOURCE_QUEUE` (`0x0106`) `cmdq` request frame for either
+/// `VIRTIO_VIDEO_QUEUE_TYPE_INPUT` (compressed bitstream slice) or `VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT` (`NV12`/`P010` planes).
+pub fn build_virtio_video_resource_queue(
+    stream_id: u32,
+    queue_type: u32,
+    resource_id: u32,
+    timestamp_ns: u64,
+    plane_data_sizes: &[u32],
+) -> Result<VirtioVideoQueueFrame, &'static str> {
+    if stream_id == 0 || resource_id == 0 {
+        return Err("VirtIO-Video stream_id and resource_id must be non-zero");
+    }
+    if queue_type != VIRTIO_VIDEO_QUEUE_TYPE_INPUT && queue_type != VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT {
+        return Err("VirtIO-Video invalid queue_type");
+    }
+    if plane_data_sizes.is_empty() || plane_data_sizes.len() > 4 {
+        return Err("VirtIO-Video resource queue requires 1..=4 plane data_sizes");
+    }
+
+    let mut bytes = Vec::with_capacity(32 + plane_data_sizes.len() * 4);
+    // `struct virtio_video_cmd_hdr` (8 bytes)
+    push_le32(&mut bytes, VIRTIO_VIDEO_CMD_RESOURCE_QUEUE);
+    push_le32(&mut bytes, stream_id);
+    // `queue_type`, `resource_id`, `flags`, `num_data_sizes` (16 bytes)
+    push_le32(&mut bytes, queue_type);
+    push_le32(&mut bytes, resource_id);
+    push_le32(&mut bytes, 0);
+    push_le32(&mut bytes, plane_data_sizes.len() as u32);
+    // `le64 timestamp` (8 bytes)
+    push_le64(&mut bytes, timestamp_ns);
+    // `le32 data_sizes[VIRTIO_VIDEO_MAX_PLANES]` (4 slots = 16 bytes -> total 48-byte fixed struct)
+    for i in 0..4 {
+        let sz = plane_data_sizes.get(i).copied().unwrap_or(0);
+        push_le32(&mut bytes, sz);
+    }
+
+    Ok(VirtioVideoQueueFrame {
+        cmd_type: VIRTIO_VIDEO_CMD_RESOURCE_QUEUE,
+        stream_id,
+        bytes,
+    })
+}
+
+/// Convenience framer queuing a decoded `NV12`/`P010` [`VaDecodeSurfaceDesc`] onto VirtIO-Video `OUTPUT` queue.
+pub fn build_virtio_video_queue_surface(
+    stream_id: u32,
+    surface: &VaDecodeSurfaceDesc,
+) -> Result<VirtioVideoQueueFrame, &'static str> {
+    let planes = [surface.luma_plane_bytes(), surface.chroma_plane_bytes()];
+    build_virtio_video_resource_queue(
+        stream_id,
+        VIRTIO_VIDEO_QUEUE_TYPE_INPUT_OR_OUTPUT_OUT,
+        surface.surface_id.max(1),
+        surface.pts_us.saturating_mul(1000),
+        &planes,
+    )
+}
+
+const VIRTIO_VIDEO_QUEUE_TYPE_INPUT_OR_OUTPUT_OUT: u32 = VIRTIO_VIDEO_QUEUE_TYPE_OUTPUT;
+}
+
+#[allow(unused_imports)]
+pub use vaapi_hal::*;
+

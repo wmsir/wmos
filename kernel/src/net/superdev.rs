@@ -1,4 +1,4 @@
-//! WMOS v81.0.0 Super Device & Continuity LAN Bus (`superdev`).
+//! WMOS v82.0.0 Super Device & Continuity LAN Bus (`superdev`).
 //!
 //! Implements real HarmonyOS "Super Device" (超级终端) + Apple Continuity (隔空投送 AirDrop,
 //! Universal Clipboard 通用剪贴板, Cross-Device Task Handoff 任务流转) over IPv4 LAN:

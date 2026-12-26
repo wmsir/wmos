@@ -40,7 +40,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 
 /**
- * WMOS v81.0.0 Zero-Root Android Mobile Launcher & Native Super Device LAN Companion.
+ * WMOS v82.0.0 Zero-Root Android Mobile Launcher & Native Super Device LAN Companion.
  * 1) Live hardware compatibility probe (ABI, API level, Android 13+ ARM64 AVF/pKVM, display DPI).
  * 2) Launches WMOS via 1-tap Native ARM64 AVF or x86_64 iOS 18 (Termux + QEMU + UEFI OVMF).
  * 3) Built-in zero-dependency LAN Super Device Companion (UDP :19996 Discovery & Universal Clipboard,
@@ -48,7 +48,7 @@ import java.nio.charset.StandardCharsets;
  */
 public class MainActivity extends Activity {
 
-    private static final String WMOS_VERSION = "81.0.0";
+    private static final String WMOS_VERSION = "82.0.0";
     private static final String RELEASE_IMG_URL =
             "https://github.com/wmsir/wmos/releases/latest/download/wmos.img";
     private static final String RELEASE_ARM64_URL =

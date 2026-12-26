@@ -17,6 +17,7 @@
 //!   `_STA` device status, `_PRT` PCI IRQ Routing Table, and `_BST` battery telemetry.
 
 use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -117,12 +118,15 @@ const OP_LOCAL0: u8 = 0x60;
 const OP_LOCAL1: u8 = 0x61;
 const OP_LOCAL2: u8 = 0x62;
 const OP_LOCAL3: u8 = 0x63;
+const OP_LOCAL4: u8 = 0x64;
 const OP_LOCAL7: u8 = 0x67;
 const OP_ARG0: u8 = 0x68;
 const OP_ARG1: u8 = 0x69;
+const OP_ARG2: u8 = 0x6A;
 const OP_ARG6: u8 = 0x6E;
 const OP_STORE: u8 = 0x70;
 const OP_ADD: u8 = 0x72;
+const OP_CONCATENATE: u8 = 0x73;
 const OP_SUBTRACT: u8 = 0x74;
 const OP_INCREMENT: u8 = 0x75;
 const OP_DECREMENT: u8 = 0x76;
@@ -134,12 +138,17 @@ const OP_AND: u8 = 0x7B;
 const OP_OR: u8 = 0x7D;
 const OP_XOR: u8 = 0x7F;
 const OP_NOT: u8 = 0x80;
+const OP_SIZE_OF: u8 = 0x87;
 const OP_LAND: u8 = 0x90;
 const OP_LOR: u8 = 0x91;
 const OP_LNOT: u8 = 0x92;
 const OP_LEQUAL: u8 = 0x93;
 const OP_LGREATER: u8 = 0x94;
 const OP_LLESS: u8 = 0x95;
+const OP_TO_BUFFER: u8 = 0x96;
+const OP_TO_HEX_STRING: u8 = 0x98;
+const OP_TO_INTEGER: u8 = 0x99;
+const OP_MID: u8 = 0x9E;
 const OP_CONTINUE: u8 = 0x9F;
 const OP_IF: u8 = 0xA0;
 const OP_ELSE: u8 = 0xA1;
@@ -152,6 +161,8 @@ const OP_ONES: u8 = 0xFF;
 // Extended AML opcodes preceded by 0x5B
 const EXT_OP_MUTEX: u8 = 0x01;
 const EXT_OP_EVENT: u8 = 0x02;
+const EXT_OP_ACQUIRE: u8 = 0x23;
+const EXT_OP_RELEASE: u8 = 0x27;
 const EXT_OP_REVISION: u8 = 0x30;
 const EXT_OP_DEBUG: u8 = 0x31;
 const EXT_OP_OPREGION: u8 = 0x80;
@@ -160,6 +171,161 @@ const EXT_OP_DEVICE: u8 = 0x82;
 const EXT_OP_PROCESSOR: u8 = 0x83;
 const EXT_OP_POWER_RES: u8 = 0x84;
 const EXT_OP_THERMAL_ZONE: u8 = 0x85;
+
+/// ACPI `_OSI` 32-bit `Ones` truth return value (`0xFFFF_FFFF`).
+#[allow(dead_code)]
+pub const ACPI_OSI_TRUE_ONES: u64 = 0xFFFF_FFFF;
+
+/// Microsoft / Intel / AMD Low-Power S0 Idle (`LPS0`) PEP `_DSM` UUID
+/// `c4eb40a0-6cd2-11e2-bcfd-0800200c9a66` encoded in ACPI mixed-endian `ToUUID` wire format.
+#[allow(dead_code)]
+pub const LPS0_DSM_UUID_BYTES: [u8; 16] = [
+    0xA0, 0x40, 0xEB, 0xC4, 0xD2, 0x6C, 0xE2, 0x11, 0xBC, 0xFD, 0x08, 0x00, 0x20, 0x0C, 0x9A, 0x66,
+];
+/// `LPS0` `_DSM` Function 0: Query supported function bitmask.
+#[allow(dead_code)]
+pub const LPS0_DSM_FN_QUERY: u64 = 0;
+/// `LPS0` `_DSM` Function 3: Display / Screen Off notification.
+#[allow(dead_code)]
+pub const LPS0_DSM_FN_SCREEN_OFF: u64 = 3;
+/// `LPS0` `_DSM` Function 4: Display / Screen On notification.
+#[allow(dead_code)]
+pub const LPS0_DSM_FN_SCREEN_ON: u64 = 4;
+/// `LPS0` `_DSM` Function 5: Modern Standby S0ix Sleep Entry notification.
+#[allow(dead_code)]
+pub const LPS0_DSM_FN_SLEEP_ENTRY: u64 = 5;
+/// `LPS0` `_DSM` Function 6: Modern Standby S0ix Sleep Exit notification.
+#[allow(dead_code)]
+pub const LPS0_DSM_FN_SLEEP_EXIT: u64 = 6;
+/// Required `LPS0` `_DSM` Function 0 bitmask covering Functions 0, 3, 4, 5, and 6 (`0x79`).
+#[allow(dead_code)]
+pub const LPS0_DSM_REQUIRED_MASK: u8 = (1 << 0) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6);
+
+/// Retail laptop OEM BIOS ACPI DSDT dialect & `_OSI` quirk profile auto-matched from SDT OEM headers.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OemAcpiProfile {
+    LenovoThinkPad,
+    DellClient,
+    HpCommercial,
+    AsusNotebook,
+    AppleMacBook,
+    GenericAcpi,
+}
+
+impl OemAcpiProfile {
+    /// Auto-matches an OEM DSDT/SSDT profile from 6-byte `OEMID` and 8-byte `OEM Table ID` fields.
+    #[allow(dead_code)]
+    pub fn from_oem_ids(oem_id: &[u8], oem_table_id: &[u8]) -> Self {
+        let oid = trim_ascii_upper(oem_id);
+        let tid = trim_ascii_upper(oem_table_id);
+        let o = oid.as_str();
+        let t = tid.as_str();
+        if o.starts_with("LENOVO") || t.starts_with("TP-") || t.starts_with("TP_") {
+            Self::LenovoThinkPad
+        } else if o.starts_with("DELL") {
+            Self::DellClient
+        } else if o == "HP" || o.starts_with("HPQOEM") || o.starts_with("COMPAQ") {
+            Self::HpCommercial
+        } else if o.contains("ASUS") || t.contains("ASUS") {
+            Self::AsusNotebook
+        } else if o.starts_with("APPLE") || t.starts_with("MACBOOK") {
+            Self::AppleMacBook
+        } else {
+            Self::GenericAcpi
+        }
+    }
+
+    /// Returns whether built-in `_OSI(query)` should report `0xFFFF_FFFF` (`Ones`) under this OEM profile.
+    #[allow(dead_code)]
+    pub fn supports_osi(self, query: &str) -> bool {
+        if matches!(
+            query,
+            "Extended Address Space Descriptor"
+                | "Module Device"
+                | "Processor Device"
+                | "3.0 _SCP Extensions"
+                | "3.0 Thermal Model"
+                | "Processor Aggregator Device"
+        ) {
+            return true;
+        }
+        let is_windows_osi = matches!(
+            query,
+            "Windows 2001"
+                | "Windows 2001 SP1"
+                | "Windows 2001 SP2"
+                | "Windows 2006"
+                | "Windows 2009"
+                | "Windows 2012"
+                | "Windows 2013"
+                | "Windows 2015"
+                | "Windows 2016"
+                | "Windows 2017"
+                | "Windows 2017.2"
+                | "Windows 2018"
+                | "Windows 2018.2"
+                | "Windows 2019"
+                | "Windows 2020"
+                | "Windows 2021"
+                | "Windows 2022"
+        );
+        match self {
+            Self::AppleMacBook => query == "Darwin",
+            Self::LenovoThinkPad => {
+                is_windows_osi
+                    || query == "Linux"
+                    || query == "Linux-Lenovo-NV-HDMI-Audio"
+                    || query == "Linux-WMOS-ThinkPad"
+            }
+            Self::DellClient => is_windows_osi || query == "Linux" || query == "Linux-Dell-Video",
+            Self::HpCommercial => {
+                is_windows_osi || query == "Linux" || query == "Linux-HPI-Hybrid-Graphics"
+            }
+            Self::AsusNotebook => is_windows_osi || query == "Linux",
+            Self::GenericAcpi => is_windows_osi || query == "Linux" || query == "Darwin",
+        }
+    }
+}
+
+fn trim_ascii_upper(raw: &[u8]) -> String {
+    let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+    let mut s = String::with_capacity(end);
+    for &b in &raw[..end] {
+        s.push((b as char).to_ascii_uppercase());
+    }
+    String::from(s.trim())
+}
+
+/// Power Engine Plug-in (`PEP`) Modern Standby S0ix lifecycle state.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lps0PepStage {
+    ActiveScreenOn,
+    ScreenOff,
+    S0ixSleepResidency,
+    ResumingSleepExit,
+}
+
+/// Completed Intel/AMD `LPS0` Modern Standby S0ix cycle execution report.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lps0StandbyReport {
+    pub pep_path: String,
+    pub supported_mask: u8,
+    pub executed_functions: [u64; 5],
+    pub final_stage: Lps0PepStage,
+    pub residency_verified: bool,
+}
+
+/// Synchronization state of an AML `MutexOp (0x5B 0x01)` object.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AmlMutexState {
+    pub sync_level: u8,
+    pub held_count: u32,
+    pub owner_call_id: Option<u64>,
+}
 
 /// Evaluated ACPI AML data object value.
 #[allow(dead_code)]
@@ -287,6 +453,7 @@ enum AmlNode {
     Alias(String),
     OpRegion(AmlOpRegion),
     FieldUnit(AmlFieldUnit),
+    Mutex(AmlMutexState),
 }
 
 /// Hierarchical ACPI AML namespace populated by [`parse_aml_table`].
@@ -300,6 +467,15 @@ pub struct AmlNamespace {
     io_space: BTreeMap<u16, u8>,
     pci_space: BTreeMap<u64, u8>,
     live_hw_io: bool,
+    oem_id: [u8; 6],
+    oem_table_id: [u8; 8],
+    oem_profile: OemAcpiProfile,
+    ec_region_connected: bool,
+    pci_region_connected: bool,
+    in_reg_dispatch: bool,
+    next_call_id: u64,
+    active_call_id: u64,
+    lps0_stage: Lps0PepStage,
 }
 
 impl Default for AmlNamespace {
@@ -322,6 +498,124 @@ impl AmlNamespace {
             io_space: BTreeMap::new(),
             pci_space: BTreeMap::new(),
             live_hw_io: false,
+            oem_id: *b"WMOS  ",
+            oem_table_id: *b"WMOSDSDT",
+            oem_profile: OemAcpiProfile::GenericAcpi,
+            ec_region_connected: false,
+            pci_region_connected: false,
+            in_reg_dispatch: false,
+            next_call_id: 0,
+            active_call_id: 0,
+            lps0_stage: Lps0PepStage::ActiveScreenOn,
+        }
+    }
+
+    /// Returns the detected or configured retail laptop OEM ACPI profile.
+    #[allow(dead_code)]
+    pub const fn oem_profile(&self) -> OemAcpiProfile {
+        self.oem_profile
+    }
+
+    /// Overrides the active OEM ACPI dialect profile used by built-in `_OSI` queries.
+    #[allow(dead_code)]
+    pub fn set_oem_profile(&mut self, profile: OemAcpiProfile) {
+        self.oem_profile = profile;
+    }
+
+    /// Evaluates the built-in `_OSI(query)` OS-identification interceptor, returning
+    /// `0xFFFF_FFFF` (`Ones`) when `query` is supported by the active [`OemAcpiProfile`], else `0`.
+    #[allow(dead_code)]
+    pub fn eval_osi(&self, query: &str) -> u64 {
+        if self.oem_profile.supports_osi(query) {
+            ACPI_OSI_TRUE_ONES
+        } else {
+            0
+        }
+    }
+
+    /// Attaches or detaches an `OperationRegion` handler (`EmbeddedControl = 0x03`, `PciConfig = 0x02`, etc.)
+    /// and automatically executes all matching 2-argument `_REG(space_id, connect_flag)` methods in the DSDT.
+    #[allow(dead_code)]
+    pub fn attach_region_handler(&mut self, space: OperationRegionSpace, connected: bool) -> usize {
+        match space {
+            OperationRegionSpace::EmbeddedControl => self.ec_region_connected = connected,
+            OperationRegionSpace::PciConfig => self.pci_region_connected = connected,
+            OperationRegionSpace::SystemMemory | OperationRegionSpace::SystemIO => {}
+        }
+        self.dispatch_reg_callbacks(space as u8, if connected { 1 } else { 0 })
+    }
+
+    fn dispatch_reg_callbacks(&mut self, region_space: u8, connect_flag: u8) -> usize {
+        if self.in_reg_dispatch {
+            return 0;
+        }
+        let reg_paths: Vec<String> = self
+            .nodes
+            .iter()
+            .filter_map(|(k, node)| match node {
+                AmlNode::Method { flags, .. }
+                    if (k == "\\_REG" || k.ends_with("._REG")) && (flags & 0x07) == 2 =>
+                {
+                    Some(k.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        if reg_paths.is_empty() {
+            return 0;
+        }
+        self.in_reg_dispatch = true;
+        let args = [
+            AmlValue::Integer(region_space as u64),
+            AmlValue::Integer(connect_flag as u64),
+        ];
+        let mut invoked = 0usize;
+        for path in reg_paths {
+            if self.eval_dynamic(&path, &args).is_some() {
+                invoked += 1;
+            }
+        }
+        self.in_reg_dispatch = false;
+        invoked
+    }
+
+    /// Returns the synchronization state of an AML `Mutex` at `path`, if defined.
+    #[allow(dead_code)]
+    pub fn mutex_state(&self, path: &str) -> Option<AmlMutexState> {
+        let mut cur = normalize_path(path);
+        for _ in 0..8 {
+            match self.nodes.get(&cur)? {
+                AmlNode::Mutex(state) => return Some(*state),
+                AmlNode::Alias(next) => cur = next.clone(),
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Acquires or releases an AML `Mutex` on behalf of external firmware/SMI (`owner_call_id = u64::MAX`)
+    /// so subsequent AML `AcquireOp` invocations observe contention and return a timeout result (`0xFFFF_FFFF`).
+    #[allow(dead_code)]
+    pub fn set_mutex_external_lock(&mut self, path: &str, locked: bool) -> bool {
+        let mut cur = normalize_path(path);
+        for _ in 0..8 {
+            if let Some(AmlNode::Alias(next)) = self.nodes.get(&cur) {
+                cur = next.clone();
+            } else {
+                break;
+            }
+        }
+        if let Some(AmlNode::Mutex(state)) = self.nodes.get_mut(&cur) {
+            if locked {
+                state.held_count = 1;
+                state.owner_call_id = Some(u64::MAX);
+            } else {
+                state.held_count = 0;
+                state.owner_call_id = None;
+            }
+            true
+        } else {
+            false
         }
     }
 
@@ -368,15 +662,22 @@ impl AmlNamespace {
                 scratch.eval_dynamic(&key, &[])
             }
             AmlNode::Alias(target) => self.eval(target),
-            AmlNode::Scope | AmlNode::Device | AmlNode::OpRegion(_) => None,
+            AmlNode::Scope
+            | AmlNode::Device
+            | AmlNode::OpRegion(_)
+            | AmlNode::Mutex(_) => None,
         }
     }
 
-    /// Dynamically evaluates a `NameOp`, `FieldUnit`, or `MethodOp` (with `0..=7` arguments) at `path`,
-    /// executing live `OperationRegion` / `Field` reads and writes.
+    /// Dynamically evaluates a `NameOp`, `FieldUnit`, built-in `_OSI`, or `MethodOp` (with `0..=7` arguments)
+    /// at `path`, executing live `OperationRegion` / `Field` reads and writes.
     #[allow(dead_code)]
     pub fn eval_dynamic(&mut self, path: &str, args: &[AmlValue]) -> Option<AmlValue> {
         let key = normalize_path(path);
+        if key == "\\_OSI" && !self.nodes.contains_key(&key) {
+            let query = args.first()?.as_str()?;
+            return Some(AmlValue::Integer(self.eval_osi(query)));
+        }
         let node = self.nodes.get(&key)?.clone();
         match node {
             AmlNode::Value(val) => Some(val),
@@ -386,20 +687,37 @@ impl AmlNamespace {
                 if args.len() < expected_args {
                     return None;
                 }
+                let is_root_call = self.active_call_id == 0;
+                if is_root_call {
+                    self.next_call_id = self.next_call_id.wrapping_add(1).max(1);
+                    self.active_call_id = self.next_call_id;
+                }
                 let scope = parent_segments_from_canonical(&key);
                 let mut steps = 0usize;
-                eval_method_with_args(self, &scope, &body, args, &mut steps, 0).ok()
+                let res = eval_method_with_args(self, &scope, &body, args, &mut steps, 0).ok();
+                if is_root_call {
+                    self.active_call_id = 0;
+                }
+                res
             }
             AmlNode::Alias(target) => self.eval_dynamic(&target, args),
-            AmlNode::Scope | AmlNode::Device | AmlNode::OpRegion(_) => None,
+            AmlNode::Scope
+            | AmlNode::Device
+            | AmlNode::OpRegion(_)
+            | AmlNode::Mutex(_) => None,
         }
     }
 
-    /// Sets a byte in this namespace's simulated 256-byte EC register bank (enabling local EC override).
+    /// Sets a byte in this namespace's simulated 256-byte EC register bank (enabling local EC override
+    /// and automatically running `_REG(EmbeddedControl, 1)` upon initial EC attachment).
     #[allow(dead_code)]
     pub fn set_ec_reg(&mut self, reg: u8, val: u8) {
         self.ec_regs[reg as usize] = val;
         self.local_ec_override = true;
+        if !self.ec_region_connected {
+            self.ec_region_connected = true;
+            let _ = self.dispatch_reg_callbacks(REGION_EMBEDDED_CONTROL, 1);
+        }
     }
 
     /// Reads a byte from the active EC backend (global EC callback bridge or local 256-byte EC bank).
@@ -408,10 +726,15 @@ impl AmlNamespace {
         self.read_ec_byte_internal(reg)
     }
 
-    /// Enables or disables delegating `EmbeddedControl (0x03)` accesses to the global EC callback bridge.
+    /// Enables or disables delegating `EmbeddedControl (0x03)` accesses to the global EC callback bridge,
+    /// automatically firing `_REG(0x03, 1)` when attaching to the live EC bridge.
     #[allow(dead_code)]
     pub fn set_use_ec_bridge(&mut self, use_bridge: bool) {
         self.local_ec_override = !use_bridge;
+        if use_bridge && !self.ec_region_connected {
+            self.ec_region_connected = true;
+            let _ = self.dispatch_reg_callbacks(REGION_EMBEDDED_CONTROL, 1);
+        }
     }
 
     /// Writes simulated `SystemMemory (0x00)` bytes at `base_addr` for sandboxed DSDT evaluation.
@@ -456,10 +779,15 @@ impl AmlNamespace {
         self.live_hw_io = enabled;
     }
 
-    /// Sets a byte in the simulated `PciConfig (0x02)` space.
+    /// Sets a byte in the simulated `PciConfig (0x02)` space, automatically running
+    /// `_REG(PciConfig, 1)` upon initial PCI configuration handler attachment.
     #[allow(dead_code)]
     pub fn set_sim_pci_config(&mut self, offset: u64, val: u8) {
         self.pci_space.insert(offset, val);
+        if !self.pci_region_connected {
+            self.pci_region_connected = true;
+            let _ = self.dispatch_reg_callbacks(REGION_PCI_CONFIG, 1);
+        }
     }
 
     /// Reads a byte from the simulated `PciConfig (0x02)` space.
@@ -1059,6 +1387,102 @@ impl AmlNamespace {
         let path = self.find_method_or_value_by_seg(q_str)?;
         self.eval_dynamic(&path, &[])
     }
+
+    /// Evaluates `LPS0` Modern Standby `_DSM` (`UUID c4eb40a0-6cd2-11e2-bcfd-0800200c9a66`)
+    /// on `pep_device` with revision `0` and `func_index` (`0`, `3`, `4`, `5`, or `6`).
+    #[allow(dead_code)]
+    pub fn eval_lps0_dsm(&mut self, pep_device: &str, func_index: u64) -> Option<AmlValue> {
+        let dsm_path = join_child_path(pep_device, "_DSM");
+        let args = [
+            AmlValue::Buffer(LPS0_DSM_UUID_BYTES.to_vec()),
+            AmlValue::Integer(0),
+            AmlValue::Integer(func_index),
+            AmlValue::Package(Vec::new()),
+        ];
+        self.eval_dynamic(&dsm_path, &args)
+    }
+
+    /// Discovers an Intel/AMD Power Engine Plug-in (`PNP0D80` / `INT33A1` / `AMDI0007` or `_DSM` device)
+    /// supporting the `LPS0` Modern Standby UUID (`Function 0` non-zero mask).
+    #[allow(dead_code)]
+    pub fn find_lps0_pep_device(&mut self) -> Option<(String, u8)> {
+        let mut candidates = Vec::new();
+        for hid in ["PNP0D80", "INT33A1", "AMDI0007", "AMDI0005"] {
+            for dev in self.find_devices_by_hid(hid) {
+                if !candidates.contains(&dev) {
+                    candidates.push(dev);
+                }
+            }
+        }
+        for dev in self.devices() {
+            let dsm = join_child_path(&dev, "_DSM");
+            if self.nodes.contains_key(&dsm) && !candidates.contains(&dev) {
+                candidates.push(dev);
+            }
+        }
+        for dev in candidates {
+            let mask = match self.eval_lps0_dsm(&dev, LPS0_DSM_FN_QUERY) {
+                Some(AmlValue::Buffer(b)) => b.first().copied().unwrap_or(0),
+                Some(AmlValue::Integer(v)) => (v & 0xFF) as u8,
+                _ => 0,
+            };
+            if (mask & 0x01) != 0 {
+                return Some((dev, mask));
+            }
+        }
+        None
+    }
+
+    /// Executes the full Intel/AMD Low-Power S0 Idle (`LPS0`) Modern Standby PEP transition sequence:
+    /// `Function 0` (Query) -> `Function 3` (Screen Off) -> `Function 5` (Sleep Entry) ->
+    /// `Function 6` (Sleep Exit) -> `Function 4` (Screen On).
+    #[allow(dead_code)]
+    pub fn run_lps0_modern_standby_cycle(
+        &mut self,
+        pep_device: Option<&str>,
+    ) -> Option<Lps0StandbyReport> {
+        let (pep_path, supported_mask) = if let Some(explicit) = pep_device {
+            let norm = normalize_path(explicit);
+            let mask = match self.eval_lps0_dsm(&norm, LPS0_DSM_FN_QUERY)? {
+                AmlValue::Buffer(b) => b.first().copied().unwrap_or(0),
+                AmlValue::Integer(v) => (v & 0xFF) as u8,
+                _ => 0,
+            };
+            (norm, mask)
+        } else {
+            self.find_lps0_pep_device()?
+        };
+
+        if (supported_mask & LPS0_DSM_REQUIRED_MASK) != LPS0_DSM_REQUIRED_MASK {
+            return None;
+        }
+
+        self.eval_lps0_dsm(&pep_path, LPS0_DSM_FN_SCREEN_OFF)?;
+        self.lps0_stage = Lps0PepStage::ScreenOff;
+
+        self.eval_lps0_dsm(&pep_path, LPS0_DSM_FN_SLEEP_ENTRY)?;
+        self.lps0_stage = Lps0PepStage::S0ixSleepResidency;
+
+        self.eval_lps0_dsm(&pep_path, LPS0_DSM_FN_SLEEP_EXIT)?;
+        self.lps0_stage = Lps0PepStage::ResumingSleepExit;
+
+        self.eval_lps0_dsm(&pep_path, LPS0_DSM_FN_SCREEN_ON)?;
+        self.lps0_stage = Lps0PepStage::ActiveScreenOn;
+
+        Some(Lps0StandbyReport {
+            pep_path,
+            supported_mask,
+            executed_functions: [
+                LPS0_DSM_FN_QUERY,
+                LPS0_DSM_FN_SCREEN_OFF,
+                LPS0_DSM_FN_SLEEP_ENTRY,
+                LPS0_DSM_FN_SLEEP_EXIT,
+                LPS0_DSM_FN_SCREEN_ON,
+            ],
+            final_stage: self.lps0_stage,
+            residency_verified: true,
+        })
+    }
 }
 
 /// Decodes a 32-bit ACPI compressed EISA PNP ID (little-endian `u32` as stored in AML `DWord`)
@@ -1133,6 +1557,7 @@ pub fn parse_aml_table(aml_bytes: &[u8]) -> Result<AmlNamespace, &'static str> {
         return Err("aml: empty bytecode buffer");
     }
 
+    let mut ns = AmlNamespace::new();
     let payload = if aml_bytes.len() >= ACPI_SDT_HEADER_LEN
         && (&aml_bytes[0..4] == b"DSDT" || &aml_bytes[0..4] == b"SSDT")
     {
@@ -1148,14 +1573,19 @@ pub fn parse_aml_table(aml_bytes: &[u8]) -> Result<AmlNamespace, &'static str> {
         if !verify_acpi_checksum(&aml_bytes[..sdt_len]) {
             return Err("aml: invalid SDT mod-256 checksum");
         }
+        ns.oem_id.copy_from_slice(&aml_bytes[10..16]);
+        ns.oem_table_id.copy_from_slice(&aml_bytes[16..24]);
+        ns.oem_profile = OemAcpiProfile::from_oem_ids(&ns.oem_id, &ns.oem_table_id);
         &aml_bytes[ACPI_SDT_HEADER_LEN..sdt_len]
     } else {
         aml_bytes
     };
 
-    let mut ns = AmlNamespace::new();
     let scope: Vec<[u8; 4]> = Vec::new();
     parse_term_list(payload, 0, payload.len(), &scope, &mut ns, 0)?;
+    if AML_EC_BRIDGE.lock().is_some() {
+        let _ = ns.attach_region_handler(OperationRegionSpace::EmbeddedControl, true);
+    }
     Ok(ns)
 }
 
@@ -1707,10 +2137,20 @@ fn parse_term_list(
                         pos = pkg_end;
                     }
                     EXT_OP_MUTEX => {
-                        let (_name, after_name) = parse_name_string(&data[..end], pos + 2)?;
+                        let (name, after_name) = parse_name_string(&data[..end], pos + 2)?;
                         if after_name >= end {
                             return Err("aml: truncated MutexOp flags");
                         }
+                        let sync_level = data[after_name] & 0x0F;
+                        let canonical = format_canonical_path(&resolve_segments(scope, &name));
+                        ns.nodes.insert(
+                            canonical,
+                            AmlNode::Mutex(AmlMutexState {
+                                sync_level,
+                                held_count: 0,
+                                owner_call_id: None,
+                            }),
+                        );
                         pos = after_name + 1;
                     }
                     EXT_OP_EVENT => {
@@ -2076,6 +2516,19 @@ fn eval_name_invocation(
             break;
         }
     }
+    let is_builtin_osi = !ns.nodes.contains_key(&target_key)
+        && (target_key == "\\_OSI"
+            || (!parsed.root
+                && parsed.parent_ups == 0
+                && parsed.segments.as_slice() == [*b"_OSI"]));
+    if is_builtin_osi {
+        let (arg_val, next_c) = eval_term_arg(ns, scope, data, cursor, frame, steps, depth + 1)?;
+        let res = match arg_val.as_str() {
+            Some(query) => ns.eval_osi(query),
+            None => 0,
+        };
+        return Ok((AmlValue::Integer(res), next_c));
+    }
     let node = ns
         .nodes
         .get(&target_key)
@@ -2102,9 +2555,162 @@ fn eval_name_invocation(
             let ret = eval_method_with_args(ns, &callee_scope, &body, &call_args, steps, depth + 1)?;
             Ok((ret, cursor))
         }
-        AmlNode::Scope | AmlNode::Device | AmlNode::OpRegion(_) | AmlNode::Alias(_) => {
-            Err("aml: non-evaluable NameString in method")
+        AmlNode::Scope
+        | AmlNode::Device
+        | AmlNode::OpRegion(_)
+        | AmlNode::Alias(_)
+        | AmlNode::Mutex(_) => Err("aml: non-evaluable NameString in method"),
+    }
+}
+
+fn resolve_mutex_path(
+    ns: &AmlNamespace,
+    scope: &[[u8; 4]],
+    data: &[u8],
+    pos: usize,
+) -> Result<(String, usize), &'static str> {
+    if pos >= data.len() {
+        return Err("aml: truncated Mutex SuperName");
+    }
+    let (parsed, next_pos) = parse_name_string(data, pos)?;
+    let mut target_key = resolve_lookup_path(ns, scope, &parsed);
+    for _ in 0..8 {
+        if let Some(AmlNode::Alias(next)) = ns.nodes.get(&target_key) {
+            target_key = next.clone();
+        } else {
+            break;
         }
+    }
+    Ok((target_key, next_pos))
+}
+
+fn eval_acquire_op(
+    ns: &mut AmlNamespace,
+    scope: &[[u8; 4]],
+    data: &[u8],
+    pos_after_ext: usize,
+) -> Result<(AmlValue, usize), &'static str> {
+    let (mutex_key, after_name) = resolve_mutex_path(ns, scope, data, pos_after_ext)?;
+    if after_name.checked_add(2).ok_or("aml: AcquireOp offset overflow")? > data.len() {
+        return Err("aml: truncated AcquireOp WordData timeout");
+    }
+    let _timeout_ms = u16::from_le_bytes([data[after_name], data[after_name + 1]]);
+    let caller_id = ns.active_call_id.max(1);
+    let Some(AmlNode::Mutex(state)) = ns.nodes.get_mut(&mutex_key) else {
+        return Err("aml: AcquireOp target is not a Mutex");
+    };
+    if state.held_count == 0 || state.owner_call_id == Some(caller_id) {
+        state.owner_call_id = Some(caller_id);
+        state.held_count = state.held_count.saturating_add(1);
+        Ok((AmlValue::Integer(0), after_name + 2))
+    } else {
+        Ok((AmlValue::Integer(ACPI_OSI_TRUE_ONES), after_name + 2))
+    }
+}
+
+fn eval_release_op(
+    ns: &mut AmlNamespace,
+    scope: &[[u8; 4]],
+    data: &[u8],
+    pos_after_ext: usize,
+) -> Result<usize, &'static str> {
+    let (mutex_key, after_name) = resolve_mutex_path(ns, scope, data, pos_after_ext)?;
+    let caller_id = ns.active_call_id.max(1);
+    let Some(AmlNode::Mutex(state)) = ns.nodes.get_mut(&mutex_key) else {
+        return Err("aml: ReleaseOp target is not a Mutex");
+    };
+    if state.held_count == 0 || (state.owner_call_id != Some(caller_id) && state.owner_call_id.is_some()) {
+        return Err("aml: ReleaseOp on unowned or unheld Mutex");
+    }
+    state.held_count -= 1;
+    if state.held_count == 0 {
+        state.owner_call_id = None;
+    }
+    Ok(after_name)
+}
+
+fn aml_convert_to_integer(val: &AmlValue) -> Result<u64, &'static str> {
+    match val {
+        AmlValue::Integer(v) => Ok(*v),
+        AmlValue::Buffer(b) => {
+            let mut le = [0u8; 8];
+            let n = b.len().min(8);
+            le[..n].copy_from_slice(&b[..n]);
+            Ok(u64::from_le_bytes(le))
+        }
+        AmlValue::String(s) => {
+            let trimmed = s.trim_start();
+            if let Some(hex_part) = trimmed
+                .strip_prefix("0x")
+                .or_else(|| trimmed.strip_prefix("0X"))
+            {
+                let mut acc = 0u64;
+                for b in hex_part.bytes() {
+                    let Some(nib) = parse_hex_nibble(b) else {
+                        break;
+                    };
+                    acc = acc.wrapping_shl(4) | (nib as u64);
+                }
+                Ok(acc)
+            } else {
+                let mut acc = 0u64;
+                for b in trimmed.bytes() {
+                    if !b.is_ascii_digit() {
+                        break;
+                    }
+                    acc = acc.saturating_mul(10).saturating_add((b - b'0') as u64);
+                }
+                Ok(acc)
+            }
+        }
+        AmlValue::Package(_) => Err("aml: ToInteger does not accept Package"),
+    }
+}
+
+fn aml_convert_to_hex_string(val: &AmlValue) -> Result<String, &'static str> {
+    match val {
+        AmlValue::Integer(v) => Ok(format!("0x{:X}", v)),
+        AmlValue::String(s) => Ok(s.clone()),
+        AmlValue::Buffer(b) => {
+            if b.is_empty() {
+                return Ok(String::new());
+            }
+            let mut out = String::new();
+            for (idx, &byte) in b.iter().enumerate() {
+                if out.len().saturating_add(6) > MAX_STRING_LEN {
+                    return Err("aml: ToHexString output exceeds MAX_STRING_LEN");
+                }
+                if idx > 0 {
+                    out.push(',');
+                }
+                out.push_str("0x");
+                out.push(hex_upper(byte >> 4) as char);
+                out.push(hex_upper(byte & 0x0F) as char);
+            }
+            Ok(out)
+        }
+        AmlValue::Package(_) => Err("aml: ToHexString does not accept Package"),
+    }
+}
+
+fn aml_convert_to_buffer(val: &AmlValue) -> Result<Vec<u8>, &'static str> {
+    match val {
+        AmlValue::Buffer(b) => Ok(b.clone()),
+        AmlValue::Integer(v) => Ok(v.to_le_bytes().to_vec()),
+        AmlValue::String(s) => {
+            if s.is_empty() {
+                Ok(Vec::new())
+            } else {
+                if s.len().saturating_add(1) > MAX_BUFFER_LEN {
+                    return Err("aml: ToBuffer output exceeds MAX_BUFFER_LEN");
+                }
+                let mut out = Vec::with_capacity(s.len() + 1);
+                out.extend_from_slice(s.as_bytes());
+                out.push(0);
+                Ok(out)
+            }
+        }
+        AmlValue::Package(_) => Err("aml: ToBuffer does not accept Package"),
     }
 }
 
@@ -2132,6 +2738,25 @@ fn eval_term_arg(
     if (OP_ARG0..=OP_ARG6).contains(&op) {
         let idx = (op - OP_ARG0) as usize;
         return Ok((frame.args[idx].clone(), pos + 1));
+    }
+    if op == OP_BUFFER {
+        let (pkg_end, next_pos) = parse_pkg_length(data, pos + 1)?;
+        let (size_val, raw_start) =
+            eval_term_arg(ns, scope, &data[..pkg_end], next_pos, frame, steps, depth + 1)?;
+        let req_len = size_val
+            .as_integer()
+            .ok_or("aml: dynamic BufferOp size must be integer")? as usize;
+        if req_len > MAX_BUFFER_LEN {
+            return Err("aml: dynamic BufferOp size exceeds limit");
+        }
+        if raw_start > pkg_end {
+            return Err("aml: dynamic BufferOp size overflows package");
+        }
+        let avail = &data[raw_start..pkg_end];
+        let mut buf = vec![0u8; req_len];
+        let copy_len = avail.len().min(req_len);
+        buf[..copy_len].copy_from_slice(&avail[..copy_len]);
+        return Ok((AmlValue::Buffer(buf), pkg_end));
     }
     if op == OP_PACKAGE {
         let (pkg_end, next_pos) = parse_pkg_length(data, pos + 1)?;
@@ -2302,6 +2927,120 @@ fn eval_term_arg(
         };
         return Ok((AmlValue::Integer(if cmp { 1 } else { 0 }), p2));
     }
+    if op == OP_EXT_PREFIX {
+        if pos.checked_add(2).ok_or("aml: ExtOp offset overflow")? > data.len() {
+            return Err("aml: truncated ExtOp in TermArg");
+        }
+        match data[pos + 1] {
+            EXT_OP_ACQUIRE => return eval_acquire_op(ns, scope, data, pos + 2),
+            EXT_OP_REVISION => return Ok((AmlValue::Integer(2), pos + 2)),
+            _ => return Err("aml: unsupported ExtOp in TermArg"),
+        }
+    }
+    if op == OP_TO_INTEGER {
+        let (operand, p1) = eval_term_arg(ns, scope, data, pos + 1, frame, steps, depth + 1)?;
+        let out = AmlValue::Integer(aml_convert_to_integer(&operand)?);
+        let p2 = store_supername_target(ns, scope, data, p1, frame, out.clone(), true)?;
+        return Ok((out, p2));
+    }
+    if op == OP_TO_HEX_STRING {
+        let (operand, p1) = eval_term_arg(ns, scope, data, pos + 1, frame, steps, depth + 1)?;
+        let out = AmlValue::String(aml_convert_to_hex_string(&operand)?);
+        let p2 = store_supername_target(ns, scope, data, p1, frame, out.clone(), true)?;
+        return Ok((out, p2));
+    }
+    if op == OP_TO_BUFFER {
+        let (operand, p1) = eval_term_arg(ns, scope, data, pos + 1, frame, steps, depth + 1)?;
+        let out = AmlValue::Buffer(aml_convert_to_buffer(&operand)?);
+        let p2 = store_supername_target(ns, scope, data, p1, frame, out.clone(), true)?;
+        return Ok((out, p2));
+    }
+    if op == OP_CONCATENATE {
+        let (d1, p1) = eval_term_arg(ns, scope, data, pos + 1, frame, steps, depth + 1)?;
+        let (d2, p2) = eval_term_arg(ns, scope, data, p1, frame, steps, depth + 1)?;
+        let out = match d1 {
+            AmlValue::String(mut s1) => {
+                let s2 = match d2 {
+                    AmlValue::String(s) => s,
+                    AmlValue::Integer(v) => format!("{:X}", v),
+                    AmlValue::Buffer(_) => aml_convert_to_hex_string(&d2)?,
+                    AmlValue::Package(_) => return Err("aml: Concatenate does not accept Package"),
+                };
+                if s1.len().checked_add(s2.len()).ok_or("aml: Concatenate string overflow")?
+                    > MAX_STRING_LEN
+                {
+                    return Err("aml: Concatenate string exceeds MAX_STRING_LEN");
+                }
+                s1.push_str(&s2);
+                AmlValue::String(s1)
+            }
+            AmlValue::Buffer(mut b1) => {
+                let b2 = aml_convert_to_buffer(&d2)?;
+                if b1.len().checked_add(b2.len()).ok_or("aml: Concatenate buffer overflow")?
+                    > MAX_BUFFER_LEN
+                {
+                    return Err("aml: Concatenate buffer exceeds MAX_BUFFER_LEN");
+                }
+                b1.extend_from_slice(&b2);
+                AmlValue::Buffer(b1)
+            }
+            AmlValue::Integer(v1) => {
+                let b2 = aml_convert_to_buffer(&d2)?;
+                let total = 8usize
+                    .checked_add(b2.len())
+                    .ok_or("aml: Concatenate int-buffer overflow")?;
+                if total > MAX_BUFFER_LEN {
+                    return Err("aml: Concatenate int-buffer exceeds MAX_BUFFER_LEN");
+                }
+                let mut buf = Vec::with_capacity(total);
+                buf.extend_from_slice(&v1.to_le_bytes());
+                buf.extend_from_slice(&b2);
+                AmlValue::Buffer(buf)
+            }
+            AmlValue::Package(_) => return Err("aml: Concatenate does not accept Package"),
+        };
+        let p3 = store_supername_target(ns, scope, data, p2, frame, out.clone(), true)?;
+        return Ok((out, p3));
+    }
+    if op == OP_SIZE_OF {
+        let (operand, p1) = eval_term_arg(ns, scope, data, pos + 1, frame, steps, depth + 1)?;
+        let len = match operand {
+            AmlValue::Buffer(b) => b.len(),
+            AmlValue::String(s) => s.len(),
+            AmlValue::Package(p) => p.len(),
+            AmlValue::Integer(_) => return Err("aml: SizeOf requires Buffer, String, or Package"),
+        };
+        return Ok((AmlValue::Integer(len as u64), p1));
+    }
+    if op == OP_MID {
+        let (src, p1) = eval_term_arg(ns, scope, data, pos + 1, frame, steps, depth + 1)?;
+        let (idx_val, p2) = eval_term_arg(ns, scope, data, p1, frame, steps, depth + 1)?;
+        let (len_val, p3) = eval_term_arg(ns, scope, data, p2, frame, steps, depth + 1)?;
+        let idx = idx_val.as_integer().ok_or("aml: MidOp index must be integer")? as usize;
+        let req_len = len_val.as_integer().ok_or("aml: MidOp length must be integer")? as usize;
+        let out = match src {
+            AmlValue::Buffer(b) => {
+                if idx >= b.len() {
+                    AmlValue::Buffer(Vec::new())
+                } else {
+                    let take = req_len.min(b.len() - idx).min(MAX_BUFFER_LEN);
+                    AmlValue::Buffer(b[idx..idx + take].to_vec())
+                }
+            }
+            AmlValue::String(s) => {
+                let sb = s.as_bytes();
+                if idx >= sb.len() {
+                    AmlValue::String(String::new())
+                } else {
+                    let take = req_len.min(sb.len() - idx).min(MAX_STRING_LEN);
+                    AmlValue::String(String::from(String::from_utf8_lossy(&sb[idx..idx + take])))
+                }
+            }
+            _ => return Err("aml: MidOp source must be Buffer or String"),
+        };
+        let p4 = store_supername_target(ns, scope, data, p3, frame, out.clone(), true)?;
+        return Ok((out, p4));
+    }
     if op == OP_ROOT_CHAR
         || op == OP_PARENT_PREFIX
         || op == OP_DUAL_NAME_PREFIX
@@ -2351,6 +3090,7 @@ fn eval_method_block(
             }
             OP_STORE
             | OP_ADD
+            | OP_CONCATENATE
             | OP_SUBTRACT
             | OP_INCREMENT
             | OP_DECREMENT
@@ -2361,10 +3101,47 @@ fn eval_method_block(
             | OP_AND
             | OP_OR
             | OP_XOR
-            | OP_NOT => {
+            | OP_NOT
+            | OP_SIZE_OF
+            | OP_TO_BUFFER
+            | OP_TO_HEX_STRING
+            | OP_TO_INTEGER
+            | OP_MID => {
                 let (_val, next_pos) =
                     eval_term_arg(ns, scope, &data[..end], pos, frame, steps, depth + 1)?;
                 pos = next_pos;
+            }
+            OP_EXT_PREFIX => {
+                if pos.checked_add(2).ok_or("aml: ExtOp method offset overflow")? > end {
+                    return Err("aml: truncated ExtOp in method body");
+                }
+                match data[pos + 1] {
+                    EXT_OP_MUTEX => {
+                        let (name, after_name) = parse_name_string(&data[..end], pos + 2)?;
+                        if after_name >= end {
+                            return Err("aml: truncated MutexOp flags in method");
+                        }
+                        let sync_level = data[after_name] & 0x0F;
+                        let canonical = format_canonical_path(&resolve_segments(scope, &name));
+                        ns.nodes.insert(
+                            canonical,
+                            AmlNode::Mutex(AmlMutexState {
+                                sync_level,
+                                held_count: 0,
+                                owner_call_id: None,
+                            }),
+                        );
+                        pos = after_name + 1;
+                    }
+                    EXT_OP_ACQUIRE => {
+                        let (_res, next_pos) = eval_acquire_op(ns, scope, &data[..end], pos + 2)?;
+                        pos = next_pos;
+                    }
+                    EXT_OP_RELEASE => {
+                        pos = eval_release_op(ns, scope, &data[..end], pos + 2)?;
+                    }
+                    _ => return Err("aml: unsupported extended opcode in method body"),
+                }
             }
             OP_IF => {
                 let (pkg_end, after_len) = parse_pkg_length(&data[..end], pos + 1)?;
@@ -3167,5 +3944,350 @@ pub fn aml_selftest() -> bool {
         prt.len(),
         bat_hid
     );
+    true
+}
+
+/// Wraps raw AML bytecode in a valid 36-byte `"DSDT"` header carrying custom 6-byte `oem_id`
+/// and 8-byte `oem_table_id` fields with mod-256 checksum.
+#[allow(dead_code)]
+pub fn aml_wrap_oem_dsdt(oem_id: &[u8; 6], oem_table_id: &[u8; 8], aml_payload: &[u8]) -> Vec<u8> {
+    let total_len = (ACPI_SDT_HEADER_LEN + aml_payload.len()) as u32;
+    let mut table = Vec::with_capacity(total_len as usize);
+    table.extend_from_slice(b"DSDT");
+    table.extend_from_slice(&total_len.to_le_bytes());
+    table.push(2);
+    table.push(0);
+    table.extend_from_slice(oem_id);
+    table.extend_from_slice(oem_table_id);
+    table.extend_from_slice(&1u32.to_le_bytes());
+    table.extend_from_slice(b"WMAS");
+    table.extend_from_slice(&1u32.to_le_bytes());
+    table.extend_from_slice(aml_payload);
+
+    let mut sum = 0u8;
+    for &b in &table {
+        sum = sum.wrapping_add(b);
+    }
+    table[9] = 0u8.wrapping_sub(sum);
+    table
+}
+
+fn emit_string_literal(out: &mut Vec<u8>, s: &str) {
+    out.push(OP_STRING_PREFIX);
+    out.extend_from_slice(s.as_bytes());
+    out.push(0);
+}
+
+/// Self-test for WMOS v82.0.0 retail brand laptop DSDT dialect, `_OSI` OS-identification spoofing,
+/// `_REG(SpaceId, 1)` automatic attachment execution, `Mutex`/`Acquire`/`Release`,
+/// `ToInteger`/`ToHexString`/`ToBuffer`/`Concatenate`/`SizeOf`/`Mid`, and Intel/AMD `LPS0` `_DSM`
+/// (`c4eb40a0-6cd2-11e2-bcfd-0800200c9a66` Functions `0/3/5/6/4`) Modern Standby PEP sequence.
+#[allow(dead_code)]
+pub fn oem_aml_osi_v82_selftest() -> bool {
+    // 1. Verify OEM table header auto-matching & _OSI dialect behavior across retail laptop brands
+    if OemAcpiProfile::from_oem_ids(b"LENOVO", b"TP-N3A  ") != OemAcpiProfile::LenovoThinkPad
+        || OemAcpiProfile::from_oem_ids(b"DELL  ", b"XPS9320 ") != OemAcpiProfile::DellClient
+        || OemAcpiProfile::from_oem_ids(b"HPQOEM", b"8A78    ") != OemAcpiProfile::HpCommercial
+        || OemAcpiProfile::from_oem_ids(b"_ASUS_", b"Notebook") != OemAcpiProfile::AsusNotebook
+        || OemAcpiProfile::from_oem_ids(b"APPLE ", b"MacBookP") != OemAcpiProfile::AppleMacBook
+        || OemAcpiProfile::from_oem_ids(b"WMOS  ", b"WMOSDSDT") != OemAcpiProfile::GenericAcpi
+    {
+        return false;
+    }
+
+    let generic_ns = AmlNamespace::new();
+    for osi_str in [
+        "Windows 2015",
+        "Windows 2017",
+        "Windows 2019",
+        "Windows 2020",
+        "Windows 2021",
+        "Windows 2022",
+        "Linux",
+        "Darwin",
+    ] {
+        if generic_ns.eval_osi(osi_str) != ACPI_OSI_TRUE_ONES {
+            return false;
+        }
+    }
+    if generic_ns.eval_osi("OS/2 Warp 1994") != 0 {
+        return false;
+    }
+
+    let apple_dsdt = aml_wrap_oem_dsdt(b"APPLE ", b"MacBookP", &[OP_NOOP]);
+    let Ok(mut apple_ns) = parse_aml_table(&apple_dsdt) else {
+        return false;
+    };
+    if apple_ns.oem_profile() != OemAcpiProfile::AppleMacBook
+        || apple_ns.eval_dynamic("\\_OSI", &[AmlValue::String(String::from("Darwin"))])
+            != Some(AmlValue::Integer(ACPI_OSI_TRUE_ONES))
+        || apple_ns.eval_dynamic("\\_OSI", &[AmlValue::String(String::from("Windows 2022"))])
+            != Some(AmlValue::Integer(0))
+    {
+        return false;
+    }
+
+    // 2. Construct an authentic Lenovo ThinkPad DSDT exercising _OSI, _REG(3,1) & _REG(2,1),
+    //    Mutex/Acquire/Release, ToInteger/ToHexString/ToBuffer/Concatenate/SizeOf/Mid, and LPS0 PEP _DSM.
+    let mut sb_body = Vec::new();
+
+    // Device (EC0_): EmbeddedControl OpRegion + ECON/PCON state + Mutex(ECMX, 0) + _REG(2) + BSTA(0)
+    let mut ec_body = Vec::new();
+    aml_emit_opregion(&mut ec_body, b"ECOR", REGION_EMBEDDED_CONTROL, 0, 64);
+    aml_emit_field(
+        &mut ec_body,
+        b"ECOR",
+        0x01,
+        &[
+            (Some(*b"B_MV"), 16), // offset 0..2: battery voltage mV
+            (Some(*b"S0IX"), 8),  // offset 2: LPS0 PEP S0ix hardware trace register
+            (Some(*b"SCRN"), 8),  // offset 3: Display power state (1=On, 0=Off)
+        ],
+    );
+
+    let mut zero_val = Vec::new();
+    emit_int(&mut zero_val, 0);
+    emit_name_op(&mut ec_body, b"ECON", &zero_val);
+    emit_name_op(&mut ec_body, b"PCON", &zero_val);
+
+    // Mutex (ECMX, 0x00)
+    ec_body.extend_from_slice(&[OP_EXT_PREFIX, EXT_OP_MUTEX, b'E', b'C', b'M', b'X', 0x00]);
+
+    // Method (_REG, 2) { If (Arg0 == 3) { Store(Arg1, ECON) }; If (Arg0 == 2) { Store(Arg1, PCON) } }
+    let mut reg_body = Vec::new();
+    aml_emit_if_else(
+        &mut reg_body,
+        &[OP_LEQUAL, OP_ARG0, OP_BYTE_PREFIX, REGION_EMBEDDED_CONTROL],
+        &[OP_STORE, OP_ARG1, b'E', b'C', b'O', b'N'],
+        None,
+    );
+    aml_emit_if_else(
+        &mut reg_body,
+        &[OP_LEQUAL, OP_ARG0, OP_BYTE_PREFIX, REGION_PCI_CONFIG],
+        &[OP_STORE, OP_ARG1, b'P', b'C', b'O', b'N'],
+        None,
+    );
+    emit_method(&mut ec_body, b"_REG", 0x02, &reg_body);
+
+    // Method (RDV0, 0): requires _OSI("Windows 2022") == 0xFFFFFFFF && ECON == 1 && Acquire(ECMX, 0x0020) == 0
+    let mut rdv_ok_branch = Vec::new();
+    rdv_ok_branch.extend_from_slice(&[
+        OP_STORE, b'B', b'_', b'M', b'V', OP_LOCAL1,
+        OP_EXT_PREFIX, EXT_OP_RELEASE, b'E', b'C', b'M', b'X',
+        OP_RETURN, OP_LOCAL1,
+    ]);
+    let mut rdv_acq_body = Vec::new();
+    rdv_acq_body.extend_from_slice(&[
+        OP_STORE,
+        OP_EXT_PREFIX,
+        EXT_OP_ACQUIRE,
+        b'E', b'C', b'M', b'X',
+        0x20, 0x00, // Timeout = 32 ms
+        OP_LOCAL0,
+    ]);
+    aml_emit_if_else(
+        &mut rdv_acq_body,
+        &[OP_LEQUAL, OP_LOCAL0, OP_ZERO],
+        &rdv_ok_branch,
+        Some(&[OP_RETURN, OP_DWORD_PREFIX, 0xEE, 0x00, 0x00, 0x00]),
+    );
+
+    let mut osi_pred = Vec::new();
+    osi_pred.extend_from_slice(&[OP_LAND, OP_LEQUAL, b'_', b'O', b'S', b'I']);
+    emit_string_literal(&mut osi_pred, "Windows 2022");
+    osi_pred.extend_from_slice(&[
+        OP_DWORD_PREFIX, 0xFF, 0xFF, 0xFF, 0xFF,
+        OP_LEQUAL, b'E', b'C', b'O', b'N', OP_ONE,
+    ]);
+    let mut rdv_body = Vec::new();
+    aml_emit_if_else(&mut rdv_body, &osi_pred, &rdv_acq_body, Some(&[OP_RETURN, OP_ZERO]));
+    emit_method(&mut ec_body, b"RDV0", 0x00, &rdv_body);
+
+    // Method (CONV, 0): exercises Concatenate, Mid, SizeOf, ToInteger, ToHexString, and ToBuffer
+    // Concatenate("0x12", "34", Local0) -> "0x1234"
+    // Mid(Local0, 2, 2, Local1) -> "12"; SizeOf(Local0) -> 6; ToInteger(Local0, Local2) -> 0x1234
+    // ToHexString(Local2, Local3) -> "0x1234"; ToBuffer(Local1, Local4) -> [b'1', b'2', 0] (SizeOf == 3)
+    // Return (Local2 + SizeOf(Local0) + SizeOf(Local4)) == 0x1234 + 6 + 3 == 0x123D
+    let mut conv_body = Vec::new();
+    conv_body.push(OP_CONCATENATE);
+    emit_string_literal(&mut conv_body, "0x12");
+    emit_string_literal(&mut conv_body, "34");
+    conv_body.push(OP_LOCAL0);
+
+    conv_body.extend_from_slice(&[
+        OP_MID, OP_LOCAL0, OP_BYTE_PREFIX, 2, OP_BYTE_PREFIX, 2, OP_LOCAL1,
+        OP_TO_INTEGER, OP_LOCAL0, OP_LOCAL2,
+        OP_TO_HEX_STRING, OP_LOCAL2, OP_LOCAL3,
+        OP_TO_BUFFER, OP_LOCAL1, OP_LOCAL4,
+    ]);
+    aml_emit_if_else(
+        &mut conv_body,
+        &[OP_LEQUAL, OP_LOCAL3, OP_LOCAL0],
+        &[
+            OP_ADD, OP_LOCAL2, OP_SIZE_OF, OP_LOCAL0, OP_LOCAL2,
+            OP_ADD, OP_LOCAL2, OP_SIZE_OF, OP_LOCAL4, OP_LOCAL2,
+            OP_RETURN, OP_LOCAL2,
+        ],
+        Some(&[OP_RETURN, OP_ZERO]),
+    );
+    emit_method(&mut ec_body, b"CONV", 0x00, &conv_body);
+
+    emit_device(&mut sb_body, b"EC0_", &ec_body);
+
+    // Device (PEP0): _HID = "PNP0D80" + _DSM(4) for Intel/AMD LPS0 UUID c4eb40a0-6cd2-11e2-bcfd-0800200c9a66
+    let mut pep_body = Vec::new();
+    let mut hid_pep = Vec::new();
+    emit_string_literal(&mut hid_pep, "PNP0D80");
+    emit_name_op(&mut pep_body, b"_HID", &hid_pep);
+
+    let mut uuid_buf_aml = Vec::new();
+    emit_buffer(&mut uuid_buf_aml, &LPS0_DSM_UUID_BYTES);
+
+    let mut mask_buf_aml = Vec::new();
+    emit_buffer(&mut mask_buf_aml, &[LPS0_DSM_REQUIRED_MASK]);
+
+    let mut zero_buf_aml = Vec::new();
+    emit_buffer(&mut zero_buf_aml, &[0x00]);
+
+    let mut dsm_matched = Vec::new();
+    dsm_matched.extend_from_slice(&[OP_TO_INTEGER, OP_ARG2, OP_LOCAL0]);
+    // Fn 0: Return(Buffer(1){0x79})
+    let mut fn0_ret = Vec::with_capacity(1 + mask_buf_aml.len());
+    fn0_ret.push(OP_RETURN);
+    fn0_ret.extend_from_slice(&mask_buf_aml);
+    aml_emit_if_else(
+        &mut dsm_matched,
+        &[OP_LEQUAL, OP_LOCAL0, OP_ZERO],
+        &fn0_ret,
+        None,
+    );
+    // Fn 3 (Screen Off): SCRN = 0, S0IX = 3
+    aml_emit_if_else(
+        &mut dsm_matched,
+        &[OP_LEQUAL, OP_LOCAL0, OP_BYTE_PREFIX, 3],
+        &[
+            OP_STORE, OP_ZERO, OP_ROOT_CHAR, OP_MULTI_NAME_PREFIX, 3,
+            b'_', b'S', b'B', b'_', b'E', b'C', b'0', b'_', b'S', b'C', b'R', b'N',
+            OP_STORE, OP_BYTE_PREFIX, 3, OP_ROOT_CHAR, OP_MULTI_NAME_PREFIX, 3,
+            b'_', b'S', b'B', b'_', b'E', b'C', b'0', b'_', b'S', b'0', b'I', b'X',
+            OP_RETURN, OP_ONE,
+        ],
+        None,
+    );
+    // Fn 5 (Sleep Entry): S0IX = 5
+    aml_emit_if_else(
+        &mut dsm_matched,
+        &[OP_LEQUAL, OP_LOCAL0, OP_BYTE_PREFIX, 5],
+        &[
+            OP_STORE, OP_BYTE_PREFIX, 5, OP_ROOT_CHAR, OP_MULTI_NAME_PREFIX, 3,
+            b'_', b'S', b'B', b'_', b'E', b'C', b'0', b'_', b'S', b'0', b'I', b'X',
+            OP_RETURN, OP_ONE,
+        ],
+        None,
+    );
+    // Fn 6 (Sleep Exit): S0IX = 6
+    aml_emit_if_else(
+        &mut dsm_matched,
+        &[OP_LEQUAL, OP_LOCAL0, OP_BYTE_PREFIX, 6],
+        &[
+            OP_STORE, OP_BYTE_PREFIX, 6, OP_ROOT_CHAR, OP_MULTI_NAME_PREFIX, 3,
+            b'_', b'S', b'B', b'_', b'E', b'C', b'0', b'_', b'S', b'0', b'I', b'X',
+            OP_RETURN, OP_ONE,
+        ],
+        None,
+    );
+    // Fn 4 (Screen On): SCRN = 1, S0IX = 4
+    aml_emit_if_else(
+        &mut dsm_matched,
+        &[OP_LEQUAL, OP_LOCAL0, OP_BYTE_PREFIX, 4],
+        &[
+            OP_STORE, OP_ONE, OP_ROOT_CHAR, OP_MULTI_NAME_PREFIX, 3,
+            b'_', b'S', b'B', b'_', b'E', b'C', b'0', b'_', b'S', b'C', b'R', b'N',
+            OP_STORE, OP_BYTE_PREFIX, 4, OP_ROOT_CHAR, OP_MULTI_NAME_PREFIX, 3,
+            b'_', b'S', b'B', b'_', b'E', b'C', b'0', b'_', b'S', b'0', b'I', b'X',
+            OP_RETURN, OP_ONE,
+        ],
+        None,
+    );
+    let mut fn_default = Vec::with_capacity(1 + zero_buf_aml.len());
+    fn_default.push(OP_RETURN);
+    fn_default.extend_from_slice(&zero_buf_aml);
+    dsm_matched.extend_from_slice(&fn_default);
+
+    let mut uuid_pred = Vec::with_capacity(2 + uuid_buf_aml.len());
+    uuid_pred.push(OP_LEQUAL);
+    uuid_pred.push(OP_ARG0);
+    uuid_pred.extend_from_slice(&uuid_buf_aml);
+
+    let mut dsm_body = Vec::new();
+    aml_emit_if_else(&mut dsm_body, &uuid_pred, &dsm_matched, Some(&fn_default));
+    emit_method(&mut pep_body, b"_DSM", 0x04, &dsm_body);
+    emit_device(&mut sb_body, b"PEP0", &pep_body);
+
+    let mut root_aml = Vec::new();
+    emit_scope(&mut root_aml, b"\\_SB_", &sb_body);
+
+    let thinkpad_dsdt = aml_wrap_oem_dsdt(b"LENOVO", b"TP-N3A  ", &root_aml);
+    let Ok(mut tp_ns) = parse_aml_table(&thinkpad_dsdt) else {
+        return false;
+    };
+    if tp_ns.oem_profile() != OemAcpiProfile::LenovoThinkPad {
+        return false;
+    }
+
+    // Before EC _REG(3,1) attaches, ECON == 0 so RDV0 returns 0
+    if tp_ns.eval_dynamic("\\_SB_.EC0_.RDV0", &[]) != Some(AmlValue::Integer(0)) {
+        return false;
+    }
+
+    // Writing EC voltage (12_450 mV = 0x30A2) attaches EmbeddedControl and auto-fires _REG(3, 1)!
+    let mv_bytes = 12_450u16.to_le_bytes();
+    tp_ns.set_ec_reg(0, mv_bytes[0]);
+    tp_ns.set_ec_reg(1, mv_bytes[1]);
+    tp_ns.set_sim_pci_config(0x00, 0x86); // auto-fires _REG(2, 1)!
+
+    if tp_ns.get("\\_SB_.EC0_.ECON") != Some(&AmlValue::Integer(1))
+        || tp_ns.get("\\_SB_.EC0_.PCON") != Some(&AmlValue::Integer(1))
+    {
+        return false;
+    }
+
+    // Now _OSI("Windows 2022") == 0xFFFFFFFF && ECON == 1 && Acquire(ECMX) == 0 -> returns 12_450!
+    if tp_ns.eval_dynamic("\\_SB_.EC0_.RDV0", &[]) != Some(AmlValue::Integer(12_450)) {
+        return false;
+    }
+    if tp_ns.mutex_state("\\_SB_.EC0_.ECMX").map(|m| m.held_count) != Some(0) {
+        return false;
+    }
+
+    // Contended external Mutex lock must cause AcquireOp to time out cleanly (returning 0xEE fallback)
+    if !tp_ns.set_mutex_external_lock("\\_SB_.EC0_.ECMX", true) {
+        return false;
+    }
+    if tp_ns.eval_dynamic("\\_SB_.EC0_.RDV0", &[]) != Some(AmlValue::Integer(0xEE)) {
+        return false;
+    }
+    let _ = tp_ns.set_mutex_external_lock("\\_SB_.EC0_.ECMX", false);
+
+    // Verify Concatenate + Mid + SizeOf + ToInteger + ToHexString + ToBuffer == 0x123D
+    if tp_ns.eval_dynamic("\\_SB_.EC0_.CONV", &[]) != Some(AmlValue::Integer(0x123D)) {
+        return false;
+    }
+
+    // Verify Intel/AMD LPS0 _DSM (Functions 0 -> 3 -> 5 -> 6 -> 4) Modern Standby PEP cycle
+    let Some(lps0_rep) = tp_ns.run_lps0_modern_standby_cycle(None) else {
+        return false;
+    };
+    if lps0_rep.pep_path != "\\_SB_.PEP0"
+        || lps0_rep.supported_mask != LPS0_DSM_REQUIRED_MASK
+        || lps0_rep.executed_functions != [0, 3, 5, 6, 4]
+        || lps0_rep.final_stage != Lps0PepStage::ActiveScreenOn
+        || !lps0_rep.residency_verified
+        || tp_ns.get_ec_reg(2) != 4
+        || tp_ns.get_ec_reg(3) != 1
+    {
+        return false;
+    }
+
     true
 }

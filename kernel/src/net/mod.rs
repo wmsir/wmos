@@ -5,6 +5,7 @@ pub mod doh;
 pub mod http2;
 pub mod httpd;
 pub mod ipp;
+pub mod ipp_cups;
 pub mod ipv6;
 pub mod net_hotpath;
 pub mod quic;
@@ -1327,7 +1328,7 @@ pub fn resolve_host(raw: &str) -> Result<(String, [u8; 4], bool), &'static str> 
     Ok((String::from(host), ip, true))
 }
 
-/// Verifies `v81.0.0` custom `prefs.hostname` self-resolution helper and `auto_dhcp` toggle reflection.
+/// Verifies `v82.0.0` custom `prefs.hostname` self-resolution helper and `auto_dhcp` toggle reflection.
 #[allow(dead_code)]
 pub fn net_prefs_v66_selftest() -> bool {
     let cur_prefs = crate::prefs::get();

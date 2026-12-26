@@ -3759,7 +3759,7 @@ fn build_extended_win32_shim_test_exe() -> Vec<u8> {
     pe
 }
 
-/// End-to-end Wave 3 (`v81.0.0`) self-test covering Win64 PE32+ relocation/execution/imports,
+/// End-to-end Wave 3 (`v82.0.0`) self-test covering Win64 PE32+ relocation/execution/imports,
 /// malformed PE rejection, Android `.apk`/`classes.dex` Dalvik execution, and Adler-32 tamper rejection.
 pub fn pe_apk_container_v80_selftest() -> bool {
     // 1. Valid Win64 PE32+ `.exe` relocated load + KERNEL32/USER32 stdout & GUI capture.

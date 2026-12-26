@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-WMOS v81.0.0 SQLite-WAL High-Availability Production Cloud Backend (stdlib-only).
+WMOS v82.0.0 SQLite-WAL High-Availability Production Cloud Backend (stdlib-only).
 
 Services:
   1. App Store & CDN Resumable Artifact Service:
@@ -1538,7 +1538,7 @@ def run_self_test() -> int:
             artifact_sha = sha256_hex(artifact)
             pub_doc = {
                 "pkg_id": "com.wmos.studio",
-                "version": "81.0.0",
+                "version": "82.0.0",
                 "channel": "stable",
                 "description": "WMOS Studio Production Bundle",
                 "signature_hex": sha256_hex(b"sig:" + artifact),
@@ -1596,9 +1596,9 @@ def run_self_test() -> int:
                 + b"TAIL_V80"
             )
             ota_spec = {
-                "release_id": "rel-v81.0.0-rc1",
-                "base_version": "81.0.0",
-                "target_version": "81.0.0",
+                "release_id": "rel-v82.0.0-rc1",
+                "base_version": "82.0.0",
+                "target_version": "82.0.0",
                 "channel": "stable",
                 "rollout_pct": 25,
                 "max_crash_rate_bps": 2000,  # 20.00% threshold
@@ -1626,7 +1626,7 @@ def run_self_test() -> int:
                 host,
                 port,
                 "GET",
-                f"/v1/ota/check?device_id={canary_dev}&current_version=81.0.0&channel=stable",
+                f"/v1/ota/check?device_id={canary_dev}&current_version=82.0.0&channel=stable",
             )
             el_doc = json.loads(raw_el.decode("utf-8"))
             assert st == 200 and el_doc["update_available"] is True
@@ -1635,7 +1635,7 @@ def run_self_test() -> int:
                 host,
                 port,
                 "GET",
-                f"/v1/ota/check?device_id={deferred_dev}&current_version=81.0.0&channel=stable",
+                f"/v1/ota/check?device_id={deferred_dev}&current_version=82.0.0&channel=stable",
             )
             def_doc = json.loads(raw_def.decode("utf-8"))
             assert st == 200 and def_doc["update_available"] is False and def_doc["status"] == "canary_deferred"
@@ -1654,7 +1654,7 @@ def run_self_test() -> int:
                     "/v1/ota/telemetry",
                     json.dumps(
                         {
-                            "release_id": "rel-v81.0.0-rc1",
+                            "release_id": "rel-v82.0.0-rc1",
                             "device_id": f"probe-{idx}",
                             "outcome": outcome,
                         }
@@ -1664,21 +1664,21 @@ def run_self_test() -> int:
                 assert st == 200
                 tel_doc = json.loads(tel_raw.decode("utf-8"))
 
-            assert tel_doc["halted"] is True and tel_doc["auto_rollback_to"] == "81.0.0"
+            assert tel_doc["halted"] is True and tel_doc["auto_rollback_to"] == "82.0.0"
 
             # Confirm previously eligible canary device now receives circuit_breaker_halted + auto-rollback.
             st, _, raw_halt = _http_call(
                 host,
                 port,
                 "GET",
-                f"/v1/ota/check?device_id={canary_dev}&current_version=81.0.0&channel=stable",
+                f"/v1/ota/check?device_id={canary_dev}&current_version=82.0.0&channel=stable",
             )
             halt_doc = json.loads(raw_halt.decode("utf-8"))
             assert (
                 st == 200
                 and halt_doc["update_available"] is False
                 and halt_doc["status"] == "circuit_breaker_halted"
-                and halt_doc["auto_rollback_to"] == "81.0.0"
+                and halt_doc["auto_rollback_to"] == "82.0.0"
             )
 
             # 3. Multi-Tenant WMOS-SYNC2: Zero-Knowledge E2EE Vault (PlaintextRejected 400 + CAS 409).
@@ -1779,7 +1779,7 @@ def run_self_test() -> int:
 
             dump_blob = build_wmosdump1(
                 device_id="wmos-workstation-01",
-                os_version="81.0.0",
+                os_version="82.0.0",
                 panic_code=0xE4_0001,
                 rip=0xFFFFFFFF8010404C,
                 rsp=0xFFFF80000020FF00,
@@ -1848,7 +1848,7 @@ def _load_admin_token() -> str:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="WMOS v81.0.0 SQLite-WAL High-Availability Production Cloud Backend"
+        description="WMOS v82.0.0 SQLite-WAL High-Availability Production Cloud Backend"
     )
     parser.add_argument("--self-test", action="store_true", help="Run end-to-end HA cloud self-test")
     parser.add_argument("--role", choices=("primary", "replica"), default="primary")

@@ -1,4 +1,4 @@
-//! Wave 2 (`v81.0.0`) Native ARM64 Network Stack (`wmos_core::net_proto` over VirtIO-Net)
+//! Wave 2 (`v82.0.0`) Native ARM64 Network Stack (`wmos_core::net_proto` over VirtIO-Net)
 //! + HTTP/1.1 Fetch/Browser Client + Pure-Integer 48 kHz PCM Audio Synthesizer & Mixer.
 //!
 //! 100% Rust Stable `#![no_std]` (`alloc`), pure integer arithmetic throughout, zero `unsafe`
@@ -1256,7 +1256,7 @@ fn wrap_http_wire_response(status_code: u16, reason: &str, content_type: &str, b
 fn serve_local_system_page(parsed: &ParsedUrl) -> ArmHttpResponse {
     // Pull real live ARM64 VFS, Kernel Heap, GIC Timer, and VirtIO telemetry.
     let hostname = read_vfs_text_trimmed("/etc/hostname", "wmos-arm64");
-    let proc_version = read_vfs_text_trimmed("/proc/version", "WMOS ARM64 v81.0.0");
+    let proc_version = read_vfs_text_trimmed("/proc/version", "WMOS ARM64 v82.0.0");
     let proc_uptime = read_vfs_text_trimmed("/proc/uptime", "0.000 0.000 ticks=0");
     let proc_meminfo = read_vfs_text_trimmed("/proc/meminfo", "MemTotal: 4096 kB");
     let vfs_files = vfs::file_count();
@@ -1304,7 +1304,7 @@ fn serve_local_system_page(parsed: &ParsedUrl) -> ArmHttpResponse {
             let mut html = String::with_capacity(1024);
             let _ = write!(
                 html,
-                "<!doctype html><html><head><title>WMOS ARM64 v81.0.0</title></head><body>\
+                "<!doctype html><html><head><title>WMOS ARM64 v82.0.0</title></head><body>\
                  <h1>WMOS ARM64 Liquid Glass OS</h1>\
                  <p>Host: <strong>{}</strong> | Arch: <code>aarch64-unknown-none</code> | Mode: 100% Stable Rust no_std</p>\
                  <ul>\
@@ -1410,7 +1410,7 @@ fn serve_local_system_page(parsed: &ParsedUrl) -> ArmHttpResponse {
             let _ = write!(
                 html,
                 "<!doctype html><html><head><title>About WMOS ARM64</title></head><body>\
-                 <h1>About WMOS v81.0.0 (AArch64)</h1>\
+                 <h1>About WMOS v82.0.0 (AArch64)</h1>\
                  <p>{}</p>\
                  <p>Hostname: {} | VFS Files: {} | Heap Used: {} KiB / {} KiB</p>\
                  <p>VirtIO-Net: {} | VirtIO-Blk: {}</p>\
@@ -2221,7 +2221,7 @@ pub fn encode_wav_pcm16_mono(samples: &[i16], sample_rate: u32) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Wave 2 (`v81.0.0`) End-to-End Self-Test
+// 7. Wave 2 (`v82.0.0`) End-to-End Self-Test
 // ---------------------------------------------------------------------------
 
 /// Verifies RFC 1071 checksums, Ethernet/ARP/UDP/TCP wire codecs, RFC 1035 DNS query/parse

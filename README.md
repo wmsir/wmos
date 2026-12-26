@@ -1,6 +1,6 @@
-# WMOS (`v81.0.0` — 256 GiB x86_64 / 32 GiB ARM64 Dynamic Buddy RAM + 4 GiB Auto-Growing Heap + 2 GiB Sharded PageCache / 4 GiB Zswap & Non-VT-x Native WebGL/Wasm/WebRTC Browser Engine) — Dual-Arch Universal Commercial OS
+# WMOS (`v82.0.0` — Bare-Metal GPU 3D Command-Ring / SPIR-V Q16 Shader / DMA-BUF + 4K60 VA-API HEVC/AV1/HDR10 + Pre-Bundled Wi-Fi/BT Firmware / OEM AML Quirks & 1080p Isochronous UVC / IPP AirPrint CUPS) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v81.0.0` 彻底突破 4 GB 内存墙并落地免 VT-x 原生现代 Web 引擎**：`x86_64` 物理内存升级至 **64 区段 `256 GiB` 动态高位物理内存 + Order 0..9 2 MiB 伙伴分配器**、内核动态堆升级至 **`4 GiB` 按需自动增长**、VMM 支持 `2 MiB` 大页映射，统一页缓存升级至 **16 分片 `2 GiB` 自适应预读**，交换引擎升级至 **`4 GiB` 两级稀疏基数表 + `WZR1` 内存压缩 `ZswapPool`**；原生 `kernel-aarch64` 自动探测 DTB 64 位 `/memory` 动态映射最高 **`32 GiB` 物理 RAM** 与多 Arena 动态堆；浏览器无需硬件 `VT-x` 即可原生运行嵌套 Flexbox/Grid/`calc()` 盒布局、实时 `<script>` DOM + 内联 **WebAssembly**、`<canvas>` **WebGL-Q16 3D 可编程着色器**与 **WebRTC（SDP/STUN/SRTP/DataChannel）**，并随 ISO/IMG 开箱内置 `/system/browser/` 运行资产；完整继承 `v80`–`v72` 全量生态与 `WMOS-Launcher.apk v81.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v82.0.0` 落地裸金属 GPU 3D 着色器管线、4K60 硬件/帧内视频解码与全套零售外设固件/打印体系**：新增 Intel Xe GuC/RCS 与 AMD RDNA PM4 3D 命令环、Khronos SPIR-V (`0x07230203`) Q16.16 纯整数着色器编译器、64×64 瓦片 3D 合成器与 DMA-BUF 零拷贝表面共享；新增 Intel QuickSync VDBOX / AMD VCN / VirtIO-Video VA-API 硬解封包、纯整数 HEVC (H.265) & AV1 OBU 帧内解码器及 `3840×2160` 4K `P010` HDR10 → sRGB 逐扫描线色调映射管线；ISO/IMG 开箱预置 12 项 `WMFWBND1` 无线/蓝牙固件包（`/lib/firmware/wmos-linux-fw.wmfw`），配套 `CN/US/EU/JP` 频谱射频校准与 ThinkPad/Dell/HP/ASUS/MacBook BIOS DSDT `_OSI`/`_REG`/`Mutex`/`LPS0` 方言引擎；补齐 USB 3.x 高速等时 1080p30/60 MJPEG/H.264 UVC 1.5 摄像头与 RFC 8010/8011 IPP/2.0 AirPrint/CUPS 免驱 PDF 1.4 & `"RaS2"` PWG-Raster 打印系统；完整继承 `v81` 256 GiB / 32 GiB 超大内存与免 VT-x WebGL/Wasm/WebRTC 浏览器及 `WMOS-Launcher.apk v82.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -24,9 +24,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v81.0.0`：256 GiB / 32 GiB 双架构超大物理内存、4 GiB 动态堆、2 GiB 页缓存 / 4 GiB Zswap 与免 VT-x 原生 WebGL/Wasm/WebRTC 浏览器引擎）
+## 核心特性（`v82.0.0`：裸金属 GPU 3D 命令环 / SPIR-V Q16 着色器 / DMA-BUF、4K60 VA-API HEVC/AV1/HDR10、随盘内置无线固件 / OEM AML 方言与 1080p UVC / IPP 免驱打印）
 
-- **双架构超大内存扩展（`x86_64` 256 GiB / `ARM64` 32 GiB）、4 GiB 动态堆与 2 GiB 分片页缓存 / 4 GiB Zswap（`v81.0.0` 新增，`kernel/src/mem/{pmm,vmm,heap,pagecache,swap}.rs`、`kernel-aarch64/src/{mmu_live,mmu,alloc_heap}.rs`）**：
+- **裸金属 GPU 3D 着色器管线、DMA-BUF 零拷贝与 4K60 VA-API HEVC/AV1/HDR10 视频管线（`v82.0.0` 新增，`kernel/src/drivers/virtio_gpu.rs`、`kernel/src/gfx/{compositor_v2,codec,media}.rs`）**：
+  - Intel Xe GuC/RCS 与 AMD RDNA PM4 3D 命令环、Khronos SPIR-V (`0x07230203`) Q16.16 纯整数着色器编译器、64×64 瓦片 3D 卸载合成与 DMA-BUF 零拷贝表面共享；配套 QuickSync VDBOX / AMD VCN / VirtIO-Video VA-API 硬解封包、纯整数 HEVC & AV1 OBU 帧内解码与 `3840×2160` 4K `P010` HDR10 → sRGB 逐扫描线色调映射。
+- **随盘内置无线固件包、零售笔记本 BIOS AML 方言、1080p 等时 UVC 摄像头与 IPP/2.0 AirPrint 免驱打印（`v82.0.0` 新增，`scripts/build-images.sh`、`kernel/src/drivers/{wifi_hw,uvc_cam}.rs`、`kernel/src/arch/aml.rs`、`kernel/src/net/ipp_cups.rs`、`kernel/src/gfx/sys_overlays.rs`）**：
+  - ISO/IMG 开箱内置 `/lib/firmware/wmos-linux-fw.wmfw`（12 项 `WHENCE` 微码），支持 `CN/US/EU/JP` DFS 频谱与射频校准及 ThinkPad/Dell/HP/ASUS/MacBook DSDT `_OSI`/`_REG`/`Mutex`/`LPS0` S0ix；新增 USB 3.x 高速等时 1080p UVC 1.5 无撕裂帧重组与 RFC 8010/8011 IPP/2.0 AirPrint/CUPS 免驱 PDF 1.4 & `"RaS2"` PWG-Raster 打印系统（新增 `h31_v82` 聚合自检）。
+
+- **双架构超大内存扩展（`x86_64` 256 GiB / `ARM64` 32 GiB）、4 GiB 动态堆与 2 GiB 分片页缓存 / 4 GiB Zswap（`v81.0.0`，`kernel/src/mem/{pmm,vmm,heap,pagecache,swap}.rs`、`kernel-aarch64/src/{mmu_live,mmu,alloc_heap}.rs`）**：
   - `x86_64` 支持 64 区段 `256 GiB` HHDM 自举高位物理内存、Order 0..9 `2 MiB` 伙伴页帧分配、VMM `2 MiB` 大页 PDE 映射与 `4 GiB` 按需自动扩容内核堆；16 分片统一页缓存自适应扩展至 `2 GiB`（64 页顺序预读），`SparseSwapTable` + `ZswapPool` 提供 `4 GiB` 稀疏内存压缩交换；原生 `ARM64` 自动解析 DTB 64 位 `/memory` 动态映射最高 `32 GiB` RAM 与 8-Arena 多区段堆（新增 `[wmos-arm64] mem_scale_v81` 聚合自检）。
 - **免 VT-x 原生现代 Web 引擎与随盘开箱预置浏览器资产（`v81.0.0` 新增，`kernel/src/gfx/{web_engine,browser}.rs`、`scripts/build-images.sh`）**：
   - 无需硬件 `VT-x` 虚拟机，原生实现 Q16.16 嵌套 Flexbox/Grid/`calc()` 盒模型求解器、实时 `<script>` DOM + 内联 `WebAssembly.instantiate` 运行时、`<canvas>` WebGL-Q16 3D 深度缓冲着色器管线与 WebRTC（SDP/STUN/SRTP/SCTP DataChannel），并在 ISO/IMG 内开箱预置 `/system/browser/` 运行资产（新增 `h30_v81` 聚合自检）。

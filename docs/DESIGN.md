@@ -1573,6 +1573,17 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **免 VT-x 原生现代 Web 引擎（Flex/Grid/`calc()` 盒求解器 + `<script>` DOM/Wasm + WebGL-Q16 3D 着色器 + WebRTC SRTP）与随盘内置运行包（[kernel/src/gfx/web_engine.rs](../kernel/src/gfx/web_engine.rs)、[kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs)、[scripts/build-images.sh](../scripts/build-images.sh)）**：
   - `web_engine.rs` 实现 Q16.16 定点 `CssBoxLayoutSolver`（嵌套 Flexbox/Grid/`minmax`/`calc()`）、实时 `<script>` DOM + 内联 `WebAssembly.instantiate` (`crate::wasm`) 运行时 `NativeSpaRuntime`、`<canvas>` `WebGlLiteContext` Q16 矩阵/Z-buffer 3D 着色器光栅化以及 WebRTC（SDP + RFC 8445 STUN + RFC 3711 SRTP + SCTP DataChannel）；`build-images.sh` 随 ISO/IMG 开箱预置 `/system/browser/manifest.json` 与 WebGL+Wasm 演示包（新增 `native_web_v81_selftest()` 与 `h30_v81` 聚合自检）。
 
+### 5.84 裸金属 GPU 3D 命令环 / SPIR-V Q16 着色器 / DMA-BUF 零拷贝、4K60 HEVC/AV1/HDR10 硬解管线、随盘内置无线固件 / OEM BIOS AML 方言与 1080p UVC / IPP 免驱打印（`v82.0.0`）
+
+- **Intel Xe GuC/RCS & AMD RDNA PM4 3D 命令环、Khronos SPIR-V (`0x07230203`) Q16 着色器编译与 DMA-BUF 零拷贝瓦片合成（[kernel/src/drivers/virtio_gpu.rs](../kernel/src/drivers/virtio_gpu.rs)、[kernel/src/gfx/compositor_v2.rs](../kernel/src/gfx/compositor_v2.rs)）**：
+  - `virtio_gpu.rs` 实现 4 KiB 对齐 `XeRcsCommandRing`（`MI_BATCH_BUFFER_START`、`3DSTATE_VS`/`PS`、`3DPRIMITIVE`、`PIPE_CONTROL` 64 位围栏回写与 GuC 门铃）和 `AmdRdnaPm4Ring`（`PACKET3_SET_SH_REG`、`DRAW_INDEX_AUTO`、`RELEASE_MEM` EOP 围栏），以及 `DmaBufRegistry` 零拷贝 `sg_table` 表面跨引擎共享；`compositor_v2.rs` 原生实现 `SpirvQ16Module`（验证并把 SPIR-V SSA 位模式降低为 Q16.16 纯整数 IR）与 `Gpu3dTileCompositor` 64×64 瓦片卸载管线（新增 `gpu_3d_spirv_dmabuf_v82_selftest()`）。
+- **4K60 VA-API 硬解描述符环与纯整数 HEVC (H.265) / AV1 OBU / 10-bit HDR10 逐扫描线解码（[kernel/src/gfx/codec.rs](../kernel/src/gfx/codec.rs)、[kernel/src/gfx/media.rs](../kernel/src/gfx/media.rs)）**：
+  - `codec.rs` 扩展 `VaApiBackendKind`（Intel QuickSync VDBOX `HCP`/`AVP`/`MFD`、AMD VCN 3/4 IB 与 VirtIO-Video 队列封包）；`media.rs` 原生实现 HEVC Annex-B SPS + 35 模式帧内 CTU 解码器、AV1 OBU LEB128 `SequenceHeader` + `OBU_FRAME` 帧内解码器，以及 64 项单调 PQ→ACES/Reinhard→sRGB 查表逐扫描线将 `3840×2160` 4K `P010` HDR10 零全帧重分配降采样输出至 `1920×1080`（新增 `vaapi_4k_hevc_av1_v82_selftest()`）。
+- **随盘内置 12 项 `WMFWBND1` 无线固件、802.11 频谱/射频校准与零售品牌笔记本 DSDT `_OSI`/`LPS0` 方言引擎（[scripts/build-images.sh](../scripts/build-images.sh)、[kernel/src/drivers/wifi_hw.rs](../kernel/src/drivers/wifi_hw.rs)、[kernel/src/arch/aml.rs](../kernel/src/arch/aml.rs)）**：
+  - `build-images.sh` 构建时自动打包校验 12 项 `WHENCE` 无线与蓝牙微码写入 ISO/IMG `/lib/firmware/wmos-linux-fw.wmfw`；`wifi_hw.rs` 实现开箱固件自动匹配、`CN/US/EU/JP` DFS 雷达信道规制、Q14 射频 IQ/PA 热补偿与 PCIe ASPM L1.1/L1.2 恢复；`aml.rs` 新增 ThinkPad/Dell/HP/ASUS/MacBook `OemAcpiProfile`、`_OSI` 识别、`_REG(3,1)`、`Mutex`/`Acquire`/`Release`、`Mid`/`SizeOf`/`ToInteger` 与 `LPS0` `_DSM` Modern Standby 序列（新增 `silicon_fw_quirks_v82_selftest()`）。
+- **USB 3.x 高速等时 1080p30/60 UVC 1.5 摄像头与 RFC 8010/8011 IPP/2.0 (AirPrint/CUPS) 免驱打印（[kernel/src/drivers/uvc_cam.rs](../kernel/src/drivers/uvc_cam.rs)、[kernel/src/net/ipp_cups.rs](../kernel/src/net/ipp_cups.rs)、[kernel/src/gfx/sys_overlays.rs](../kernel/src/gfx/sys_overlays.rs)）**：
+  - `uvc_cam.rs` 实现 48 字节 `UvcProbeCommitControl`、`UvcIsocFrameAssembler`（`FID`/`EOF`/`PTS`/`SCR`/`ERR` 防撕裂微帧重组与 1080p MJPEG/YUY2/H.264 解析）及 CT/PU 自动曝光/自动对焦/白平衡控制；`ipp_cups.rs` 实现完整二进制 IPP/2.0 编解码、PDF 1.4 与 `"RaS2"` 300dpi PWG-Raster PackBits 页面生成、mDNS `_ipp._tcp.local` / USB IEEE-1284 发现并直通系统打印对话框（新增 `uvc1080_ipp_print_v82_selftest()` 与 `h31_v82` 聚合自检）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系

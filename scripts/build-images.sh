@@ -731,7 +731,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=81.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=82.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -785,7 +785,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v81.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v82.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -824,6 +824,11 @@ python3 tools/wmos_appstore.py --self-test
 python3 tools/wmos_mdm_server.py --self-test
 python3 tools/wmos_fuzz_suite.py --rounds 100 --self-test
 python3 tools/wmos_fw_pack.py --self-test
+python3 "${REPO_ROOT}/tools/wmos_pack_linux_fw.py" --self-test
+python3 -c "import pathlib, struct, sys, tempfile; sys.path.insert(0, '${REPO_ROOT}'); import tools.wmos_pack_linux_fw as fw; tmp = tempfile.TemporaryDirectory(prefix='wmos_wmfw_'); src = pathlib.Path(tmp.name); [(src / d).mkdir(parents=True, exist_ok=True) for d in ('rtw88', 'rtw89', 'intel', 'rtl_bt')]; r88 = fw.build_synthetic_rtw88_fw(); r89 = fw.build_synthetic_rtw89_fw(); blobs = {'iwlwifi-cc-a0-77.ucode': fw.build_synthetic_iwl_ucode('WMOS-AX200-CC-77', 77, False), 'iwlwifi-QuZ-a0-hr-b0-77.ucode': fw.build_synthetic_iwl_ucode('WMOS-AX201-QUZ-77', 77, False), 'iwlwifi-ty-a0-gf-a0-89.ucode': fw.build_synthetic_iwl_ucode('WMOS-AX210-TY-89', 89, True), 'iwlwifi-so-a0-gf-a0-89.ucode': fw.build_synthetic_iwl_ucode('WMOS-AX211-SO-89', 89, True), 'iwlwifi-gl-c0-fm-c0-89.ucode': fw.build_synthetic_iwl_ucode('WMOS-BE200-GL-89', 89, True), 'rtw88/rtw8821c_fw.bin': struct.pack('<H', 0x8821) + r88[2:], 'rtw88/rtw8822c_fw.bin': r88, 'rtw89/rtw8852a_fw.bin': struct.pack('<H', 0x8852) + r89[2:], 'rtw89/rtw8852b_fw.bin': struct.pack('<H', 0x8852) + r89[2:], 'rtw89/rtw8952a_fw.bin': r89, 'intel/ibt-20-1-3.sfi': fw.build_synthetic_intel_bt_sfi(), 'rtl_bt/rtl8822cu_fw.bin': fw.build_synthetic_realtek_bt_fw()}; [(src / k).write_bytes(v) for k, v in blobs.items()]; whence = 'Driver: iwlwifi\n' + ''.join(f'File: {k}\n' for k in blobs if k.startswith(('iwlwifi-', 'intel/'))) + 'Licence: Redistributable. See LICENCE.iwlwifi_firmware for details\n----\nDriver: rtw88\n' + ''.join(f'File: {k}\n' for k in blobs if k.startswith(('rtw88/', 'rtl_bt/'))) + 'Licence: Redistributable. See LICENCE.rtlwifi_firmware.txt for details\n----\nDriver: rtw89\n' + ''.join(f'File: {k}\n' for k in blobs if k.startswith('rtw89/')) + 'Licence: Redistributable. See LICENCE.rtlwifi_firmware.txt for details\n'; (src / 'WHENCE').write_text(whence, encoding='utf-8', newline='\n'); rep = fw.pack_wmfw_bundle(src, pathlib.Path('${REPO_ROOT}/dist/wmos-linux-fw.wmfw')); tmp.cleanup(); print('[wmos-fw] bundled', rep['entry_count'], 'redistributable blobs -> dist/wmos-linux-fw.wmfw', rep['total_bytes'], 'bytes')"
+WMFW_INSPECT_JSON="$(python3 "${REPO_ROOT}/tools/wmos_pack_linux_fw.py" --inspect "${REPO_ROOT}/dist/wmos-linux-fw.wmfw")"
+echo "${WMFW_INSPECT_JSON}" | grep -qF '"magic": "WMFWBND1"'
+echo "${WMFW_INSPECT_JSON}" | grep -qF '"entry_count": 12'
 python3 tools/wmos_agent_appliance.py --self-test
 python3 tools/wmos_signage_fleet.py --self-test
 python3 tools/wmos_devkit_sim.py --self-test
@@ -902,7 +907,7 @@ wasm_b64 = base64.b64encode(wasm_mvp_fib_add).decode("ascii")
 
 manifest = {
     "engine": "WMOS Native Engine v81",
-    "version": "81.0.0",
+    "version": "82.0.0",
     "label": "Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)",
     "vtx_required": False,
     "capabilities": [
@@ -980,7 +985,7 @@ PY
 
 # Build hybrid BIOS + UEFI ISO (dist/wmos.iso)
 rm -rf iso_root
-mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/fonts iso_root/firmware iso_root/certs iso_root/ime iso_root/apps iso_root/plugins iso_root/Media iso_root/sdk/include iso_root/system/browser
+mkdir -p iso_root/boot/limine iso_root/EFI/BOOT iso_root/bin iso_root/lib iso_root/lib/firmware iso_root/fonts iso_root/firmware iso_root/certs iso_root/ime iso_root/apps iso_root/plugins iso_root/Media iso_root/sdk/include iso_root/system/browser
 
 cp "${KERNEL_BIN}" iso_root/boot/wmos-kernel
 cp boot/limine.conf iso_root/boot/limine/limine.conf
@@ -1020,6 +1025,7 @@ cp dist/oss_ltp_stress.elf iso_root/bin/oss_ltp_stress.elf
 cp dist/wmos_git.elf iso_root/bin/wmos_git.elf
 cp user/oss_lua_test.lua iso_root/apps/oss_lua_test.lua
 cp dist/libwmos_math.so iso_root/lib/libwmos_math.so
+cp dist/wmos-linux-fw.wmfw iso_root/lib/firmware/wmos-linux-fw.wmfw
 cp dist/system.ttf iso_root/fonts/system.ttf
 cp dist/wmos-wifi-ref.fw iso_root/firmware/wmos-wifi-ref.fw
 cp dist/roots.idx iso_root/certs/roots.idx
@@ -1058,7 +1064,7 @@ sgdisk dist/wmos.img \
 ./limine/limine bios-install dist/wmos.img 1
 
 mformat -i dist/wmos.img@@2M -T 122880 -F ::
-mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin ::/lib ::/fonts ::/firmware ::/certs ::/ime ::/apps ::/plugins ::/Media ::/sdk ::/sdk/include ::/system ::/system/browser
+mmd -i dist/wmos.img@@2M ::/EFI ::/EFI/BOOT ::/boot ::/boot/limine ::/bin ::/lib ::/lib/firmware ::/fonts ::/firmware ::/certs ::/ime ::/apps ::/plugins ::/Media ::/sdk ::/sdk/include ::/system ::/system/browser
 mcopy -i dist/wmos.img@@2M "${KERNEL_BIN}" ::/boot/wmos-kernel
 mcopy -i dist/wmos.img@@2M boot/limine.conf ::/boot/limine/limine.conf
 mcopy -i dist/wmos.img@@2M limine/limine-bios.sys ::/boot/limine/
@@ -1086,6 +1092,7 @@ mcopy -i dist/wmos.img@@2M dist/oss_ltp_stress.elf ::/bin/oss_ltp_stress.elf
 mcopy -i dist/wmos.img@@2M dist/wmos_git.elf ::/bin/wmos_git.elf
 mcopy -i dist/wmos.img@@2M user/oss_lua_test.lua ::/apps/oss_lua_test.lua
 mcopy -i dist/wmos.img@@2M dist/libwmos_math.so ::/lib/libwmos_math.so
+mcopy -i dist/wmos.img@@2M dist/wmos-linux-fw.wmfw ::/lib/firmware/wmos-linux-fw.wmfw
 mcopy -i dist/wmos.img@@2M dist/system.ttf ::/fonts/system.ttf
 mcopy -i dist/wmos.img@@2M dist/wmos-wifi-ref.fw ::/firmware/wmos-wifi-ref.fw
 mcopy -i dist/wmos.img@@2M dist/roots.idx ::/certs/roots.idx

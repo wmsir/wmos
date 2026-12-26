@@ -1,10 +1,11 @@
-//! VirtIO 1.0 Modern PCI Hardware GPU Display Driver (`0x1AF4:0x1050`) — v81.0.0.
+//! VirtIO 1.0 Modern PCI Hardware GPU Display Driver (`0x1AF4:0x1050`) — v82.0.0.
 //!
 //! Features:
 //! - Probes `virtio-gpu-pci` via VirtIO 1.0 Modern PCI capabilities & negotiates `VIRTIO_GPU_F_VIRGL` when present
 //! - Allocates contiguous 320x200 (256 KiB, 64 frames) hardware scanout surface + dirty-rect `TRANSFER_TO_HOST_2D`/`FLUSH`
 //! - Configures Queue 1 (`cursorq`) with a 64x64 BGRA Sequoia hardware cursor (`UPDATE_CURSOR` / `MOVE_CURSOR`)
 
+use alloc::vec::Vec;
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_bytes, write_volatile};
@@ -919,7 +920,7 @@ pub fn virgl3d_selftest() -> bool {
 }
 
 // ============================================================================
-// Bare-Metal Intel Gen9/Gen12/Xe & AMD DCN Display Pipe HAL (v81.0.0)
+// Bare-Metal Intel Gen9/Gen12/Xe & AMD DCN Display Pipe HAL (v82.0.0)
 // ============================================================================
 
 /// Intel Gen9/Gen12/Xe Pipe A configuration register (`PIPECONF_A`).
@@ -1359,5 +1360,944 @@ impl HwCursorPlane {
             blended += 1;
         }
         blended
+    }
+}
+
+// ============================================================================
+// Bare-Metal Intel Gen12/Xe GuC/RCS & AMD RDNA PM4 3D Command Rings +
+// DMA-BUF Prime Zero-Copy Surface Registry (v82.0.0)
+// ============================================================================
+
+/// Intel Gen12/Xe Render Command Streamer circular ring capacity (`1024` DWords = `4096` bytes).
+#[allow(dead_code)]
+pub const XE_RCS_RING_DWORDS: usize = 1024;
+/// Intel RCS0 Ring Buffer Tail MMIO offset (`RING_TAIL`).
+#[allow(dead_code)]
+pub const XE_RCS0_RING_TAIL: u32 = 0x02030;
+/// Intel RCS0 Ring Buffer Head MMIO offset (`RING_HEAD`).
+#[allow(dead_code)]
+pub const XE_RCS0_RING_HEAD: u32 = 0x02034;
+/// Intel RCS0 Ring Buffer Start Address MMIO offset (`RING_START`).
+#[allow(dead_code)]
+pub const XE_RCS0_RING_START: u32 = 0x02038;
+/// Intel RCS0 Ring Buffer Control MMIO offset (`RING_CTL`).
+#[allow(dead_code)]
+pub const XE_RCS0_RING_CTL: u32 = 0x0203C;
+/// Intel Gen12/Xe GuC context submission doorbell MMIO offset.
+#[allow(dead_code)]
+pub const XE_GUC_DOORBELL_MMIO: u32 = 0x0C40;
+
+/// Intel Memory Interface No-Operation CS packet (`MI_NOOP`).
+#[allow(dead_code)]
+pub const XE_MI_NOOP: u32 = 0x0000_0000;
+/// Intel `MI_BATCH_BUFFER_START` header (`(0x31 << 23) | 1`, 3 DWords with 48-bit PPGTT address).
+#[allow(dead_code)]
+pub const XE_MI_BATCH_BUFFER_START: u32 = (0x31 << 23) | 1;
+/// Address Space Indicator bit (`1 << 8`) selecting 48-bit PPGTT on `MI_BATCH_BUFFER_START`.
+#[allow(dead_code)]
+pub const XE_MI_BATCH_PPGTT_BIT: u32 = 1 << 8;
+/// Intel `MI_BATCH_BUFFER_END` CS packet (`0x0A << 23`).
+#[allow(dead_code)]
+pub const XE_MI_BATCH_BUFFER_END: u32 = 0x0A << 23;
+/// Intel `3DSTATE_PIPELINE_SELECT` opcode prefix (`0x6904 << 16`).
+#[allow(dead_code)]
+pub const XE_3DSTATE_PIPELINE_SELECT: u32 = 0x6904 << 16;
+/// Intel `3DSTATE_VIEWPORT_STATE_POINTERS_SF_CLIP` opcode prefix (`0x7821 << 16`).
+#[allow(dead_code)]
+pub const XE_3DSTATE_VIEWPORT_STATE_POINTERS: u32 = 0x7821 << 16;
+/// Intel `3DSTATE_VS` vertex shader state opcode prefix (`0x7810 << 16`).
+#[allow(dead_code)]
+pub const XE_3DSTATE_VS: u32 = 0x7810 << 16;
+/// Intel `3DSTATE_PS` pixel/fragment shader state opcode prefix (`0x7820 << 16`).
+#[allow(dead_code)]
+pub const XE_3DSTATE_PS: u32 = 0x7820 << 16;
+/// Intel `3DPRIMITIVE` draw packet opcode prefix (`0x7B00 << 16`).
+#[allow(dead_code)]
+pub const XE_3DPRIMITIVE: u32 = 0x7B00 << 16;
+/// Intel `3DPRIM_TRILIST` primitive topology (`0x04`).
+#[allow(dead_code)]
+pub const XE_3DPRIM_TRILIST: u32 = 0x04;
+/// Intel `PIPE_CONTROL` synchronization packet opcode prefix (`0x7A00 << 16`).
+#[allow(dead_code)]
+pub const XE_PIPE_CONTROL: u32 = 0x7A00 << 16;
+/// `PIPE_CONTROL` DW1 Render Target Cache Flush Enable bit (`1 << 12`).
+#[allow(dead_code)]
+pub const XE_PIPE_CONTROL_RT_FLUSH: u32 = 1 << 12;
+/// `PIPE_CONTROL` DW1 Post-Sync Write Immediate QWord bit (`1 << 14`).
+#[allow(dead_code)]
+pub const XE_PIPE_CONTROL_QW_WRITE: u32 = 1 << 14;
+/// `PIPE_CONTROL` DW1 Command Streamer Stall Enable bit (`1 << 20`).
+#[allow(dead_code)]
+pub const XE_PIPE_CONTROL_CS_STALL: u32 = 1 << 20;
+
+const XE_PPGTT_48BIT_MASK: u64 = 0x0000_FFFF_FFFF_FFFF;
+
+/// Bare-metal Intel Gen12/Xe Render Command Streamer (`RCS0`) 4 KiB-aligned circular ring buffer
+/// with GuC doorbell `0x0C40` submission and `PIPE_CONTROL` post-sync 64-bit fence writeback.
+#[allow(dead_code)]
+#[repr(C, align(4096))]
+#[derive(Clone)]
+pub struct XeRcsCommandRing {
+    pub ring: [u32; XE_RCS_RING_DWORDS],
+    pub ring_phys_base: u64,
+    pub head_dwords: usize,
+    pub tail_dwords: usize,
+    pub next_fence_seqno: u64,
+    pub completed_fence_seqno: u64,
+    pub last_fence_gpu_va: u64,
+    pub doorbell_cookie: u32,
+    pub doorbell_kicks: u64,
+    pub submitted_batches: u64,
+    pub draw_calls: u64,
+}
+
+impl Default for XeRcsCommandRing {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
+#[allow(dead_code)]
+impl XeRcsCommandRing {
+    /// Creates an empty 4 KiB-aligned Intel Xe RCS command ring bound to `ring_phys_base`.
+    pub const fn new(ring_phys_base: u64) -> Self {
+        Self {
+            ring: [0u32; XE_RCS_RING_DWORDS],
+            ring_phys_base: ring_phys_base & !0xFFF,
+            head_dwords: 0,
+            tail_dwords: 0,
+            next_fence_seqno: 0,
+            completed_fence_seqno: 0,
+            last_fence_gpu_va: 0,
+            doorbell_cookie: 0,
+            doorbell_kicks: 0,
+            submitted_batches: 0,
+            draw_calls: 0,
+        }
+    }
+
+    /// Verifies that the underlying `[u32; 1024]` CS buffer sits on a 4 KiB boundary.
+    pub fn is_ring_4k_aligned(&self) -> bool {
+        ((self.ring.as_ptr() as usize) & 0xFFF) == 0
+    }
+
+    /// Number of unretired DWords currently queued between `head_dwords` and `tail_dwords`.
+    pub const fn used_dwords(&self) -> usize {
+        if self.tail_dwords >= self.head_dwords {
+            self.tail_dwords - self.head_dwords
+        } else {
+            XE_RCS_RING_DWORDS - (self.head_dwords - self.tail_dwords)
+        }
+    }
+
+    /// Remaining free DWord slots before circular ring saturation (1 sentinel slot reserved).
+    pub const fn available_dwords(&self) -> usize {
+        (XE_RCS_RING_DWORDS - 1).saturating_sub(self.used_dwords())
+    }
+
+    /// Encodes `(XE_RCS0_RING_TAIL, byte_offset)` for MMIO programming.
+    pub const fn ring_tail_mmio(&self) -> (u32, u32) {
+        (XE_RCS0_RING_TAIL, ((self.tail_dwords * 4) & 0xFFF) as u32)
+    }
+
+    /// Encodes `(XE_RCS0_RING_HEAD, byte_offset)` reflecting retired CS progress.
+    pub const fn ring_head_mmio(&self) -> (u32, u32) {
+        (XE_RCS0_RING_HEAD, ((self.head_dwords * 4) & 0xFFF) as u32)
+    }
+
+    fn push_words(&mut self, words: &[u32]) -> bool {
+        if words.len() > self.available_dwords() {
+            return false;
+        }
+        for &w in words {
+            self.ring[self.tail_dwords] = w;
+            self.tail_dwords = (self.tail_dwords + 1) % XE_RCS_RING_DWORDS;
+        }
+        true
+    }
+
+    #[inline]
+    fn word_at(&self, idx: usize) -> u32 {
+        self.ring[idx % XE_RCS_RING_DWORDS]
+    }
+
+    /// Appends `MI_NOOP` (`0x0000_0000`).
+    pub fn emit_noop(&mut self) -> bool {
+        self.push_words(&[XE_MI_NOOP])
+    }
+
+    /// Appends `MI_BATCH_BUFFER_START` (`(0x31 << 23) | 1` with PPGTT bit) + 48-bit PPGTT address.
+    pub fn emit_batch_buffer_start(&mut self, ppgtt_addr_48b: u64) -> bool {
+        let addr = ppgtt_addr_48b & XE_PPGTT_48BIT_MASK & !0x3;
+        let dw0 = XE_MI_BATCH_BUFFER_START | XE_MI_BATCH_PPGTT_BIT;
+        let dw1 = addr as u32;
+        let dw2 = (addr >> 32) as u32;
+        self.push_words(&[dw0, dw1, dw2])
+    }
+
+    /// Appends `MI_BATCH_BUFFER_END` (`0x0A << 23`).
+    pub fn emit_batch_buffer_end(&mut self) -> bool {
+        self.push_words(&[XE_MI_BATCH_BUFFER_END])
+    }
+
+    /// Appends `3DSTATE_PIPELINE_SELECT` (`0x6904 << 16`) selecting the 3D pipeline (`0`).
+    pub fn emit_pipeline_select_3d(&mut self) -> bool {
+        let dw0 = XE_3DSTATE_PIPELINE_SELECT | (0x3 << 8);
+        self.push_words(&[dw0])
+    }
+
+    /// Appends `3DSTATE_VIEWPORT_STATE_POINTERS` (`0x7821 << 16`, 2 DWords, 32-byte aligned offset).
+    pub fn emit_viewport_state_pointers(&mut self, vp_offset: u32) -> bool {
+        self.push_words(&[XE_3DSTATE_VIEWPORT_STATE_POINTERS, vp_offset & !0x1F])
+    }
+
+    /// Appends `3DSTATE_VS` (`0x7810 << 16`, 9 DWords) binding a 64-byte aligned 48-bit VS kernel pointer.
+    pub fn emit_3dstate_vs(&mut self, vs_kernel_addr: u64) -> bool {
+        let addr = vs_kernel_addr & XE_PPGTT_48BIT_MASK & !0x3F;
+        let words = [
+            XE_3DSTATE_VS | 7,
+            addr as u32,
+            (addr >> 32) as u32,
+            0,
+            0,
+            1, // VS Function Enable
+            0,
+            0,
+            0,
+        ];
+        self.push_words(&words)
+    }
+
+    /// Appends `3DSTATE_PS` (`0x7820 << 16`, 12 DWords) binding a 64-byte aligned 48-bit PS kernel pointer.
+    pub fn emit_3dstate_ps(&mut self, ps_kernel_addr: u64) -> bool {
+        let addr = ps_kernel_addr & XE_PPGTT_48BIT_MASK & !0x3F;
+        let words = [
+            XE_3DSTATE_PS | 10,
+            addr as u32,
+            (addr >> 32) as u32,
+            0,
+            0,
+            0,
+            1, // SIMD8 Pixel Shader Dispatch Enable
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        self.push_words(&words)
+    }
+
+    /// Appends `3DPRIMITIVE` (`0x7B00 << 16`, 7 DWords) for `TRILIST` (`0x04`) geometry dispatch.
+    pub fn emit_3dprimitive_trilist(
+        &mut self,
+        vertex_count: u32,
+        start_vertex: u32,
+        instance_count: u32,
+    ) -> bool {
+        let words = [
+            XE_3DPRIMITIVE | 5,
+            XE_3DPRIM_TRILIST,
+            vertex_count,
+            start_vertex,
+            instance_count.max(1),
+            0,
+            0,
+        ];
+        if self.push_words(&words) {
+            self.draw_calls = self.draw_calls.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Appends `PIPE_CONTROL` (`0x7A00 << 16`, 6 DWords) with RT flush, CS stall, and 64-bit QWord
+    /// post-sync fence `seqno` writeback to 8-byte aligned 48-bit `fence_gpu_va`.
+    pub fn emit_pipe_control_qw_fence(&mut self, fence_gpu_va: u64, seqno: u64) -> bool {
+        let addr = fence_gpu_va & XE_PPGTT_48BIT_MASK & !0x7;
+        let flags = XE_PIPE_CONTROL_RT_FLUSH | XE_PIPE_CONTROL_QW_WRITE | XE_PIPE_CONTROL_CS_STALL;
+        let words = [
+            XE_PIPE_CONTROL | 4,
+            flags,
+            addr as u32,
+            (addr >> 32) as u32,
+            seqno as u32,
+            (seqno >> 32) as u32,
+        ];
+        self.push_words(&words)
+    }
+
+    /// Pads `tail_dwords` with `MI_NOOP` so `RING_TAIL` lands on an 8-byte QWord boundary.
+    pub fn align_tail_qword(&mut self) -> bool {
+        if (self.tail_dwords & 1) != 0 {
+            self.emit_noop()
+        } else {
+            true
+        }
+    }
+
+    /// Rings the Intel GuC context submission doorbell (`0x0C40`), returning `(mmio_reg, cookie)`.
+    pub fn kick_guc_doorbell(&mut self) -> (u32, u32) {
+        self.doorbell_cookie = self.doorbell_cookie.wrapping_add(1);
+        self.doorbell_kicks = self.doorbell_kicks.saturating_add(1);
+        (XE_GUC_DOORBELL_MMIO, self.doorbell_cookie)
+    }
+
+    /// Encodes a complete Intel Xe 3D pipeline state + batch + `3DPRIMITIVE` + `PIPE_CONTROL`
+    /// QWord fence command sequence, aligns `RING_TAIL`, kicks GuC doorbell `0x0C40`, and returns
+    /// the allocated monotonic `seqno`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_3d_draw_batch(
+        &mut self,
+        batch_ppgtt_addr: u64,
+        vs_kernel_addr: u64,
+        ps_kernel_addr: u64,
+        vp_offset: u32,
+        vertex_count: u32,
+        start_vertex: u32,
+        instance_count: u32,
+        fence_gpu_va: u64,
+    ) -> Option<u64> {
+        if self.available_dwords() < 44 {
+            return None;
+        }
+        let seqno = self.next_fence_seqno.saturating_add(1);
+        let ok = self.emit_pipeline_select_3d()
+            && self.emit_viewport_state_pointers(vp_offset)
+            && self.emit_3dstate_vs(vs_kernel_addr)
+            && self.emit_3dstate_ps(ps_kernel_addr)
+            && self.emit_batch_buffer_start(batch_ppgtt_addr)
+            && self.emit_3dprimitive_trilist(vertex_count, start_vertex, instance_count)
+            && self.emit_batch_buffer_end()
+            && self.emit_pipe_control_qw_fence(fence_gpu_va, seqno)
+            && self.align_tail_qword();
+        if !ok {
+            return None;
+        }
+        self.next_fence_seqno = seqno;
+        self.submitted_batches = self.submitted_batches.saturating_add(1);
+        let _ = self.kick_guc_doorbell();
+        Some(seqno)
+    }
+
+    /// Retires queued CS packets from `head_dwords` up to `tail_dwords`, decoding any
+    /// `PIPE_CONTROL` QWord post-sync writeback packets directly from the ring and advancing
+    /// `RING_HEAD` + `completed_fence_seqno`.
+    pub fn retire_to_tail(&mut self) -> u64 {
+        let mut cursor = self.head_dwords;
+        let mut remaining = self.used_dwords();
+        while remaining > 0 {
+            let dw0 = self.word_at(cursor);
+            let cmd_type = dw0 >> 29;
+            let step = if cmd_type == 0 {
+                let mi_op = (dw0 >> 23) & 0x3F;
+                if dw0 == XE_MI_NOOP || mi_op == 0x0A {
+                    1usize
+                } else {
+                    ((dw0 & 0xFF) as usize) + 2
+                }
+            } else if (dw0 >> 16) == 0x6904 {
+                1usize
+            } else {
+                let len = ((dw0 & 0xFF) as usize) + 2;
+                if (dw0 >> 16) == 0x7A00 && len >= 6 && remaining >= 6 {
+                    let flags = self.word_at(cursor + 1);
+                    if (flags & XE_PIPE_CONTROL_QW_WRITE) != 0 {
+                        let va_lo = self.word_at(cursor + 2) as u64;
+                        let va_hi = (self.word_at(cursor + 3) as u64) & 0xFFFF;
+                        let seq_lo = self.word_at(cursor + 4) as u64;
+                        let seq_hi = self.word_at(cursor + 5) as u64;
+                        self.last_fence_gpu_va = va_lo | (va_hi << 32);
+                        let seq = seq_lo | (seq_hi << 32);
+                        if seq > self.completed_fence_seqno {
+                            self.completed_fence_seqno = seq;
+                        }
+                    }
+                }
+                len
+            };
+            if step == 0 || step > remaining {
+                cursor = self.tail_dwords;
+                break;
+            }
+            cursor = (cursor + step) % XE_RCS_RING_DWORDS;
+            remaining -= step;
+        }
+        self.head_dwords = cursor;
+        self.completed_fence_seqno
+    }
+}
+
+/// AMD RDNA 2/3 GFX10/11 PM4 circular command ring capacity (`1024` DWords = `4096` bytes).
+#[allow(dead_code)]
+pub const AMD_PM4_RING_DWORDS: usize = 1024;
+/// AMD PM4 Type-3 packet header tag (`3 << 30`).
+#[allow(dead_code)]
+pub const AMD_PM4_TYPE3_TAG: u32 = 0xC000_0000;
+/// AMD PM4 `PACKET3_NOP` (`0x10`).
+#[allow(dead_code)]
+pub const PM4_PACKET3_NOP: u8 = 0x10;
+/// AMD PM4 `PACKET3_CONTEXT_CONTROL` (`0x28`).
+#[allow(dead_code)]
+pub const PM4_PACKET3_CONTEXT_CONTROL: u8 = 0x28;
+/// AMD PM4 `PACKET3_INDEX_TYPE` (`0x2A`).
+#[allow(dead_code)]
+pub const PM4_PACKET3_INDEX_TYPE: u8 = 0x2A;
+/// AMD PM4 `PACKET3_DRAW_INDEX_AUTO` (`0x2D`).
+#[allow(dead_code)]
+pub const PM4_PACKET3_DRAW_INDEX_AUTO: u8 = 0x2D;
+/// AMD PM4 `PACKET3_RELEASE_MEM` (`0x49`) End-of-Pipe (`EOP`) cache flush & 64-bit fence writeback.
+#[allow(dead_code)]
+pub const PM4_PACKET3_RELEASE_MEM: u8 = 0x49;
+/// AMD PM4 `PACKET3_SET_CONTEXT_REG` (`0x69`).
+#[allow(dead_code)]
+pub const PM4_PACKET3_SET_CONTEXT_REG: u8 = 0x69;
+/// AMD PM4 `PACKET3_SET_SH_REG` (`0x76`).
+#[allow(dead_code)]
+pub const PM4_PACKET3_SET_SH_REG: u8 = 0x76;
+
+/// GFX10/11 Persistent Shader (`SH`) DWord register base (`0x2C00`).
+#[allow(dead_code)]
+pub const AMD_SH_REG_BASE: u32 = 0x2C00;
+/// GFX10/11 `SPI_SHADER_PGM_LO_PS` DWord register address (`0x2C08`).
+#[allow(dead_code)]
+pub const AMD_SPI_SHADER_PGM_LO_PS: u32 = 0x2C08;
+/// GFX10/11 `SPI_SHADER_PGM_LO_VS` DWord register address (`0x2C48`).
+#[allow(dead_code)]
+pub const AMD_SPI_SHADER_PGM_LO_VS: u32 = 0x2C48;
+/// GFX10/11 Context DWord register base (`0xA000`).
+#[allow(dead_code)]
+pub const AMD_CONTEXT_REG_BASE: u32 = 0xA000;
+/// GFX10/11 `PA_SC_SCREEN_SCISSOR_TL` DWord register address (`0xA00C`).
+#[allow(dead_code)]
+pub const AMD_PA_SC_SCREEN_SCISSOR_TL: u32 = 0xA00C;
+/// GFX10/11 Graphics Ring Doorbell MMIO offset (`0x1000`).
+#[allow(dead_code)]
+pub const AMD_GFX10_DOORBELL_MMIO: u32 = 0x1000;
+
+/// Encodes an authentic AMD RDNA PM4 Type-3 packet header:
+/// `0xC000_0000 | ((count - 1) << 16) | (opcode << 8)`, where `count` (`>= 1`) is the number of
+/// body payload DWords following the header word.
+#[allow(dead_code)]
+#[inline]
+pub const fn pm4_type3_header(opcode: u8, count: usize) -> u32 {
+    let n = if count == 0 { 0 } else { (count - 1) & 0x3FFF };
+    AMD_PM4_TYPE3_TAG | ((n as u32) << 16) | ((opcode as u32) << 8)
+}
+
+/// Bare-metal AMD RDNA 2/3 (GFX10/GFX11) PM4 Type-3 3D command ring (`4 KiB` aligned)
+/// with `PACKET3_RELEASE_MEM` End-of-Pipe (`EOP`) 64-bit fence completion tracking.
+#[allow(dead_code)]
+#[repr(C, align(4096))]
+#[derive(Clone)]
+pub struct AmdRdnaPm4Ring {
+    pub ring: [u32; AMD_PM4_RING_DWORDS],
+    pub ring_gpu_va: u64,
+    pub rptr_dwords: usize,
+    pub wptr_dwords: usize,
+    pub next_fence_seqno: u64,
+    pub completed_fence_seqno: u64,
+    pub last_eop_fence_va: u64,
+    pub doorbell_kicks: u64,
+    pub submitted_batches: u64,
+    pub draw_calls: u64,
+}
+
+impl Default for AmdRdnaPm4Ring {
+    fn default() -> Self {
+        Self::new(0)
+    }
+}
+
+#[allow(dead_code)]
+impl AmdRdnaPm4Ring {
+    /// Creates an empty 4 KiB-aligned AMD RDNA PM4 command ring mapped at `ring_gpu_va`.
+    pub const fn new(ring_gpu_va: u64) -> Self {
+        Self {
+            ring: [0u32; AMD_PM4_RING_DWORDS],
+            ring_gpu_va: ring_gpu_va & !0xFFF,
+            rptr_dwords: 0,
+            wptr_dwords: 0,
+            next_fence_seqno: 0,
+            completed_fence_seqno: 0,
+            last_eop_fence_va: 0,
+            doorbell_kicks: 0,
+            submitted_batches: 0,
+            draw_calls: 0,
+        }
+    }
+
+    /// Verifies that the PM4 ring buffer sits on a 4 KiB alignment boundary.
+    pub fn is_ring_4k_aligned(&self) -> bool {
+        ((self.ring.as_ptr() as usize) & 0xFFF) == 0
+    }
+
+    /// Number of unretired PM4 DWords currently queued between `rptr_dwords` and `wptr_dwords`.
+    pub const fn used_dwords(&self) -> usize {
+        if self.wptr_dwords >= self.rptr_dwords {
+            self.wptr_dwords - self.rptr_dwords
+        } else {
+            AMD_PM4_RING_DWORDS - (self.rptr_dwords - self.wptr_dwords)
+        }
+    }
+
+    /// Free DWord capacity remaining in the PM4 ring (1 sentinel slot reserved).
+    pub const fn available_dwords(&self) -> usize {
+        (AMD_PM4_RING_DWORDS - 1).saturating_sub(self.used_dwords())
+    }
+
+    fn push_words(&mut self, words: &[u32]) -> bool {
+        if words.len() > self.available_dwords() {
+            return false;
+        }
+        for &w in words {
+            self.ring[self.wptr_dwords] = w;
+            self.wptr_dwords = (self.wptr_dwords + 1) % AMD_PM4_RING_DWORDS;
+        }
+        true
+    }
+
+    #[inline]
+    fn word_at(&self, idx: usize) -> u32 {
+        self.ring[idx % AMD_PM4_RING_DWORDS]
+    }
+
+    /// Emits `PACKET3_CONTEXT_CONTROL` (`0x28`, 2 body DWords) enabling SH & Context state load.
+    pub fn emit_context_control(&mut self) -> bool {
+        let hdr = pm4_type3_header(PM4_PACKET3_CONTEXT_CONTROL, 2);
+        self.push_words(&[hdr, 0x8101_0001, 0x8000_0000])
+    }
+
+    /// Emits `PACKET3_SET_SH_REG` (`0x76`) writing consecutive SH registers starting at `reg_dword_addr`.
+    pub fn emit_set_sh_reg(&mut self, reg_dword_addr: u32, values: &[u32]) -> bool {
+        if values.is_empty() || reg_dword_addr < AMD_SH_REG_BASE {
+            return false;
+        }
+        let count = 1 + values.len();
+        if count + 1 > self.available_dwords() {
+            return false;
+        }
+        let hdr = pm4_type3_header(PM4_PACKET3_SET_SH_REG, count);
+        let reg_off = (reg_dword_addr - AMD_SH_REG_BASE) & 0xFFFF;
+        if !self.push_words(&[hdr, reg_off]) {
+            return false;
+        }
+        self.push_words(values)
+    }
+
+    /// Programs VS and PS 256-byte aligned 48-bit shader ISA addresses (`PGM_LO`/`PGM_HI`) via
+    /// `PACKET3_SET_SH_REG` (`0x76`).
+    pub fn emit_shader_pgm(&mut self, vs_gpu_va: u64, ps_gpu_va: u64) -> bool {
+        let vs_lo = (vs_gpu_va >> 8) as u32;
+        let vs_hi = ((vs_gpu_va >> 40) & 0xFF) as u32;
+        let ps_lo = (ps_gpu_va >> 8) as u32;
+        let ps_hi = ((ps_gpu_va >> 40) & 0xFF) as u32;
+        self.emit_set_sh_reg(AMD_SPI_SHADER_PGM_LO_VS, &[vs_lo, vs_hi])
+            && self.emit_set_sh_reg(AMD_SPI_SHADER_PGM_LO_PS, &[ps_lo, ps_hi])
+    }
+
+    /// Emits `PACKET3_SET_CONTEXT_REG` (`0x69`) writing context registers from `reg_dword_addr`.
+    pub fn emit_set_context_reg(&mut self, reg_dword_addr: u32, values: &[u32]) -> bool {
+        if values.is_empty() || reg_dword_addr < AMD_CONTEXT_REG_BASE {
+            return false;
+        }
+        let count = 1 + values.len();
+        if count + 1 > self.available_dwords() {
+            return false;
+        }
+        let hdr = pm4_type3_header(PM4_PACKET3_SET_CONTEXT_REG, count);
+        let reg_off = (reg_dword_addr - AMD_CONTEXT_REG_BASE) & 0xFFFF;
+        if !self.push_words(&[hdr, reg_off]) {
+            return false;
+        }
+        self.push_words(values)
+    }
+
+    /// Programs `PA_SC_SCREEN_SCISSOR_TL`/`BR` via `PACKET3_SET_CONTEXT_REG` (`0x69`).
+    pub fn emit_screen_scissor(&mut self, x0: u16, y0: u16, x1: u16, y1: u16) -> bool {
+        let tl = ((y0 as u32) << 16) | (x0 as u32);
+        let br = ((y1 as u32) << 16) | (x1 as u32);
+        self.emit_set_context_reg(AMD_PA_SC_SCREEN_SCISSOR_TL, &[tl, br])
+    }
+
+    /// Emits `PACKET3_INDEX_TYPE` (`0x2A`, 1 body DWord: `0` = 16-bit, `1` = 32-bit indices).
+    pub fn emit_index_type(&mut self, index_32bit: bool) -> bool {
+        let hdr = pm4_type3_header(PM4_PACKET3_INDEX_TYPE, 1);
+        self.push_words(&[hdr, u32::from(index_32bit)])
+    }
+
+    /// Emits `PACKET3_DRAW_INDEX_AUTO` (`0x2D`, 2 body DWords) with `DI_SRC_SEL_AUTO_INDEX` (`0x2`).
+    pub fn emit_draw_index_auto(&mut self, vertex_count: u32) -> bool {
+        let hdr = pm4_type3_header(PM4_PACKET3_DRAW_INDEX_AUTO, 2);
+        if self.push_words(&[hdr, vertex_count, 0x0000_0002]) {
+            self.draw_calls = self.draw_calls.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Emits `PACKET3_RELEASE_MEM` (`0x49`, 6 body DWords) triggering an End-of-Pipe (`EOP`)
+    /// GL2 cache writeback + 64-bit immediate `seqno` fence write to 8-byte aligned `fence_gpu_va`.
+    pub fn emit_release_mem_eop_fence(&mut self, fence_gpu_va: u64, seqno: u64) -> bool {
+        let hdr = pm4_type3_header(PM4_PACKET3_RELEASE_MEM, 6);
+        let addr = fence_gpu_va & !0x7;
+        let event_cntl = 0x0004_0514u32; // CACHE_FLUSH_AND_INV_TS_EVENT | EOP (5 << 8) | GL2_WB
+        let data_cntl = (2u32 << 29) | (2u32 << 24); // SEND_64_BIT_DATA | AFTER_WR_CONFIRM
+        let words = [
+            hdr,
+            event_cntl,
+            data_cntl,
+            addr as u32,
+            (addr >> 32) as u32,
+            seqno as u32,
+            (seqno >> 32) as u32,
+        ];
+        self.push_words(&words)
+    }
+
+    /// Rings the GFX10/11 graphics queue doorbell (`0x1000`) with the updated `wptr_dwords`.
+    pub fn kick_doorbell(&mut self) -> (u32, u64) {
+        self.doorbell_kicks = self.doorbell_kicks.saturating_add(1);
+        (AMD_GFX10_DOORBELL_MMIO, self.wptr_dwords as u64)
+    }
+
+    /// Submits a full AMD RDNA 3D PM4 packet batch (`CONTEXT_CONTROL`, VS/PS `SET_SH_REG`,
+    /// scissor `SET_CONTEXT_REG`, `INDEX_TYPE`, `DRAW_INDEX_AUTO`, and `RELEASE_MEM` EOP 64-bit
+    /// fence), kicks the GFX10/11 doorbell, and returns the allocated `seqno`.
+    pub fn submit_3d_draw_batch(
+        &mut self,
+        vs_gpu_va: u64,
+        ps_gpu_va: u64,
+        scissor_w: u16,
+        scissor_h: u16,
+        vertex_count: u32,
+        fence_gpu_va: u64,
+    ) -> Option<u64> {
+        if self.available_dwords() < 32 {
+            return None;
+        }
+        let seqno = self.next_fence_seqno.saturating_add(1);
+        let ok = self.emit_context_control()
+            && self.emit_shader_pgm(vs_gpu_va, ps_gpu_va)
+            && self.emit_screen_scissor(0, 0, scissor_w, scissor_h)
+            && self.emit_index_type(true)
+            && self.emit_draw_index_auto(vertex_count)
+            && self.emit_release_mem_eop_fence(fence_gpu_va, seqno);
+        if !ok {
+            return None;
+        }
+        self.next_fence_seqno = seqno;
+        self.submitted_batches = self.submitted_batches.saturating_add(1);
+        let _ = self.kick_doorbell();
+        Some(seqno)
+    }
+
+    /// Walks queued PM4 Type-3 packets from `rptr_dwords` to `wptr_dwords`, extracts EOP 64-bit
+    /// fence completions from `PACKET3_RELEASE_MEM` (`0x49`), and advances `rptr_dwords`.
+    pub fn retire_to_wptr(&mut self) -> u64 {
+        let mut cursor = self.rptr_dwords;
+        let mut remaining = self.used_dwords();
+        while remaining > 0 {
+            let hdr = self.word_at(cursor);
+            if (hdr & 0xC000_0000) != AMD_PM4_TYPE3_TAG {
+                cursor = self.wptr_dwords;
+                break;
+            }
+            let body_count = (((hdr >> 16) & 0x3FFF) as usize) + 1;
+            let pkt_words = body_count + 1;
+            let opcode = ((hdr >> 8) & 0xFF) as u8;
+            if pkt_words > remaining {
+                cursor = self.wptr_dwords;
+                break;
+            }
+            if opcode == PM4_PACKET3_RELEASE_MEM && body_count >= 6 {
+                let va_lo = self.word_at(cursor + 3) as u64;
+                let va_hi = self.word_at(cursor + 4) as u64;
+                let seq_lo = self.word_at(cursor + 5) as u64;
+                let seq_hi = self.word_at(cursor + 6) as u64;
+                self.last_eop_fence_va = va_lo | (va_hi << 32);
+                let seq = seq_lo | (seq_hi << 32);
+                if seq > self.completed_fence_seqno {
+                    self.completed_fence_seqno = seq;
+                }
+            }
+            cursor = (cursor + pkt_words) % AMD_PM4_RING_DWORDS;
+            remaining -= pkt_words;
+        }
+        self.rptr_dwords = cursor;
+        self.completed_fence_seqno
+    }
+}
+
+/// Packs a 4-character DRM/KMS pixel format FourCC code in little-endian byte order.
+#[allow(dead_code)]
+#[inline]
+pub const fn drm_fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
+    (a as u32) | ((b as u32) << 8) | ((c as u32) << 16) | ((d as u32) << 24)
+}
+
+/// DRM FourCC `XR24` (`XRGB8888`, 32 bpp opaque scanout surface).
+#[allow(dead_code)]
+pub const DRM_FOURCC_XR24: u32 = drm_fourcc(b'X', b'R', b'2', b'4');
+/// DRM FourCC `AR24` (`ARGB8888`, 32 bpp alpha-composited surface).
+#[allow(dead_code)]
+pub const DRM_FOURCC_AR24: u32 = drm_fourcc(b'A', b'R', b'2', b'4');
+/// DRM FourCC `NV12` (`NV12`, 12 bpp semi-planar 4:2:0 YUV hardware video decode surface).
+#[allow(dead_code)]
+pub const DRM_FOURCC_NV12: u32 = drm_fourcc(b'N', b'V', b'1', b'2');
+
+/// Hardware subsystem attaching to a shared zero-copy [`DmaBufExport`].
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaBufImporter {
+    Gpu3dEngine,
+    DisplayScanout,
+    VideoDecoder,
+}
+
+impl DmaBufImporter {
+    #[inline]
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Gpu3dEngine => 1 << 0,
+            Self::DisplayScanout => 1 << 1,
+            Self::VideoDecoder => 1 << 2,
+        }
+    }
+}
+
+/// Monotonic DMA-BUF timeline synchronization fence shared across GPU 3D, Display Scanout,
+/// and Video Decoder engines.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaBufFence {
+    pub context_id: u32,
+    pub target_seqno: u64,
+    pub signaled_seqno: u64,
+}
+
+#[allow(dead_code)]
+impl DmaBufFence {
+    /// Creates an idle signaled fence (`target_seqno == 0`, `signaled_seqno == 0`).
+    pub const fn new(context_id: u32) -> Self {
+        Self {
+            context_id,
+            target_seqno: 0,
+            signaled_seqno: 0,
+        }
+    }
+
+    /// Allocates the next monotonic timeline point to wait on before scanout/consumption.
+    pub fn arm_next(&mut self) -> u64 {
+        self.target_seqno = self.target_seqno.saturating_add(1);
+        self.target_seqno
+    }
+
+    /// Advances `signaled_seqno` monotonically when hardware retires `seqno`.
+    pub fn signal(&mut self, seqno: u64) -> bool {
+        if seqno > self.signaled_seqno {
+            self.signaled_seqno = seqno;
+        }
+        self.is_signaled()
+    }
+
+    /// Returns `true` once `signaled_seqno` reaches or exceeds `target_seqno`.
+    pub const fn is_signaled(&self) -> bool {
+        self.signaled_seqno >= self.target_seqno
+    }
+}
+
+/// Prime-exported zero-copy scatter-gather physical surface (`XR24` / `AR24` / `NV12`).
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmaBufExport {
+    pub dmabuf_fd_id: u64,
+    pub sg_entries: Vec<(u64, u32)>,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub fourcc: u32,
+    pub fence: DmaBufFence,
+    pub attached_mask: u8,
+    pub import_count: u32,
+    pub copied_bytes: u64,
+}
+
+#[allow(dead_code)]
+impl DmaBufExport {
+    /// Total physical backing byte capacity across all scatter-gather segments.
+    pub fn total_backing_bytes(&self) -> u64 {
+        let mut sum = 0u64;
+        for &(_, len) in &self.sg_entries {
+            sum = sum.saturating_add(len as u64);
+        }
+        sum
+    }
+
+    /// Minimum byte footprint required by `(width, height, stride, fourcc)`.
+    pub const fn required_surface_bytes(&self) -> Option<u64> {
+        if self.width == 0 || self.height == 0 {
+            return None;
+        }
+        let h = self.height as u64;
+        let s = self.stride as u64;
+        if self.fourcc == DRM_FOURCC_XR24 || self.fourcc == DRM_FOURCC_AR24 {
+            let min_stride = (self.width as u64) * 4;
+            if s < min_stride {
+                return None;
+            }
+            Some(s * h)
+        } else if self.fourcc == DRM_FOURCC_NV12 {
+            if s < (self.width as u64) {
+                return None;
+            }
+            let uv_rows = (h + 1) / 2;
+            Some(s * (h + uv_rows))
+        } else {
+            None
+        }
+    }
+
+    /// First scatter-gather physical frame base address (used for direct scanout/DMA binding).
+    pub fn first_phys_addr(&self) -> Option<u64> {
+        self.sg_entries.first().map(|&(phys, _)| phys)
+    }
+
+    /// Checks whether `importer` is currently attached to this zero-copy surface.
+    pub const fn is_attached(&self, importer: DmaBufImporter) -> bool {
+        (self.attached_mask & importer.bit()) != 0
+    }
+}
+
+/// Kernel DMA-BUF Prime zero-copy surface registry managing scatter-gather physical exports,
+/// cross-engine attachments, and `DmaBufFence` timeline synchronization with `0` byte copies.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct DmaBufRegistry {
+    exports: Vec<DmaBufExport>,
+    next_fd_id: u64,
+    pub total_zero_copy_imports: u64,
+    pub total_copied_bytes: u64,
+}
+
+#[allow(dead_code)]
+impl DmaBufRegistry {
+    /// Creates an empty zero-copy DMA-BUF Prime registry.
+    pub const fn new() -> Self {
+        Self {
+            exports: Vec::new(),
+            next_fd_id: 1,
+            total_zero_copy_imports: 0,
+            total_copied_bytes: 0,
+        }
+    }
+
+    /// Number of exported DMA-BUF surfaces currently tracked.
+    pub fn export_count(&self) -> usize {
+        self.exports.len()
+    }
+
+    /// Looks up an exported DMA-BUF descriptor by `dmabuf_fd_id`.
+    pub fn get(&self, dmabuf_fd_id: u64) -> Option<&DmaBufExport> {
+        self.exports.iter().find(|e| e.dmabuf_fd_id == dmabuf_fd_id)
+    }
+
+    /// Exports a scatter-gather physical surface (`XR24`, `AR24`, or `NV12`) under a monotonic
+    /// `dmabuf_fd_id` after validating dimensions, stride, FourCC, and physical backing size.
+    pub fn export_surface(
+        &mut self,
+        sg_entries: Vec<(u64, u32)>,
+        width: u32,
+        height: u32,
+        stride: u32,
+        fourcc: u32,
+        fence_context_id: u32,
+    ) -> Option<u64> {
+        if sg_entries.is_empty() || sg_entries.iter().any(|&(phys, len)| phys == 0 || len == 0) {
+            return None;
+        }
+        if self.next_fd_id == 0 {
+            self.next_fd_id = 1;
+        }
+        let fd_id = self.next_fd_id;
+        let candidate = DmaBufExport {
+            dmabuf_fd_id: fd_id,
+            sg_entries,
+            width,
+            height,
+            stride,
+            fourcc,
+            fence: DmaBufFence::new(fence_context_id),
+            attached_mask: 0,
+            import_count: 0,
+            copied_bytes: 0,
+        };
+        let required = candidate.required_surface_bytes()?;
+        if candidate.total_backing_bytes() < required {
+            return None;
+        }
+        self.next_fd_id = fd_id.saturating_add(1);
+        self.exports.push(candidate);
+        Some(fd_id)
+    }
+
+    /// Attaches `importer` directly to the existing scatter-gather physical frame list of
+    /// `dmabuf_fd_id` with **0 byte copies**, returning the shared [`DmaBufExport`] view.
+    pub fn attach_import(
+        &mut self,
+        dmabuf_fd_id: u64,
+        importer: DmaBufImporter,
+    ) -> Option<&DmaBufExport> {
+        let idx = self
+            .exports
+            .iter()
+            .position(|e| e.dmabuf_fd_id == dmabuf_fd_id)?;
+        {
+            let entry = &mut self.exports[idx];
+            entry.attached_mask |= importer.bit();
+            entry.import_count = entry.import_count.saturating_add(1);
+        }
+        self.total_zero_copy_imports = self.total_zero_copy_imports.saturating_add(1);
+        Some(&self.exports[idx])
+    }
+
+    /// Detaches `importer` from `dmabuf_fd_id`.
+    pub fn detach_import(&mut self, dmabuf_fd_id: u64, importer: DmaBufImporter) -> bool {
+        let Some(entry) = self
+            .exports
+            .iter_mut()
+            .find(|e| e.dmabuf_fd_id == dmabuf_fd_id)
+        else {
+            return false;
+        };
+        let bit = importer.bit();
+        if (entry.attached_mask & bit) == 0 {
+            return false;
+        }
+        entry.attached_mask &= !bit;
+        true
+    }
+
+    /// Arms the next timeline fence sequence number on `dmabuf_fd_id` before a GPU/VPU submission.
+    pub fn arm_fence(&mut self, dmabuf_fd_id: u64) -> Option<u64> {
+        let entry = self
+            .exports
+            .iter_mut()
+            .find(|e| e.dmabuf_fd_id == dmabuf_fd_id)?;
+        Some(entry.fence.arm_next())
+    }
+
+    /// Signals `seqno` on `dmabuf_fd_id`'s `DmaBufFence`, returning `true` if the target point is met.
+    pub fn signal_fence(&mut self, dmabuf_fd_id: u64, seqno: u64) -> bool {
+        let Some(entry) = self
+            .exports
+            .iter_mut()
+            .find(|e| e.dmabuf_fd_id == dmabuf_fd_id)
+        else {
+            return false;
+        };
+        entry.fence.signal(seqno)
     }
 }

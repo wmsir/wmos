@@ -9172,7 +9172,7 @@ fn canonical_url(parsed: &ParsedUrl) -> String {
     }
 }
 
-/// Canonical Wave 1 (`v81.0.0`) status label for the non-VT-x native modern web engine.
+/// Canonical Wave 1 (`v82.0.0`) status label for the non-VT-x native modern web engine.
 pub const NATIVE_ENGINE_V81_READY_LABEL: &str =
     "Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)";
 
@@ -9209,14 +9209,14 @@ fn build_version_blocks(
     };
     let cfg = net::config();
     let mut blocks = alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome v81.0 (Native Engine v81 + Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC + TLS 1.3)")),
+        PageBlock::Heading(1, String::from("WMOS Chrome v82.0 (Native Engine v81 + Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC + TLS 1.3)")),
         PageBlock::Paragraph(String::from(i18n::tr(
             "Pure Rust #![no_std] Chrome-UI browser with nested Flex/Grid Q16.16 CSS solver, live <script> DOM + inline WebAssembly runtime, <canvas> WebGL-Q16 3D shader pipeline, WebRTC ICE/STUN/SRTP/DataChannel, and RFC 8446 TLS 1.3.",
             "纯 Rust #![no_std] Chrome 浏览器，原生内置嵌套 Flex/Grid Q16.16 排版求解器、实时 <script> DOM 与内联 WebAssembly 运行时、<canvas> WebGL-Q16 3D 着色管线、WebRTC ICE/STUN/SRTP/DataChannel 与 RFC 8446 TLS 1.3（零 VT-x 依赖）。"
         ))),
         PageBlock::Code(format!(
             "Web Engine:  {}\n\
-             HTML Engine: WMOS MiniHTML+CSS v81.0 (Flex/Grid/calc + Forms/POST/Remote IMG/WebGL-Q16)\n\
+             HTML Engine: WMOS MiniHTML+CSS v82.0 (Flex/Grid/calc + Forms/POST/Remote IMG/WebGL-Q16)\n\
              TLS Engine:  Native RFC 8446 TLS 1.3 (X25519, ChaCha20-Poly1305, AES-128-GCM, WebPKI RSA-2048/4096 + P-256 + Ed25519)\n\
              JS/Wasm:     {}\n\
              Display:     {}x{} ({})\n\
@@ -13299,7 +13299,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v81.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v82.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).
@@ -14150,7 +14150,7 @@ fn build_synthetic_rgba_png_4x4() -> Vec<u8> {
     out
 }
 
-/// Runs deterministic v81.0.0 Chrome-authentic renderer, RGBA PNG alpha, 2D HTML+CSS layout,
+/// Runs deterministic v82.0.0 Chrome-authentic renderer, RGBA PNG alpha, 2D HTML+CSS layout,
 /// inline form row, and address-bar TLS popover self-tests (zero network I/O, zero PIT sleeps).
 #[allow(dead_code)]
 pub fn browser_chrome_v77_selftest() -> bool {
@@ -14462,7 +14462,7 @@ fn build_synthetic_vp8l_webp_4x4() -> Vec<u8> {
     out
 }
 
-/// Runs deterministic v81.0.0 Chrome Browser self-tests (zero network I/O, zero PIT sleeps, pre-PIT safe):
+/// Runs deterministic v82.0.0 Chrome Browser self-tests (zero network I/O, zero PIT sleeps, pre-PIT safe):
 /// 1. Inline `<svg>` + `data:image/svg+xml` + embedded `VP8L` WebP image inside HTML,
 /// 2. GBK-encoded `<meta charset="gbk"><h1>中文门户</h1>` decoded via `render_http_payload`,
 /// 3. HTML5 `<video>` + `<audio>` `PageBlock::MediaEmbed` play/pause click toggle & offscreen render,

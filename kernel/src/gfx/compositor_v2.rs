@@ -1948,7 +1948,7 @@ pub fn hw_display_power_v76_selftest() -> bool {
 }
 
 // ============================================================================
-// Tear-Free VSync Pacer, Hardware Cursor Plane Fast-Path & Hotplug (v81.0.0)
+// Tear-Free VSync Pacer, Hardware Cursor Plane Fast-Path & Hotplug (v82.0.0)
 // ============================================================================
 
 /// Desktop dirty-tile side dimension in pixels (`64x64` tiles; `64 * 32 = 2048` tiles cover 4K UHD).
@@ -2438,6 +2438,2561 @@ pub fn gpu_vsync_hpd_v79_selftest() -> bool {
 
     serial_println!(
         "[wmos] gpu_vsync_hpd_v79 selftest ok vsync_flip=ok hw_cursor=ok dp_hpd_cea861=ok"
+    );
+    true
+}
+
+// ============================================================================
+// Bare-Metal SPIR-V (0x07230203) Binary Validator, Pure-Integer Q16.16 Fixed-Point
+// Shader Lowering Engine & 64x64 Tile DMA-BUF 3D Offload Compositor (v82.0.0)
+// ============================================================================
+
+/// Fractional bit shift for Q16.16 signed fixed-point shader arithmetic (`65536 = 1.0`).
+#[allow(dead_code)]
+pub const Q16_SHIFT: u32 = 16;
+/// Unit value (`1.0`) in Q16.16 fixed-point (`65536`).
+#[allow(dead_code)]
+pub const Q16_ONE: i32 = 1 << Q16_SHIFT;
+/// Half unit (`0.5`) in Q16.16 fixed-point (`32768`).
+#[allow(dead_code)]
+pub const Q16_HALF: i32 = 1 << (Q16_SHIFT - 1);
+
+/// Khronos SPIR-V binary module magic word (`0x0723_0203`).
+#[allow(dead_code)]
+pub const SPIRV_MAGIC: u32 = 0x0723_0203;
+/// Number of 32-bit words in a Khronos SPIR-V module header (`5`).
+#[allow(dead_code)]
+pub const SPIRV_HEADER_WORDS: usize = 5;
+/// Upper bound cap on SPIR-V SSA `<id>` count enforced by the kernel validator.
+#[allow(dead_code)]
+pub const SPIRV_MAX_BOUND: u32 = 2048;
+
+/// SPIR-V `ExecutionModel` `Vertex` (`0`).
+#[allow(dead_code)]
+pub const SPIRV_EXEC_MODEL_VERTEX: u32 = 0;
+/// SPIR-V `ExecutionModel` `Fragment` (`4`).
+#[allow(dead_code)]
+pub const SPIRV_EXEC_MODEL_FRAGMENT: u32 = 4;
+
+/// SPIR-V `StorageClass` `UniformConstant` (`0`).
+#[allow(dead_code)]
+pub const SPIRV_STORAGE_UNIFORM_CONSTANT: u32 = 0;
+/// SPIR-V `StorageClass` `Input` (`1`).
+#[allow(dead_code)]
+pub const SPIRV_STORAGE_INPUT: u32 = 1;
+/// SPIR-V `StorageClass` `Uniform` (`2`).
+#[allow(dead_code)]
+pub const SPIRV_STORAGE_UNIFORM: u32 = 2;
+/// SPIR-V `StorageClass` `Output` (`3`).
+#[allow(dead_code)]
+pub const SPIRV_STORAGE_OUTPUT: u32 = 3;
+/// SPIR-V `StorageClass` `Function` (`7`).
+#[allow(dead_code)]
+pub const SPIRV_STORAGE_FUNCTION: u32 = 7;
+
+/// SPIR-V `Decoration` `Location` (`30`).
+#[allow(dead_code)]
+pub const SPIRV_DECORATION_LOCATION: u32 = 30;
+/// SPIR-V `Decoration` `Binding` (`33`).
+#[allow(dead_code)]
+pub const SPIRV_DECORATION_BINDING: u32 = 33;
+
+// Core Khronos SPIR-V opcodes supported by the Q16.16 lowering compiler
+#[allow(dead_code)]
+pub const SPIRV_OP_NOP: u16 = 0;
+#[allow(dead_code)]
+pub const SPIRV_OP_NAME: u16 = 5;
+#[allow(dead_code)]
+pub const SPIRV_OP_MEMORY_MODEL: u16 = 14;
+#[allow(dead_code)]
+pub const SPIRV_OP_ENTRY_POINT: u16 = 15;
+#[allow(dead_code)]
+pub const SPIRV_OP_EXECUTION_MODE: u16 = 16;
+#[allow(dead_code)]
+pub const SPIRV_OP_CAPABILITY: u16 = 17;
+#[allow(dead_code)]
+pub const SPIRV_OP_TYPE_VOID: u16 = 19;
+#[allow(dead_code)]
+pub const SPIRV_OP_TYPE_INT: u16 = 21;
+#[allow(dead_code)]
+pub const SPIRV_OP_TYPE_FLOAT: u16 = 22;
+#[allow(dead_code)]
+pub const SPIRV_OP_TYPE_VECTOR: u16 = 23;
+#[allow(dead_code)]
+pub const SPIRV_OP_TYPE_POINTER: u16 = 32;
+#[allow(dead_code)]
+pub const SPIRV_OP_TYPE_FUNCTION: u16 = 33;
+#[allow(dead_code)]
+pub const SPIRV_OP_CONSTANT: u16 = 43;
+#[allow(dead_code)]
+pub const SPIRV_OP_CONSTANT_COMPOSITE: u16 = 44;
+#[allow(dead_code)]
+pub const SPIRV_OP_FUNCTION: u16 = 54;
+#[allow(dead_code)]
+pub const SPIRV_OP_FUNCTION_END: u16 = 56;
+#[allow(dead_code)]
+pub const SPIRV_OP_VARIABLE: u16 = 59;
+#[allow(dead_code)]
+pub const SPIRV_OP_LOAD: u16 = 61;
+#[allow(dead_code)]
+pub const SPIRV_OP_STORE: u16 = 62;
+#[allow(dead_code)]
+pub const SPIRV_OP_DECORATE: u16 = 71;
+#[allow(dead_code)]
+pub const SPIRV_OP_COMPOSITE_CONSTRUCT: u16 = 80;
+#[allow(dead_code)]
+pub const SPIRV_OP_COMPOSITE_EXTRACT: u16 = 81;
+#[allow(dead_code)]
+pub const SPIRV_OP_FADD: u16 = 129;
+#[allow(dead_code)]
+pub const SPIRV_OP_FSUB: u16 = 131;
+#[allow(dead_code)]
+pub const SPIRV_OP_FMUL: u16 = 133;
+#[allow(dead_code)]
+pub const SPIRV_OP_FDIV: u16 = 136;
+#[allow(dead_code)]
+pub const SPIRV_OP_VECTOR_TIMES_SCALAR: u16 = 142;
+#[allow(dead_code)]
+pub const SPIRV_OP_DOT: u16 = 148;
+#[allow(dead_code)]
+pub const SPIRV_OP_LABEL: u16 = 248;
+#[allow(dead_code)]
+pub const SPIRV_OP_RETURN: u16 = 253;
+
+/// Packs a SPIR-V instruction header word (`(word_count << 16) | opcode`).
+#[allow(dead_code)]
+#[inline]
+pub const fn spirv_word0(word_count: u16, opcode: u16) -> u32 {
+    ((word_count as u32) << 16) | (opcode as u32)
+}
+
+/// Converts an IEEE-754 32-bit binary32 bit-pattern (`bits`) into signed Q16.16 fixed-point (`i32`)
+/// using pure integer bit shifts and masks (zero hardware floating-point instructions).
+///
+/// Subnormals and NaN map to `0`; magnitudes overflowing signed Q16.16 saturate to
+/// `i32::MAX` / `i32::MIN`.
+#[allow(dead_code)]
+#[inline]
+pub const fn ieee754_bits_to_q16(bits: u32) -> i32 {
+    let sign = (bits >> 31) != 0;
+    let exp = ((bits >> 23) & 0xFF) as i32;
+    let mant = (bits & 0x007F_FFFF) as u64;
+
+    if exp == 0 {
+        return 0;
+    }
+    if exp == 255 {
+        if mant != 0 {
+            return 0;
+        }
+        return if sign { i32::MIN } else { i32::MAX };
+    }
+
+    let e = exp - 127;
+    if e > 15 {
+        return if sign { i32::MIN } else { i32::MAX };
+    }
+    let sig24 = (1u64 << 23) | mant;
+    let shift = e - 7;
+    if shift >= 0 {
+        let mag = sig24 << (shift as u32);
+        if sign {
+            if mag >= 0x8000_0000 {
+                i32::MIN
+            } else {
+                -(mag as i32)
+            }
+        } else if mag >= 0x7FFF_FFFF {
+            i32::MAX
+        } else {
+            mag as i32
+        }
+    } else {
+        let rshift = (-shift) as u32;
+        if rshift >= 25 {
+            return 0;
+        }
+        let half = 1u64 << (rshift - 1);
+        let mag = (sig24 + half) >> rshift;
+        if mag == 0 {
+            0
+        } else if sign {
+            -(mag as i32)
+        } else {
+            mag as i32
+        }
+    }
+}
+
+/// Pure-integer rounded Q16.16 fixed-point multiplication with `i32` saturation.
+#[allow(dead_code)]
+#[inline]
+pub const fn q16_mul(a: i32, b: i32) -> i32 {
+    let prod = (a as i64) * (b as i64);
+    let shifted = if prod >= 0 {
+        (prod + (Q16_HALF as i64)) >> Q16_SHIFT
+    } else {
+        -((-prod + (Q16_HALF as i64)) >> Q16_SHIFT)
+    };
+    if shifted > (i32::MAX as i64) {
+        i32::MAX
+    } else if shifted < (i32::MIN as i64) {
+        i32::MIN
+    } else {
+        shifted as i32
+    }
+}
+
+/// Zero-guarded pure-integer Q16.16 fixed-point division (`b == 0` saturates cleanly without trap).
+#[allow(dead_code)]
+#[inline]
+pub const fn q16_div_guarded(a: i32, b: i32) -> i32 {
+    if b == 0 {
+        return if a == 0 {
+            0
+        } else if a > 0 {
+            i32::MAX
+        } else {
+            i32::MIN
+        };
+    }
+    let num = (a as i64) << Q16_SHIFT;
+    let quot = num / (b as i64);
+    if quot > (i32::MAX as i64) {
+        i32::MAX
+    } else if quot < (i32::MIN as i64) {
+        i32::MIN
+    } else {
+        quot as i32
+    }
+}
+
+/// 4-lane Q16.16 fixed-point SIMD-style vector register (`x, y, z, w` / `r, g, b, a`).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Vec4Q16 {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub w: i32,
+}
+
+#[allow(dead_code)]
+impl Vec4Q16 {
+    pub const ZERO: Self = Self {
+        x: 0,
+        y: 0,
+        z: 0,
+        w: 0,
+    };
+
+    #[inline]
+    pub const fn new(x: i32, y: i32, z: i32, w: i32) -> Self {
+        Self { x, y, z, w }
+    }
+
+    #[inline]
+    pub const fn splat(v: i32) -> Self {
+        Self {
+            x: v,
+            y: v,
+            z: v,
+            w: v,
+        }
+    }
+
+    /// Unpacks `0xAARRGGBB` into normalized `[0, Q16_ONE]` `(r, g, b, a)` channels.
+    #[inline]
+    pub const fn from_argb8888(argb: u32) -> Self {
+        let a = ((argb >> 24) & 0xFF) as i32;
+        let r = ((argb >> 16) & 0xFF) as i32;
+        let g = ((argb >> 8) & 0xFF) as i32;
+        let b = (argb & 0xFF) as i32;
+        Self {
+            x: (r * Q16_ONE + 127) / 255,
+            y: (g * Q16_ONE + 127) / 255,
+            z: (b * Q16_ONE + 127) / 255,
+            w: (a * Q16_ONE + 127) / 255,
+        }
+    }
+
+    /// Clamps `(r, g, b, a)` to `[0, Q16_ONE]` and packs into `0xAARRGGBB`.
+    #[inline]
+    pub fn to_argb8888(self) -> u32 {
+        let to_u8 = |v: i32| -> u32 {
+            let clamped = v.clamp(0, Q16_ONE) as i64;
+            (((clamped * 255 + (Q16_HALF as i64)) >> Q16_SHIFT).clamp(0, 255)) as u32
+        };
+        let r = to_u8(self.x);
+        let g = to_u8(self.y);
+        let b = to_u8(self.z);
+        let a = to_u8(self.w);
+        (a << 24) | (r << 16) | (g << 8) | b
+    }
+
+    #[inline]
+    pub const fn component(self, idx: usize) -> i32 {
+        match idx {
+            0 => self.x,
+            1 => self.y,
+            2 => self.z,
+            3 => self.w,
+            _ => 0,
+        }
+    }
+
+    #[inline]
+    pub const fn add(self, rhs: Self) -> Self {
+        Self {
+            x: self.x.saturating_add(rhs.x),
+            y: self.y.saturating_add(rhs.y),
+            z: self.z.saturating_add(rhs.z),
+            w: self.w.saturating_add(rhs.w),
+        }
+    }
+
+    #[inline]
+    pub const fn sub(self, rhs: Self) -> Self {
+        Self {
+            x: self.x.saturating_sub(rhs.x),
+            y: self.y.saturating_sub(rhs.y),
+            z: self.z.saturating_sub(rhs.z),
+            w: self.w.saturating_sub(rhs.w),
+        }
+    }
+
+    #[inline]
+    pub const fn mul(self, rhs: Self) -> Self {
+        Self {
+            x: q16_mul(self.x, rhs.x),
+            y: q16_mul(self.y, rhs.y),
+            z: q16_mul(self.z, rhs.z),
+            w: q16_mul(self.w, rhs.w),
+        }
+    }
+
+    #[inline]
+    pub const fn div_guarded(self, rhs: Self) -> Self {
+        Self {
+            x: q16_div_guarded(self.x, rhs.x),
+            y: q16_div_guarded(self.y, rhs.y),
+            z: q16_div_guarded(self.z, rhs.z),
+            w: q16_div_guarded(self.w, rhs.w),
+        }
+    }
+
+    #[inline]
+    pub const fn scale(self, scalar_q16: i32) -> Self {
+        Self {
+            x: q16_mul(self.x, scalar_q16),
+            y: q16_mul(self.y, scalar_q16),
+            z: q16_mul(self.z, scalar_q16),
+            w: q16_mul(self.w, scalar_q16),
+        }
+    }
+
+    #[inline]
+    pub const fn dot(self, rhs: Self, lanes: u8) -> i32 {
+        let mut acc = (self.x as i64) * (rhs.x as i64);
+        if lanes >= 2 {
+            acc += (self.y as i64) * (rhs.y as i64);
+        }
+        if lanes >= 3 {
+            acc += (self.z as i64) * (rhs.z as i64);
+        }
+        if lanes >= 4 {
+            acc += (self.w as i64) * (rhs.w as i64);
+        }
+        let shifted = if acc >= 0 {
+            (acc + (Q16_HALF as i64)) >> Q16_SHIFT
+        } else {
+            -((-acc + (Q16_HALF as i64)) >> Q16_SHIFT)
+        };
+        if shifted > (i32::MAX as i64) {
+            i32::MAX
+        } else if shifted < (i32::MIN as i64) {
+            i32::MIN
+        } else {
+            shifted as i32
+        }
+    }
+}
+
+/// Validation failure reason reported by [`SpirvQ16Module::parse_and_lower`].
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpirvValidateError {
+    HeaderTooShort,
+    InvalidMagic,
+    UnsupportedVersion,
+    InvalidBound,
+    NonZeroSchema,
+    InvalidWordCount,
+    SsaIdOutOfBounds,
+    DuplicateSsaId,
+    UndefinedOperand,
+    MalformedOperands,
+    MalformedControlFlow,
+    UnsupportedOpcode(u16),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpirvSsaKind {
+    Unset,
+    TypeVoid,
+    TypeInt,
+    TypeScalarQ16,
+    TypeVectorQ16(u8),
+    TypePointer(u32),
+    TypeFunction,
+    Constant(u8),
+    Variable { storage_class: u32, slot: u16 },
+    Value(u8),
+    Function,
+    Label,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Q16IrOp {
+    Load {
+        dst: u16,
+        storage_class: u32,
+        slot: u16,
+    },
+    Store {
+        storage_class: u32,
+        slot: u16,
+        src: u16,
+    },
+    CompositeConstruct {
+        dst: u16,
+        count: u8,
+        srcs: [u16; 4],
+        src_lanes: [u8; 4],
+    },
+    CompositeExtract {
+        dst: u16,
+        src: u16,
+        index: u8,
+    },
+    Add {
+        dst: u16,
+        lhs: u16,
+        rhs: u16,
+    },
+    Sub {
+        dst: u16,
+        lhs: u16,
+        rhs: u16,
+    },
+    Mul {
+        dst: u16,
+        lhs: u16,
+        rhs: u16,
+    },
+    DivGuarded {
+        dst: u16,
+        lhs: u16,
+        rhs: u16,
+    },
+    VectorTimesScalar {
+        dst: u16,
+        vec_id: u16,
+        scalar_id: u16,
+    },
+    Dot {
+        dst: u16,
+        lhs: u16,
+        rhs: u16,
+        lanes: u8,
+    },
+    Return,
+}
+
+/// Validated Khronos SPIR-V (`0x0723_0203`) shader module lowered to pure-integer Q16.16 SSA IR.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpirvQ16Module {
+    pub version: u32,
+    pub generator: u32,
+    pub bound: u32,
+    pub execution_model: u32,
+    pub entry_point_id: u32,
+    const_regs: Vec<Vec4Q16>,
+    ops: Vec<Q16IrOp>,
+    local_count: usize,
+}
+
+impl SpirvQ16Module {
+    #[inline]
+    fn check_id(id: u32, bound: u32) -> Result<usize, SpirvValidateError> {
+        if id == 0 || id >= bound {
+            Err(SpirvValidateError::SsaIdOutOfBounds)
+        } else {
+            Ok(id as usize)
+        }
+    }
+
+    #[inline]
+    fn define_id(
+        kinds: &mut [SpirvSsaKind],
+        id: u32,
+        bound: u32,
+        kind: SpirvSsaKind,
+    ) -> Result<usize, SpirvValidateError> {
+        let idx = Self::check_id(id, bound)?;
+        if kinds[idx] != SpirvSsaKind::Unset {
+            return Err(SpirvValidateError::DuplicateSsaId);
+        }
+        kinds[idx] = kind;
+        Ok(idx)
+    }
+
+    #[inline]
+    fn value_lanes(kinds: &[SpirvSsaKind], idx: usize) -> Result<u8, SpirvValidateError> {
+        match kinds[idx] {
+            SpirvSsaKind::Constant(n) | SpirvSsaKind::Value(n) => Ok(n),
+            _ => Err(SpirvValidateError::UndefinedOperand),
+        }
+    }
+
+    #[inline]
+    fn type_lanes(kinds: &[SpirvSsaKind], idx: usize) -> Result<u8, SpirvValidateError> {
+        match kinds[idx] {
+            SpirvSsaKind::TypeScalarQ16 | SpirvSsaKind::TypeInt => Ok(1),
+            SpirvSsaKind::TypeVectorQ16(n) => Ok(n),
+            _ => Err(SpirvValidateError::MalformedOperands),
+        }
+    }
+
+    #[inline]
+    fn word_has_nul_byte(w: u32) -> bool {
+        (w & 0x0000_00FF) == 0
+            || (w & 0x0000_FF00) == 0
+            || (w & 0x00FF_0000) == 0
+            || (w & 0xFF00_0000) == 0
+    }
+
+    /// Validates a Khronos SPIR-V binary word stream (`magic == 0x0723_0203`) and lowers all
+    /// IEEE-754 32-bit constants and floating-point vector instructions into Q16.16 fixed-point IR.
+    #[allow(dead_code)]
+    pub fn parse_and_lower(words: &[u32]) -> Result<Self, SpirvValidateError> {
+        if words.len() < SPIRV_HEADER_WORDS {
+            return Err(SpirvValidateError::HeaderTooShort);
+        }
+        if words[0] != SPIRV_MAGIC {
+            return Err(SpirvValidateError::InvalidMagic);
+        }
+        let version = words[1];
+        if (version >> 16) != 1 {
+            return Err(SpirvValidateError::UnsupportedVersion);
+        }
+        let generator = words[2];
+        let bound = words[3];
+        if bound < 2 || bound > SPIRV_MAX_BOUND {
+            return Err(SpirvValidateError::InvalidBound);
+        }
+        if words[4] != 0 {
+            return Err(SpirvValidateError::NonZeroSchema);
+        }
+
+        let cap = bound as usize;
+        let mut kinds = vec![SpirvSsaKind::Unset; cap];
+        let mut const_regs = vec![Vec4Q16::ZERO; cap];
+        let mut decorated_slot: Vec<Option<u16>> = vec![None; cap];
+        let mut ops: Vec<Q16IrOp> = Vec::new();
+        let mut iface_ids: Vec<u32> = Vec::new();
+
+        let mut has_entry = false;
+        let mut execution_model = SPIRV_EXEC_MODEL_FRAGMENT;
+        let mut entry_point_id = 0u32;
+        let mut in_function = false;
+        let mut saw_label = false;
+        let mut saw_return = false;
+
+        let mut next_input_slot = 0u16;
+        let mut next_output_slot = 0u16;
+        let mut next_uniform_slot = 0u16;
+        let mut next_local_slot = 0u16;
+
+        let mut pc = SPIRV_HEADER_WORDS;
+        while pc < words.len() {
+            let inst_word = words[pc];
+            let word_count = (inst_word >> 16) as usize;
+            let opcode = (inst_word & 0xFFFF) as u16;
+            if word_count == 0 || pc + word_count > words.len() {
+                return Err(SpirvValidateError::InvalidWordCount);
+            }
+            let w = &words[pc..pc + word_count];
+
+            match opcode {
+                SPIRV_OP_NOP => {
+                    if word_count != 1 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                }
+                SPIRV_OP_NAME => {
+                    if word_count < 3 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let _ = Self::check_id(w[1], bound)?;
+                }
+                SPIRV_OP_CAPABILITY => {
+                    if word_count != 2 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                }
+                SPIRV_OP_MEMORY_MODEL => {
+                    if word_count != 3 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                }
+                SPIRV_OP_ENTRY_POINT => {
+                    if word_count < 4 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let model = w[1];
+                    if model != SPIRV_EXEC_MODEL_VERTEX && model != SPIRV_EXEC_MODEL_FRAGMENT {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let _ = Self::check_id(w[2], bound)?;
+                    let mut str_end = None;
+                    for (offset, &sw) in w[3..].iter().enumerate() {
+                        if Self::word_has_nul_byte(sw) {
+                            str_end = Some(3 + offset + 1);
+                            break;
+                        }
+                    }
+                    let Some(iface_start) = str_end else {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    };
+                    for &iid in &w[iface_start..] {
+                        let _ = Self::check_id(iid, bound)?;
+                        iface_ids.push(iid);
+                    }
+                    has_entry = true;
+                    execution_model = model;
+                    entry_point_id = w[2];
+                }
+                SPIRV_OP_EXECUTION_MODE => {
+                    if word_count < 3 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let _ = Self::check_id(w[1], bound)?;
+                }
+                SPIRV_OP_DECORATE => {
+                    if word_count < 3 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let target_idx = Self::check_id(w[1], bound)?;
+                    let dec = w[2];
+                    if (dec == SPIRV_DECORATION_LOCATION || dec == SPIRV_DECORATION_BINDING)
+                        && word_count >= 4
+                    {
+                        decorated_slot[target_idx] = Some((w[3].min(63)) as u16);
+                    }
+                }
+                SPIRV_OP_TYPE_VOID => {
+                    if word_count != 2 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let _ = Self::define_id(&mut kinds, w[1], bound, SpirvSsaKind::TypeVoid)?;
+                }
+                SPIRV_OP_TYPE_INT => {
+                    if word_count != 4 || (w[2] != 32 && w[2] != 16 && w[2] != 8) {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let _ = Self::define_id(&mut kinds, w[1], bound, SpirvSsaKind::TypeInt)?;
+                }
+                SPIRV_OP_TYPE_FLOAT => {
+                    if word_count != 3 || w[2] != 32 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let _ = Self::define_id(&mut kinds, w[1], bound, SpirvSsaKind::TypeScalarQ16)?;
+                }
+                SPIRV_OP_TYPE_VECTOR => {
+                    if word_count != 4 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let comp_idx = Self::check_id(w[2], bound)?;
+                    if kinds[comp_idx] != SpirvSsaKind::TypeScalarQ16
+                        && kinds[comp_idx] != SpirvSsaKind::TypeInt
+                    {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let lanes = w[3];
+                    if !(2..=4).contains(&lanes) {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let _ = Self::define_id(
+                        &mut kinds,
+                        w[1],
+                        bound,
+                        SpirvSsaKind::TypeVectorQ16(lanes as u8),
+                    )?;
+                }
+                SPIRV_OP_TYPE_POINTER => {
+                    if word_count != 4 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let pointee_idx = Self::check_id(w[3], bound)?;
+                    if kinds[pointee_idx] == SpirvSsaKind::Unset {
+                        return Err(SpirvValidateError::UndefinedOperand);
+                    }
+                    let _ =
+                        Self::define_id(&mut kinds, w[1], bound, SpirvSsaKind::TypePointer(w[2]))?;
+                }
+                SPIRV_OP_TYPE_FUNCTION => {
+                    if word_count < 3 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    for &tid in &w[2..] {
+                        let tidx = Self::check_id(tid, bound)?;
+                        if kinds[tidx] == SpirvSsaKind::Unset {
+                            return Err(SpirvValidateError::UndefinedOperand);
+                        }
+                    }
+                    let _ = Self::define_id(&mut kinds, w[1], bound, SpirvSsaKind::TypeFunction)?;
+                }
+                SPIRV_OP_CONSTANT => {
+                    if word_count != 4 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let ty_idx = Self::check_id(w[1], bound)?;
+                    let val_q16 = match kinds[ty_idx] {
+                        SpirvSsaKind::TypeScalarQ16 => ieee754_bits_to_q16(w[3]),
+                        SpirvSsaKind::TypeInt => w[3] as i32,
+                        _ => return Err(SpirvValidateError::MalformedOperands),
+                    };
+                    let dst_idx =
+                        Self::define_id(&mut kinds, w[2], bound, SpirvSsaKind::Constant(1))?;
+                    const_regs[dst_idx] = Vec4Q16::new(val_q16, 0, 0, 0);
+                }
+                SPIRV_OP_CONSTANT_COMPOSITE => {
+                    if !(4..=7).contains(&word_count) {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let ty_idx = Self::check_id(w[1], bound)?;
+                    let lanes = Self::type_lanes(&kinds, ty_idx)?;
+                    let elem_count = word_count - 3;
+                    if elem_count != (lanes as usize) {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let mut elems = [0i32; 4];
+                    for (k, &cid) in w[3..].iter().enumerate() {
+                        let cidx = Self::check_id(cid, bound)?;
+                        if !matches!(kinds[cidx], SpirvSsaKind::Constant(1)) {
+                            return Err(SpirvValidateError::MalformedOperands);
+                        }
+                        elems[k] = const_regs[cidx].x;
+                    }
+                    let dst_idx =
+                        Self::define_id(&mut kinds, w[2], bound, SpirvSsaKind::Constant(lanes))?;
+                    const_regs[dst_idx] = Vec4Q16::new(elems[0], elems[1], elems[2], elems[3]);
+                }
+                SPIRV_OP_VARIABLE => {
+                    if word_count != 4 && word_count != 5 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let ty_idx = Self::check_id(w[1], bound)?;
+                    if !matches!(
+                        kinds[ty_idx],
+                        SpirvSsaKind::TypePointer(_)
+                            | SpirvSsaKind::TypeScalarQ16
+                            | SpirvSsaKind::TypeVectorQ16(_)
+                            | SpirvSsaKind::TypeInt
+                    ) {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let var_idx = Self::check_id(w[2], bound)?;
+                    let sc = w[3];
+                    let slot = if let Some(explicit) = decorated_slot[var_idx] {
+                        explicit
+                    } else {
+                        match sc {
+                            SPIRV_STORAGE_INPUT => {
+                                let s = next_input_slot;
+                                next_input_slot = next_input_slot.saturating_add(1);
+                                s
+                            }
+                            SPIRV_STORAGE_OUTPUT => {
+                                let s = next_output_slot;
+                                next_output_slot = next_output_slot.saturating_add(1);
+                                s
+                            }
+                            SPIRV_STORAGE_UNIFORM_CONSTANT | SPIRV_STORAGE_UNIFORM => {
+                                let s = next_uniform_slot;
+                                next_uniform_slot = next_uniform_slot.saturating_add(1);
+                                s
+                            }
+                            SPIRV_STORAGE_FUNCTION => {
+                                let s = next_local_slot;
+                                next_local_slot = next_local_slot.saturating_add(1);
+                                s
+                            }
+                            _ => return Err(SpirvValidateError::MalformedOperands),
+                        }
+                    };
+                    if sc == SPIRV_STORAGE_FUNCTION && (slot as usize) >= (next_local_slot as usize)
+                    {
+                        next_local_slot = slot.saturating_add(1);
+                    }
+                    let _ = Self::define_id(
+                        &mut kinds,
+                        w[2],
+                        bound,
+                        SpirvSsaKind::Variable {
+                            storage_class: sc,
+                            slot,
+                        },
+                    )?;
+                }
+                SPIRV_OP_FUNCTION => {
+                    if word_count != 5 || in_function {
+                        return Err(SpirvValidateError::MalformedControlFlow);
+                    }
+                    let ret_ty = Self::check_id(w[1], bound)?;
+                    let fn_ty = Self::check_id(w[4], bound)?;
+                    if kinds[ret_ty] != SpirvSsaKind::TypeVoid
+                        || (kinds[fn_ty] != SpirvSsaKind::TypeFunction
+                            && kinds[fn_ty] != SpirvSsaKind::TypeVoid)
+                    {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let _ = Self::define_id(&mut kinds, w[2], bound, SpirvSsaKind::Function)?;
+                    in_function = true;
+                    saw_label = false;
+                    saw_return = false;
+                }
+                SPIRV_OP_LABEL => {
+                    if word_count != 2 || !in_function {
+                        return Err(SpirvValidateError::MalformedControlFlow);
+                    }
+                    let _ = Self::define_id(&mut kinds, w[1], bound, SpirvSsaKind::Label)?;
+                    saw_label = true;
+                }
+                SPIRV_OP_LOAD => {
+                    if word_count < 4 || !in_function || !saw_label {
+                        return Err(SpirvValidateError::MalformedControlFlow);
+                    }
+                    let ty_idx = Self::check_id(w[1], bound)?;
+                    let lanes = Self::type_lanes(&kinds, ty_idx)?;
+                    let ptr_idx = Self::check_id(w[3], bound)?;
+                    let SpirvSsaKind::Variable {
+                        storage_class,
+                        slot,
+                    } = kinds[ptr_idx]
+                    else {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    };
+                    let dst_idx =
+                        Self::define_id(&mut kinds, w[2], bound, SpirvSsaKind::Value(lanes))?;
+                    ops.push(Q16IrOp::Load {
+                        dst: dst_idx as u16,
+                        storage_class,
+                        slot,
+                    });
+                }
+                SPIRV_OP_STORE => {
+                    if word_count < 3 || !in_function || !saw_label {
+                        return Err(SpirvValidateError::MalformedControlFlow);
+                    }
+                    let ptr_idx = Self::check_id(w[1], bound)?;
+                    let src_idx = Self::check_id(w[2], bound)?;
+                    let _ = Self::value_lanes(&kinds, src_idx)?;
+                    let SpirvSsaKind::Variable {
+                        storage_class,
+                        slot,
+                    } = kinds[ptr_idx]
+                    else {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    };
+                    ops.push(Q16IrOp::Store {
+                        storage_class,
+                        slot,
+                        src: src_idx as u16,
+                    });
+                }
+                SPIRV_OP_COMPOSITE_CONSTRUCT => {
+                    if !(4..=7).contains(&word_count) || !in_function || !saw_label {
+                        return Err(SpirvValidateError::MalformedControlFlow);
+                    }
+                    let ty_idx = Self::check_id(w[1], bound)?;
+                    let target_lanes = Self::type_lanes(&kinds, ty_idx)?;
+                    let mut srcs = [0u16; 4];
+                    let mut src_lanes = [0u8; 4];
+                    let mut total_lanes = 0u8;
+                    for (k, &sid) in w[3..].iter().enumerate() {
+                        let sidx = Self::check_id(sid, bound)?;
+                        let sl = Self::value_lanes(&kinds, sidx)?;
+                        srcs[k] = sidx as u16;
+                        src_lanes[k] = sl;
+                        total_lanes = total_lanes.saturating_add(sl);
+                    }
+                    if total_lanes != target_lanes {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let dst_idx = Self::define_id(
+                        &mut kinds,
+                        w[2],
+                        bound,
+                        SpirvSsaKind::Value(target_lanes),
+                    )?;
+                    ops.push(Q16IrOp::CompositeConstruct {
+                        dst: dst_idx as u16,
+                        count: (word_count - 3) as u8,
+                        srcs,
+                        src_lanes,
+                    });
+                }
+                SPIRV_OP_COMPOSITE_EXTRACT => {
+                    if word_count != 5 || !in_function || !saw_label {
+                        return Err(SpirvValidateError::MalformedControlFlow);
+                    }
+                    let ty_idx = Self::check_id(w[1], bound)?;
+                    if Self::type_lanes(&kinds, ty_idx)? != 1 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let src_idx = Self::check_id(w[3], bound)?;
+                    let vec_lanes = Self::value_lanes(&kinds, src_idx)?;
+                    let comp_idx = w[4];
+                    if comp_idx >= (vec_lanes as u32) || comp_idx >= 4 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let dst_idx = Self::define_id(&mut kinds, w[2], bound, SpirvSsaKind::Value(1))?;
+                    ops.push(Q16IrOp::CompositeExtract {
+                        dst: dst_idx as u16,
+                        src: src_idx as u16,
+                        index: comp_idx as u8,
+                    });
+                }
+                SPIRV_OP_FADD | SPIRV_OP_FSUB | SPIRV_OP_FMUL | SPIRV_OP_FDIV => {
+                    if word_count != 5 || !in_function || !saw_label {
+                        return Err(SpirvValidateError::MalformedControlFlow);
+                    }
+                    let ty_idx = Self::check_id(w[1], bound)?;
+                    let lanes = Self::type_lanes(&kinds, ty_idx)?;
+                    let lhs_idx = Self::check_id(w[3], bound)?;
+                    let rhs_idx = Self::check_id(w[4], bound)?;
+                    if Self::value_lanes(&kinds, lhs_idx)? != lanes
+                        || Self::value_lanes(&kinds, rhs_idx)? != lanes
+                    {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let dst_idx =
+                        Self::define_id(&mut kinds, w[2], bound, SpirvSsaKind::Value(lanes))?;
+                    let ir = match opcode {
+                        SPIRV_OP_FADD => Q16IrOp::Add {
+                            dst: dst_idx as u16,
+                            lhs: lhs_idx as u16,
+                            rhs: rhs_idx as u16,
+                        },
+                        SPIRV_OP_FSUB => Q16IrOp::Sub {
+                            dst: dst_idx as u16,
+                            lhs: lhs_idx as u16,
+                            rhs: rhs_idx as u16,
+                        },
+                        SPIRV_OP_FMUL => Q16IrOp::Mul {
+                            dst: dst_idx as u16,
+                            lhs: lhs_idx as u16,
+                            rhs: rhs_idx as u16,
+                        },
+                        _ => Q16IrOp::DivGuarded {
+                            dst: dst_idx as u16,
+                            lhs: lhs_idx as u16,
+                            rhs: rhs_idx as u16,
+                        },
+                    };
+                    ops.push(ir);
+                }
+                SPIRV_OP_VECTOR_TIMES_SCALAR => {
+                    if word_count != 5 || !in_function || !saw_label {
+                        return Err(SpirvValidateError::MalformedControlFlow);
+                    }
+                    let ty_idx = Self::check_id(w[1], bound)?;
+                    let lanes = Self::type_lanes(&kinds, ty_idx)?;
+                    let vec_idx = Self::check_id(w[3], bound)?;
+                    let sc_idx = Self::check_id(w[4], bound)?;
+                    if lanes < 2
+                        || Self::value_lanes(&kinds, vec_idx)? != lanes
+                        || Self::value_lanes(&kinds, sc_idx)? != 1
+                    {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let dst_idx =
+                        Self::define_id(&mut kinds, w[2], bound, SpirvSsaKind::Value(lanes))?;
+                    ops.push(Q16IrOp::VectorTimesScalar {
+                        dst: dst_idx as u16,
+                        vec_id: vec_idx as u16,
+                        scalar_id: sc_idx as u16,
+                    });
+                }
+                SPIRV_OP_DOT => {
+                    if word_count != 5 || !in_function || !saw_label {
+                        return Err(SpirvValidateError::MalformedControlFlow);
+                    }
+                    let ty_idx = Self::check_id(w[1], bound)?;
+                    if Self::type_lanes(&kinds, ty_idx)? != 1 {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let lhs_idx = Self::check_id(w[3], bound)?;
+                    let rhs_idx = Self::check_id(w[4], bound)?;
+                    let vlanes = Self::value_lanes(&kinds, lhs_idx)?;
+                    if vlanes < 2 || Self::value_lanes(&kinds, rhs_idx)? != vlanes {
+                        return Err(SpirvValidateError::MalformedOperands);
+                    }
+                    let dst_idx = Self::define_id(&mut kinds, w[2], bound, SpirvSsaKind::Value(1))?;
+                    ops.push(Q16IrOp::Dot {
+                        dst: dst_idx as u16,
+                        lhs: lhs_idx as u16,
+                        rhs: rhs_idx as u16,
+                        lanes: vlanes,
+                    });
+                }
+                SPIRV_OP_RETURN => {
+                    if word_count != 1 || !in_function || !saw_label {
+                        return Err(SpirvValidateError::MalformedControlFlow);
+                    }
+                    saw_return = true;
+                    ops.push(Q16IrOp::Return);
+                }
+                SPIRV_OP_FUNCTION_END => {
+                    if word_count != 1 || !in_function || !saw_return {
+                        return Err(SpirvValidateError::MalformedControlFlow);
+                    }
+                    in_function = false;
+                }
+                other => return Err(SpirvValidateError::UnsupportedOpcode(other)),
+            }
+
+            pc += word_count;
+        }
+
+        if !has_entry || in_function || kinds[entry_point_id as usize] != SpirvSsaKind::Function {
+            return Err(SpirvValidateError::MalformedControlFlow);
+        }
+        for iid in iface_ids {
+            if !matches!(kinds[iid as usize], SpirvSsaKind::Variable { .. }) {
+                return Err(SpirvValidateError::UndefinedOperand);
+            }
+        }
+
+        Ok(Self {
+            version,
+            generator,
+            bound,
+            execution_model,
+            entry_point_id,
+            const_regs,
+            ops,
+            local_count: next_local_slot as usize,
+        })
+    }
+
+    /// Number of lowered Q16.16 SSA instructions in the entry block.
+    #[allow(dead_code)]
+    pub fn instruction_count(&self) -> usize {
+        self.ops.len()
+    }
+
+    /// Executes the lowered Q16.16 SSA shader program using caller-supplied scratch slices
+    /// (zero heap allocations during per-pixel tile rasterization).
+    #[allow(dead_code)]
+    pub fn execute_with_scratch(
+        &self,
+        uniforms: &[Vec4Q16],
+        inputs: &[Vec4Q16],
+        outputs: &mut [Vec4Q16],
+        scratch_regs: &mut [Vec4Q16],
+        scratch_locals: &mut [Vec4Q16],
+    ) -> bool {
+        let cap = self.const_regs.len();
+        if scratch_regs.len() < cap || scratch_locals.len() < self.local_count {
+            return false;
+        }
+        scratch_regs[..cap].copy_from_slice(&self.const_regs);
+        for loc in scratch_locals.iter_mut().take(self.local_count) {
+            *loc = Vec4Q16::ZERO;
+        }
+
+        for &op in &self.ops {
+            match op {
+                Q16IrOp::Load {
+                    dst,
+                    storage_class,
+                    slot,
+                } => {
+                    let s = slot as usize;
+                    let val = match storage_class {
+                        SPIRV_STORAGE_INPUT => inputs.get(s).copied().unwrap_or(Vec4Q16::ZERO),
+                        SPIRV_STORAGE_UNIFORM_CONSTANT | SPIRV_STORAGE_UNIFORM => {
+                            uniforms.get(s).copied().unwrap_or(Vec4Q16::ZERO)
+                        }
+                        SPIRV_STORAGE_OUTPUT => outputs.get(s).copied().unwrap_or(Vec4Q16::ZERO),
+                        SPIRV_STORAGE_FUNCTION => {
+                            scratch_locals.get(s).copied().unwrap_or(Vec4Q16::ZERO)
+                        }
+                        _ => Vec4Q16::ZERO,
+                    };
+                    scratch_regs[dst as usize] = val;
+                }
+                Q16IrOp::Store {
+                    storage_class,
+                    slot,
+                    src,
+                } => {
+                    let s = slot as usize;
+                    let val = scratch_regs[src as usize];
+                    match storage_class {
+                        SPIRV_STORAGE_OUTPUT => {
+                            if let Some(out_slot) = outputs.get_mut(s) {
+                                *out_slot = val;
+                            }
+                        }
+                        SPIRV_STORAGE_FUNCTION => {
+                            if let Some(loc_slot) = scratch_locals.get_mut(s) {
+                                *loc_slot = val;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Q16IrOp::CompositeConstruct {
+                    dst,
+                    count,
+                    srcs,
+                    src_lanes,
+                } => {
+                    let mut packed = [0i32; 4];
+                    let mut cursor = 0usize;
+                    for k in 0..(count as usize) {
+                        let v = scratch_regs[srcs[k] as usize];
+                        let n = src_lanes[k] as usize;
+                        for lane in 0..n {
+                            if cursor < 4 {
+                                packed[cursor] = v.component(lane);
+                                cursor += 1;
+                            }
+                        }
+                    }
+                    scratch_regs[dst as usize] =
+                        Vec4Q16::new(packed[0], packed[1], packed[2], packed[3]);
+                }
+                Q16IrOp::CompositeExtract { dst, src, index } => {
+                    let c = scratch_regs[src as usize].component(index as usize);
+                    scratch_regs[dst as usize] = Vec4Q16::new(c, 0, 0, 0);
+                }
+                Q16IrOp::Add { dst, lhs, rhs } => {
+                    scratch_regs[dst as usize] =
+                        scratch_regs[lhs as usize].add(scratch_regs[rhs as usize]);
+                }
+                Q16IrOp::Sub { dst, lhs, rhs } => {
+                    scratch_regs[dst as usize] =
+                        scratch_regs[lhs as usize].sub(scratch_regs[rhs as usize]);
+                }
+                Q16IrOp::Mul { dst, lhs, rhs } => {
+                    scratch_regs[dst as usize] =
+                        scratch_regs[lhs as usize].mul(scratch_regs[rhs as usize]);
+                }
+                Q16IrOp::DivGuarded { dst, lhs, rhs } => {
+                    scratch_regs[dst as usize] =
+                        scratch_regs[lhs as usize].div_guarded(scratch_regs[rhs as usize]);
+                }
+                Q16IrOp::VectorTimesScalar {
+                    dst,
+                    vec_id,
+                    scalar_id,
+                } => {
+                    let sc = scratch_regs[scalar_id as usize].x;
+                    scratch_regs[dst as usize] = scratch_regs[vec_id as usize].scale(sc);
+                }
+                Q16IrOp::Dot {
+                    dst,
+                    lhs,
+                    rhs,
+                    lanes,
+                } => {
+                    let d = scratch_regs[lhs as usize].dot(scratch_regs[rhs as usize], lanes);
+                    scratch_regs[dst as usize] = Vec4Q16::new(d, 0, 0, 0);
+                }
+                Q16IrOp::Return => return true,
+            }
+        }
+        true
+    }
+
+    /// Executes the lowered Q16.16 SSA shader program across `uniforms`, `inputs`, and `outputs`.
+    #[allow(dead_code)]
+    pub fn execute(
+        &self,
+        uniforms: &[Vec4Q16],
+        inputs: &[Vec4Q16],
+        outputs: &mut [Vec4Q16],
+    ) -> bool {
+        let mut regs = vec![Vec4Q16::ZERO; self.const_regs.len()];
+        let mut locals = vec![Vec4Q16::ZERO; self.local_count];
+        self.execute_with_scratch(uniforms, inputs, outputs, &mut regs, &mut locals)
+    }
+}
+
+/// Constructs a valid Khronos SPIR-V (`0x0723_0203`) Fragment shader binary computing
+/// `out_color = base_color * scalar + bias` via `OpVectorTimesScalar` (`142`) and `OpFAdd` (`129`),
+/// with IEEE-754 binary32 constants `scalar = 0.75` (`0x3F40_0000`) and
+/// `bias = vec4(0.125, 0.125, 0.25, 0.25)` (`0x3E00_0000`, `0x3E80_0000`).
+#[allow(dead_code)]
+pub fn build_demo_spirv_fragment_shader() -> Vec<u32> {
+    vec![
+        // 5-word SPIR-V header: magic, v1.0, WMOS v82 generator, bound=18, schema=0
+        SPIRV_MAGIC,
+        0x0001_0000,
+        0x574D_0082,
+        18,
+        0,
+        // OpCapability Shader(1)
+        spirv_word0(2, SPIRV_OP_CAPABILITY),
+        1,
+        // OpMemoryModel Logical(0) GLSL450(1)
+        spirv_word0(3, SPIRV_OP_MEMORY_MODEL),
+        0,
+        1,
+        // OpEntryPoint Fragment(4) %13 "main\0" %7 %8
+        spirv_word0(7, SPIRV_OP_ENTRY_POINT),
+        SPIRV_EXEC_MODEL_FRAGMENT,
+        13,
+        0x6E69_616D,
+        0x0000_0000,
+        7,
+        8,
+        // OpExecutionMode %13 OriginUpperLeft(7)
+        spirv_word0(3, SPIRV_OP_EXECUTION_MODE),
+        13,
+        7,
+        // OpDecorate %7 Location 0; OpDecorate %8 Location 0
+        spirv_word0(4, SPIRV_OP_DECORATE),
+        7,
+        SPIRV_DECORATION_LOCATION,
+        0,
+        spirv_word0(4, SPIRV_OP_DECORATE),
+        8,
+        SPIRV_DECORATION_LOCATION,
+        0,
+        // Types: %1=void, %2=fn()->void, %3=scalar32, %4=vec4, %5=ptr_in_vec4, %6=ptr_out_vec4
+        spirv_word0(2, SPIRV_OP_TYPE_VOID),
+        1,
+        spirv_word0(3, SPIRV_OP_TYPE_FUNCTION),
+        2,
+        1,
+        spirv_word0(3, SPIRV_OP_TYPE_FLOAT),
+        3,
+        32,
+        spirv_word0(4, SPIRV_OP_TYPE_VECTOR),
+        4,
+        3,
+        4,
+        spirv_word0(4, SPIRV_OP_TYPE_POINTER),
+        5,
+        SPIRV_STORAGE_INPUT,
+        4,
+        spirv_word0(4, SPIRV_OP_TYPE_POINTER),
+        6,
+        SPIRV_STORAGE_OUTPUT,
+        4,
+        // Interface variables: %7=in_base_color, %8=out_color
+        spirv_word0(4, SPIRV_OP_VARIABLE),
+        5,
+        7,
+        SPIRV_STORAGE_INPUT,
+        spirv_word0(4, SPIRV_OP_VARIABLE),
+        6,
+        8,
+        SPIRV_STORAGE_OUTPUT,
+        // IEEE-754 constants: %9=0.75, %10=0.125, %11=0.25, %12=vec4(0.125, 0.125, 0.25, 0.25)
+        spirv_word0(4, SPIRV_OP_CONSTANT),
+        3,
+        9,
+        0x3F40_0000,
+        spirv_word0(4, SPIRV_OP_CONSTANT),
+        3,
+        10,
+        0x3E00_0000,
+        spirv_word0(4, SPIRV_OP_CONSTANT),
+        3,
+        11,
+        0x3E80_0000,
+        spirv_word0(7, SPIRV_OP_CONSTANT_COMPOSITE),
+        4,
+        12,
+        10,
+        10,
+        11,
+        11,
+        // Entry function %13
+        spirv_word0(5, SPIRV_OP_FUNCTION),
+        1,
+        13,
+        0,
+        2,
+        spirv_word0(2, SPIRV_OP_LABEL),
+        14,
+        // %15 = OpLoad %4 %7
+        spirv_word0(4, SPIRV_OP_LOAD),
+        4,
+        15,
+        7,
+        // %16 = OpVectorTimesScalar %4 %15 %9
+        spirv_word0(5, SPIRV_OP_VECTOR_TIMES_SCALAR),
+        4,
+        16,
+        15,
+        9,
+        // %17 = OpFAdd %4 %16 %12
+        spirv_word0(5, SPIRV_OP_FADD),
+        4,
+        17,
+        16,
+        12,
+        // OpStore %8 %17; OpReturn; OpFunctionEnd
+        spirv_word0(3, SPIRV_OP_STORE),
+        8,
+        17,
+        spirv_word0(1, SPIRV_OP_RETURN),
+        spirv_word0(1, SPIRV_OP_FUNCTION_END),
+    ]
+}
+
+/// Constructs a Khronos SPIR-V (`0x0723_0203`) Liquid Glass frosted-tint Fragment shader exercising
+/// `OpCompositeExtract`, `OpFSub`, `OpFMul`, zero-guarded `OpFDiv`, `OpVectorTimesScalar`,
+/// `OpFAdd`, and `OpCompositeConstruct`.
+///
+/// Inputs: `Location 0` = sampled background RGBA, `Location 1` = `(rim_glow.rgb, sdf_cov)`.
+/// Uniforms: `Binding 0` = frosted tint RGBA, `Binding 1` = `(bg_atten, tint_gain, norm_div, one)`.
+#[allow(dead_code)]
+pub fn build_liquid_glass_spirv_fragment_shader() -> Vec<u32> {
+    vec![
+        SPIRV_MAGIC,
+        0x0001_0000,
+        0x574D_0082,
+        32,
+        0,
+        spirv_word0(2, SPIRV_OP_CAPABILITY),
+        1,
+        spirv_word0(3, SPIRV_OP_MEMORY_MODEL),
+        0,
+        1,
+        // OpEntryPoint Fragment(4) %15 "main\0" %9 %10 %11
+        spirv_word0(8, SPIRV_OP_ENTRY_POINT),
+        SPIRV_EXEC_MODEL_FRAGMENT,
+        15,
+        0x6E69_616D,
+        0x0000_0000,
+        9,
+        10,
+        11,
+        spirv_word0(3, SPIRV_OP_EXECUTION_MODE),
+        15,
+        7,
+        spirv_word0(4, SPIRV_OP_DECORATE),
+        9,
+        SPIRV_DECORATION_LOCATION,
+        0,
+        spirv_word0(4, SPIRV_OP_DECORATE),
+        10,
+        SPIRV_DECORATION_LOCATION,
+        1,
+        spirv_word0(4, SPIRV_OP_DECORATE),
+        11,
+        SPIRV_DECORATION_LOCATION,
+        0,
+        spirv_word0(4, SPIRV_OP_DECORATE),
+        12,
+        SPIRV_DECORATION_BINDING,
+        0,
+        spirv_word0(4, SPIRV_OP_DECORATE),
+        13,
+        SPIRV_DECORATION_BINDING,
+        1,
+        // %1=void, %2=fn, %3=scalar32, %4=vec4, %5=int32, %6=ptr_in, %7=ptr_out, %8=ptr_uni
+        spirv_word0(2, SPIRV_OP_TYPE_VOID),
+        1,
+        spirv_word0(3, SPIRV_OP_TYPE_FUNCTION),
+        2,
+        1,
+        spirv_word0(3, SPIRV_OP_TYPE_FLOAT),
+        3,
+        32,
+        spirv_word0(4, SPIRV_OP_TYPE_VECTOR),
+        4,
+        3,
+        4,
+        spirv_word0(4, SPIRV_OP_TYPE_INT),
+        5,
+        32,
+        1,
+        spirv_word0(4, SPIRV_OP_TYPE_POINTER),
+        6,
+        SPIRV_STORAGE_INPUT,
+        4,
+        spirv_word0(4, SPIRV_OP_TYPE_POINTER),
+        7,
+        SPIRV_STORAGE_OUTPUT,
+        4,
+        spirv_word0(4, SPIRV_OP_TYPE_POINTER),
+        8,
+        SPIRV_STORAGE_UNIFORM_CONSTANT,
+        4,
+        // %9=in_bg, %10=in_rim_cov, %11=out_color, %12=u_tint, %13=u_params, %14=const_zero(0.0)
+        spirv_word0(4, SPIRV_OP_VARIABLE),
+        6,
+        9,
+        SPIRV_STORAGE_INPUT,
+        spirv_word0(4, SPIRV_OP_VARIABLE),
+        6,
+        10,
+        SPIRV_STORAGE_INPUT,
+        spirv_word0(4, SPIRV_OP_VARIABLE),
+        7,
+        11,
+        SPIRV_STORAGE_OUTPUT,
+        spirv_word0(4, SPIRV_OP_VARIABLE),
+        8,
+        12,
+        SPIRV_STORAGE_UNIFORM_CONSTANT,
+        spirv_word0(4, SPIRV_OP_VARIABLE),
+        8,
+        13,
+        SPIRV_STORAGE_UNIFORM_CONSTANT,
+        spirv_word0(4, SPIRV_OP_CONSTANT),
+        3,
+        14,
+        0x0000_0000,
+        // Function %15
+        spirv_word0(5, SPIRV_OP_FUNCTION),
+        1,
+        15,
+        0,
+        2,
+        spirv_word0(2, SPIRV_OP_LABEL),
+        16,
+        spirv_word0(4, SPIRV_OP_LOAD),
+        4,
+        17,
+        9, // bg
+        spirv_word0(4, SPIRV_OP_LOAD),
+        4,
+        18,
+        10, // rim_cov
+        spirv_word0(4, SPIRV_OP_LOAD),
+        4,
+        19,
+        12, // tint
+        spirv_word0(4, SPIRV_OP_LOAD),
+        4,
+        20,
+        13, // params (atten, tint_gain, div_norm, one)
+        spirv_word0(5, SPIRV_OP_COMPOSITE_EXTRACT),
+        3,
+        21,
+        20,
+        0, // atten
+        spirv_word0(5, SPIRV_OP_COMPOSITE_EXTRACT),
+        3,
+        22,
+        20,
+        1, // tint_gain
+        spirv_word0(5, SPIRV_OP_COMPOSITE_EXTRACT),
+        3,
+        23,
+        20,
+        2, // div_norm
+        // %24 = zero-guarded OpFDiv(tint_gain, div_norm)
+        spirv_word0(5, SPIRV_OP_FDIV),
+        3,
+        24,
+        22,
+        23,
+        // %25 = OpFSub(atten, 0.0)
+        spirv_word0(5, SPIRV_OP_FSUB),
+        3,
+        25,
+        21,
+        14,
+        // %26 = bg * atten; %27 = tint * tint_gain; %28 = OpFMul(rim_cov, tint)
+        spirv_word0(5, SPIRV_OP_VECTOR_TIMES_SCALAR),
+        4,
+        26,
+        17,
+        25,
+        spirv_word0(5, SPIRV_OP_VECTOR_TIMES_SCALAR),
+        4,
+        27,
+        19,
+        22,
+        spirv_word0(5, SPIRV_OP_FMUL),
+        4,
+        28,
+        18,
+        19,
+        // %29 = %26 + %27; %30 = %29 + %28; %31 = OpCompositeConstruct(atten, tint_gain, %24, %25)
+        spirv_word0(5, SPIRV_OP_FADD),
+        4,
+        29,
+        26,
+        27,
+        spirv_word0(5, SPIRV_OP_FADD),
+        4,
+        30,
+        29,
+        28,
+        spirv_word0(7, SPIRV_OP_COMPOSITE_CONSTRUCT),
+        4,
+        31,
+        21,
+        22,
+        24,
+        25,
+        spirv_word0(3, SPIRV_OP_STORE),
+        11,
+        30,
+        spirv_word0(1, SPIRV_OP_RETURN),
+        spirv_word0(1, SPIRV_OP_FUNCTION_END),
+    ]
+}
+
+/// Constructs a Khronos SPIR-V (`0x0723_0203`) Vertex shader (`ExecutionModel = 0`) computing
+/// Lambertian directional lighting `out_lit = albedo * dot(normal, light_dir) + ambient`
+/// via `OpDot` (`148`), `OpVectorTimesScalar` (`142`), and `OpFAdd` (`129`).
+#[allow(dead_code)]
+pub fn build_lit_vertex_spirv_shader() -> Vec<u32> {
+    vec![
+        SPIRV_MAGIC,
+        0x0001_0000,
+        0x574D_0082,
+        22,
+        0,
+        spirv_word0(2, SPIRV_OP_CAPABILITY),
+        1,
+        spirv_word0(3, SPIRV_OP_MEMORY_MODEL),
+        0,
+        1,
+        // OpEntryPoint Vertex(0) %13 "main\0" %8 %9 %10
+        spirv_word0(8, SPIRV_OP_ENTRY_POINT),
+        SPIRV_EXEC_MODEL_VERTEX,
+        13,
+        0x6E69_616D,
+        0x0000_0000,
+        8,
+        9,
+        10,
+        spirv_word0(4, SPIRV_OP_DECORATE),
+        8,
+        SPIRV_DECORATION_LOCATION,
+        0,
+        spirv_word0(4, SPIRV_OP_DECORATE),
+        9,
+        SPIRV_DECORATION_LOCATION,
+        1,
+        spirv_word0(4, SPIRV_OP_DECORATE),
+        10,
+        SPIRV_DECORATION_LOCATION,
+        0,
+        spirv_word0(4, SPIRV_OP_DECORATE),
+        11,
+        SPIRV_DECORATION_BINDING,
+        0,
+        spirv_word0(4, SPIRV_OP_DECORATE),
+        12,
+        SPIRV_DECORATION_BINDING,
+        1,
+        spirv_word0(2, SPIRV_OP_TYPE_VOID),
+        1,
+        spirv_word0(3, SPIRV_OP_TYPE_FUNCTION),
+        2,
+        1,
+        spirv_word0(3, SPIRV_OP_TYPE_FLOAT),
+        3,
+        32,
+        spirv_word0(4, SPIRV_OP_TYPE_VECTOR),
+        4,
+        3,
+        4,
+        spirv_word0(4, SPIRV_OP_TYPE_POINTER),
+        5,
+        SPIRV_STORAGE_INPUT,
+        4,
+        spirv_word0(4, SPIRV_OP_TYPE_POINTER),
+        6,
+        SPIRV_STORAGE_OUTPUT,
+        4,
+        spirv_word0(4, SPIRV_OP_TYPE_POINTER),
+        7,
+        SPIRV_STORAGE_UNIFORM_CONSTANT,
+        4,
+        spirv_word0(4, SPIRV_OP_VARIABLE),
+        5,
+        8,
+        SPIRV_STORAGE_INPUT,
+        spirv_word0(4, SPIRV_OP_VARIABLE),
+        5,
+        9,
+        SPIRV_STORAGE_INPUT,
+        spirv_word0(4, SPIRV_OP_VARIABLE),
+        6,
+        10,
+        SPIRV_STORAGE_OUTPUT,
+        spirv_word0(4, SPIRV_OP_VARIABLE),
+        7,
+        11,
+        SPIRV_STORAGE_UNIFORM_CONSTANT,
+        spirv_word0(4, SPIRV_OP_VARIABLE),
+        7,
+        12,
+        SPIRV_STORAGE_UNIFORM_CONSTANT,
+        spirv_word0(5, SPIRV_OP_FUNCTION),
+        1,
+        13,
+        0,
+        2,
+        spirv_word0(2, SPIRV_OP_LABEL),
+        14,
+        spirv_word0(4, SPIRV_OP_LOAD),
+        4,
+        15,
+        8, // normal
+        spirv_word0(4, SPIRV_OP_LOAD),
+        4,
+        16,
+        9, // albedo
+        spirv_word0(4, SPIRV_OP_LOAD),
+        4,
+        17,
+        11, // light_dir
+        spirv_word0(4, SPIRV_OP_LOAD),
+        4,
+        18,
+        12, // ambient
+        spirv_word0(5, SPIRV_OP_DOT),
+        3,
+        19,
+        15,
+        17,
+        spirv_word0(5, SPIRV_OP_VECTOR_TIMES_SCALAR),
+        4,
+        20,
+        16,
+        19,
+        spirv_word0(5, SPIRV_OP_FADD),
+        4,
+        21,
+        20,
+        18,
+        spirv_word0(3, SPIRV_OP_STORE),
+        10,
+        21,
+        spirv_word0(1, SPIRV_OP_RETURN),
+        spirv_word0(1, SPIRV_OP_FUNCTION_END),
+    ]
+}
+
+#[inline]
+const fn isqrt_u64(mut n: u64) -> u64 {
+    if n < 2 {
+        return n;
+    }
+    let mut res = 0u64;
+    let mut bit = 1u64 << 62;
+    while bit > n {
+        bit >>= 2;
+    }
+    while bit != 0 {
+        if n >= res + bit {
+            n -= res + bit;
+            res = (res >> 1) + bit;
+        } else {
+            res >>= 1;
+        }
+        bit >>= 2;
+    }
+    res
+}
+
+/// Evaluates the signed distance field (`SDF`) in Q16.16 pixel units from pixel center
+/// `(px, py)` to rounded rectangle `rect` with corner radius `radius_px`.
+///
+/// Negative values lie strictly inside the rounded rectangle; `[-Q16_ONE, 0]` spans the 1px
+/// specular glass rim; `(0, Q16_ONE)` spans the 1px anti-aliased outer edge.
+#[allow(dead_code)]
+pub fn rounded_rect_sdf_q16(px: i32, py: i32, rect: Rect, radius_px: i32) -> i32 {
+    if rect.w <= 0 || rect.h <= 0 {
+        return Q16_ONE * 1024;
+    }
+    let hx = (rect.w as i64) << (Q16_SHIFT - 1);
+    let hy = (rect.h as i64) << (Q16_SHIFT - 1);
+    let cx = ((rect.x as i64) << Q16_SHIFT) + hx;
+    let cy = ((rect.y as i64) << Q16_SHIFT) + hy;
+    let sx = ((px as i64) << Q16_SHIFT) + (Q16_HALF as i64);
+    let sy = ((py as i64) << Q16_SHIFT) + (Q16_HALF as i64);
+
+    let r = ((radius_px.max(0) as i64) << Q16_SHIFT).min(hx).min(hy);
+    let dx = (sx - cx).abs() - (hx - r);
+    let dy = (sy - cy).abs() - (hy - r);
+
+    let qx = dx.max(0) as u64;
+    let qy = dy.max(0) as u64;
+    let sq = qx.saturating_mul(qx).saturating_add(qy.saturating_mul(qy));
+    let outside = isqrt_u64(sq) as i64;
+    let inside = dx.max(dy).min(0);
+    let sdf = outside + inside - r;
+    sdf.clamp(i32::MIN as i64, i32::MAX as i64) as i32
+}
+
+/// Hardware 3D command ring family selected by [`Gpu3dTileCompositor`].
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gpu3dRingBackend {
+    IntelXeRcs,
+    AmdRdnaPm4,
+}
+
+/// Pure-integer Q16.16 3D vertex carrying screen-space `(x_q16, y_q16, z_q16)`, surface normal,
+/// and base material albedo.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vertex3dQ16 {
+    pub x_q16: i32,
+    pub y_q16: i32,
+    pub z_q16: i32,
+    pub normal: Vec4Q16,
+    pub albedo: Vec4Q16,
+}
+
+#[allow(dead_code)]
+impl Vertex3dQ16 {
+    pub const fn new_px(x_px: i32, y_px: i32, z_q16: i32, normal: Vec4Q16, albedo: Vec4Q16) -> Self {
+        Self {
+            x_q16: x_px << Q16_SHIFT,
+            y_q16: y_px << Q16_SHIFT,
+            z_q16,
+            normal,
+            albedo,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum QueuedTileDraw {
+    LiquidGlass {
+        rect: Rect,
+        corner_radius_px: i32,
+        tint: Vec4Q16,
+        opacity_q16: i32,
+    },
+    LitTriangle {
+        v: [Vertex3dQ16; 3],
+        shaded: [Vec4Q16; 3],
+        bbox: Rect,
+    },
+}
+
+/// 64x64 Tile Hardware-Style 3D Offload Compositor coupling compiled [`SpirvQ16Module`]
+/// vertex/fragment shaders, zero-copy [`crate::drivers::virtio_gpu::DmaBufExport`] surfaces,
+/// and bare-metal [`crate::drivers::virtio_gpu::XeRcsCommandRing`] /
+/// [`crate::drivers::virtio_gpu::AmdRdnaPm4Ring`] command submission.
+#[allow(dead_code)]
+pub struct Gpu3dTileCompositor {
+    pub backend: Gpu3dRingBackend,
+    pub width: u32,
+    pub height: u32,
+    pub xe_ring: alloc::boxed::Box<crate::drivers::virtio_gpu::XeRcsCommandRing>,
+    pub amd_ring: alloc::boxed::Box<crate::drivers::virtio_gpu::AmdRdnaPm4Ring>,
+    vertex_shader: Option<SpirvQ16Module>,
+    fragment_shader: Option<SpirvQ16Module>,
+    pub uniforms: [Vec4Q16; 8],
+    pub bound_dmabuf_fd: Option<u64>,
+    pub bound_scanout_phys: u64,
+    dirty_tiles: [u64; COMPOSITOR_TILE_WORDS],
+    draw_queue: Vec<QueuedTileDraw>,
+    pub rasterized_tiles: u64,
+    pub completed_batches: u64,
+}
+
+#[allow(dead_code)]
+impl Gpu3dTileCompositor {
+    /// Creates a 64x64 tile 3D compositor targeting `width x height` scanout dimensions.
+    pub fn new(backend: Gpu3dRingBackend, width: u32, height: u32) -> Self {
+        use alloc::boxed::Box;
+        use crate::drivers::virtio_gpu::{AmdRdnaPm4Ring, XeRcsCommandRing};
+
+        Self {
+            backend,
+            width: width.max(1),
+            height: height.max(1),
+            xe_ring: Box::new(XeRcsCommandRing::new(0x8000_0000)),
+            amd_ring: Box::new(AmdRdnaPm4Ring::new(0x9000_0000)),
+            vertex_shader: None,
+            fragment_shader: None,
+            uniforms: [
+                Vec4Q16::new(0, 0, Q16_ONE, 0),                       // slot 0: default light / tint
+                Vec4Q16::new(Q16_HALF, Q16_HALF, Q16_ONE, Q16_ONE),   // slot 1: default params / ambient
+                Vec4Q16::ZERO,
+                Vec4Q16::ZERO,
+                Vec4Q16::ZERO,
+                Vec4Q16::ZERO,
+                Vec4Q16::ZERO,
+                Vec4Q16::ZERO,
+            ],
+            bound_dmabuf_fd: None,
+            bound_scanout_phys: 0,
+            dirty_tiles: [0u64; COMPOSITOR_TILE_WORDS],
+            draw_queue: Vec::new(),
+            rasterized_tiles: 0,
+            completed_batches: 0,
+        }
+    }
+
+    /// Switches command-ring dispatch between Intel Gen12/Xe GuC/RCS and AMD RDNA PM4.
+    pub fn set_backend(&mut self, backend: Gpu3dRingBackend) {
+        self.backend = backend;
+    }
+
+    /// Binds a validated SPIR-V Q16.16 Vertex shader (`execution_model == 0`).
+    pub fn bind_vertex_shader(&mut self, module: SpirvQ16Module) -> bool {
+        if module.execution_model != SPIRV_EXEC_MODEL_VERTEX {
+            return false;
+        }
+        self.vertex_shader = Some(module);
+        true
+    }
+
+    /// Binds a validated SPIR-V Q16.16 Fragment shader (`execution_model == 4`).
+    pub fn bind_fragment_shader(&mut self, module: SpirvQ16Module) -> bool {
+        if module.execution_model != SPIRV_EXEC_MODEL_FRAGMENT {
+            return false;
+        }
+        self.fragment_shader = Some(module);
+        true
+    }
+
+    /// Sets a shader `Vec4Q16` uniform binding slot (`0..8`).
+    pub fn set_uniform(&mut self, slot: usize, value: Vec4Q16) {
+        if slot < self.uniforms.len() {
+            self.uniforms[slot] = value;
+        }
+    }
+
+    /// Imports `dmabuf_fd_id` from `registry` across both `Gpu3dEngine` and `DisplayScanout`
+    /// domains with **0 byte copies**, latching the physical scatter-gather base address.
+    pub fn bind_dmabuf_zero_copy(
+        &mut self,
+        registry: &mut crate::drivers::virtio_gpu::DmaBufRegistry,
+        dmabuf_fd_id: u64,
+    ) -> bool {
+        use crate::drivers::virtio_gpu::{DRM_FOURCC_AR24, DRM_FOURCC_XR24, DmaBufImporter};
+
+        let Some(gpu_view) = registry.attach_import(dmabuf_fd_id, DmaBufImporter::Gpu3dEngine)
+        else {
+            return false;
+        };
+        if (gpu_view.fourcc != DRM_FOURCC_AR24 && gpu_view.fourcc != DRM_FOURCC_XR24)
+            || gpu_view.width < self.width
+            || gpu_view.height < self.height
+        {
+            return false;
+        }
+        let Some(scanout_view) =
+            registry.attach_import(dmabuf_fd_id, DmaBufImporter::DisplayScanout)
+        else {
+            return false;
+        };
+        let Some(phys) = scanout_view.first_phys_addr() else {
+            return false;
+        };
+        self.bound_dmabuf_fd = Some(dmabuf_fd_id);
+        self.bound_scanout_phys = phys;
+        true
+    }
+
+    fn mark_dirty_rect(&mut self, rect: Rect) {
+        let rx0 = rect.x.max(0);
+        let ry0 = rect.y.max(0);
+        let rx1 = rect.x.saturating_add(rect.w).min(self.width as i32);
+        let ry1 = rect.y.saturating_add(rect.h).min(self.height as i32);
+        if rx1 <= rx0 || ry1 <= ry0 {
+            return;
+        }
+        let tx0 = ((rx0 as u32) / COMPOSITOR_TILE_PX).min(COMPOSITOR_TILE_COLS - 1);
+        let ty0 = ((ry0 as u32) / COMPOSITOR_TILE_PX).min(COMPOSITOR_TILE_ROWS - 1);
+        let tx1 = (((rx1 - 1) as u32) / COMPOSITOR_TILE_PX).min(COMPOSITOR_TILE_COLS - 1);
+        let ty1 = (((ry1 - 1) as u32) / COMPOSITOR_TILE_PX).min(COMPOSITOR_TILE_ROWS - 1);
+        for ty in ty0..=ty1 {
+            let word = &mut self.dirty_tiles[ty as usize];
+            for tx in tx0..=tx1 {
+                *word |= 1u64 << tx;
+            }
+        }
+    }
+
+    /// Number of dirty `64x64` tiles currently queued for 3D rasterization.
+    pub fn dirty_tile_count(&self) -> u32 {
+        let mut total = 0u32;
+        for &w in &self.dirty_tiles {
+            total += w.count_ones();
+        }
+        total
+    }
+
+    /// Queues a Liquid Glass rounded-rectangle SDF + frosted-tint panel draw into intersecting
+    /// `64x64` tiles.
+    pub fn enqueue_liquid_glass_panel(
+        &mut self,
+        rect: Rect,
+        corner_radius_px: i32,
+        tint: Vec4Q16,
+        opacity_q16: i32,
+    ) {
+        if rect.w <= 0 || rect.h <= 0 {
+            return;
+        }
+        let expanded = Rect::new(rect.x - 1, rect.y - 1, rect.w + 2, rect.h + 2);
+        self.mark_dirty_rect(expanded);
+        self.draw_queue.push(QueuedTileDraw::LiquidGlass {
+            rect,
+            corner_radius_px: corner_radius_px.max(0),
+            tint,
+            opacity_q16: opacity_q16.clamp(0, Q16_ONE),
+        });
+    }
+
+    /// Runs the bound SPIR-V Q16.16 vertex shader across 3 vertices (`v0, v1, v2`) using
+    /// `light_dir` and `ambient`, and queues the shaded triangle across intersecting `64x64` tiles.
+    pub fn enqueue_lit_triangle_3d(
+        &mut self,
+        v0: Vertex3dQ16,
+        v1: Vertex3dQ16,
+        v2: Vertex3dQ16,
+        light_dir: Vec4Q16,
+        ambient: Vec4Q16,
+    ) {
+        let verts = [v0, v1, v2];
+        let vs_uniforms = [light_dir, ambient];
+        let mut shaded = [Vec4Q16::ZERO; 3];
+        for (i, vt) in verts.iter().enumerate() {
+            if let Some(ref vs) = self.vertex_shader {
+                let mut out = [Vec4Q16::ZERO; 1];
+                let _ = vs.execute(&vs_uniforms, &[vt.normal, vt.albedo], &mut out);
+                shaded[i] = Vec4Q16::new(
+                    out[0].x.clamp(0, Q16_ONE),
+                    out[0].y.clamp(0, Q16_ONE),
+                    out[0].z.clamp(0, Q16_ONE),
+                    Q16_ONE,
+                );
+            } else {
+                let ndotl = vt.normal.dot(light_dir, 3).max(0);
+                shaded[i] = vt.albedo.scale(ndotl).add(ambient);
+            }
+        }
+
+        let min_x = (v0.x_q16.min(v1.x_q16).min(v2.x_q16) >> Q16_SHIFT) - 1;
+        let min_y = (v0.y_q16.min(v1.y_q16).min(v2.y_q16) >> Q16_SHIFT) - 1;
+        let max_x = ((v0.x_q16.max(v1.x_q16).max(v2.x_q16) + Q16_ONE - 1) >> Q16_SHIFT) + 1;
+        let max_y = ((v0.y_q16.max(v1.y_q16).max(v2.y_q16) + Q16_ONE - 1) >> Q16_SHIFT) + 1;
+        let bbox = Rect::new(min_x, min_y, (max_x - min_x).max(0), (max_y - min_y).max(0));
+        if bbox.w > 0 && bbox.h > 0 {
+            self.mark_dirty_rect(bbox);
+            self.draw_queue.push(QueuedTileDraw::LitTriangle {
+                v: verts,
+                shaded,
+                bbox,
+            });
+        }
+    }
+
+    #[inline]
+    fn edge_q8(ax_q8: i64, ay_q8: i64, bx_q8: i64, by_q8: i64, px_q8: i64, py_q8: i64) -> i64 {
+        (bx_q8 - ax_q8) * (py_q8 - ay_q8) - (by_q8 - ay_q8) * (px_q8 - ax_q8)
+    }
+
+    /// Submits the queued 3D draw batch through [`crate::drivers::virtio_gpu::XeRcsCommandRing`]
+    /// or [`crate::drivers::virtio_gpu::AmdRdnaPm4Ring`], rasterizes ONLY dirty `64x64` tiles
+    /// into `scanout_argb`, signals the bound [`crate::drivers::virtio_gpu::DmaBufFence`], and
+    /// optionally queues a zero-copy page flip onto `flip_ring`.
+    pub fn flush_dirty_tiles(
+        &mut self,
+        registry: &mut crate::drivers::virtio_gpu::DmaBufRegistry,
+        scanout_argb: &mut [u32],
+        mut flip_ring: Option<&mut crate::drivers::virtio_gpu::VsyncFlipRing>,
+    ) -> Option<u64> {
+        let needed_px = (self.width as usize).checked_mul(self.height as usize)?;
+        if scanout_argb.len() < needed_px {
+            return None;
+        }
+        let dirty_count = self.dirty_tile_count();
+        if dirty_count == 0 || self.draw_queue.is_empty() {
+            return None;
+        }
+
+        let target_fence = if let Some(fd) = self.bound_dmabuf_fd {
+            registry.arm_fence(fd)
+        } else {
+            None
+        };
+
+        // Total vertex budget across queued primitives (6 vertices per quad panel, 3 per triangle).
+        let mut total_vertices = 0u32;
+        for cmd in &self.draw_queue {
+            total_vertices = total_vertices.saturating_add(match cmd {
+                QueuedTileDraw::LiquidGlass { .. } => 6,
+                QueuedTileDraw::LitTriangle { .. } => 3,
+            });
+        }
+
+        let fence_va = self.bound_scanout_phys.max(0x7000_0000) + 0x1000;
+        let retired_seq = match self.backend {
+            Gpu3dRingBackend::IntelXeRcs => {
+                let seq = self.xe_ring.submit_3d_draw_batch(
+                    0x0000_0010_0000_0000,
+                    0x0000_0010_0001_0000,
+                    0x0000_0010_0002_0000,
+                    0x0100,
+                    total_vertices,
+                    0,
+                    1,
+                    fence_va,
+                )?;
+                let done = self.xe_ring.retire_to_tail();
+                if done < seq {
+                    return None;
+                }
+                done
+            }
+            Gpu3dRingBackend::AmdRdnaPm4 => {
+                let seq = self.amd_ring.submit_3d_draw_batch(
+                    0x0000_0020_0001_0000,
+                    0x0000_0020_0002_0000,
+                    self.width.min(u16::MAX as u32) as u16,
+                    self.height.min(u16::MAX as u32) as u16,
+                    total_vertices,
+                    fence_va,
+                )?;
+                let done = self.amd_ring.retire_to_wptr();
+                if done < seq {
+                    return None;
+                }
+                done
+            }
+        };
+
+        let reg_cap = self
+            .fragment_shader
+            .as_ref()
+            .map_or(0, |m| m.const_regs.len());
+        let loc_cap = self.fragment_shader.as_ref().map_or(0, |m| m.local_count);
+        let mut scratch_regs = vec![Vec4Q16::ZERO; reg_cap];
+        let mut scratch_locals = vec![Vec4Q16::ZERO; loc_cap];
+
+        let max_tx = (self.width + COMPOSITOR_TILE_PX - 1) / COMPOSITOR_TILE_PX;
+        let max_ty = (self.height + COMPOSITOR_TILE_PX - 1) / COMPOSITOR_TILE_PX;
+
+        for ty in 0..max_ty.min(COMPOSITOR_TILE_ROWS) {
+            let mut word = self.dirty_tiles[ty as usize];
+            if word == 0 {
+                continue;
+            }
+            while word != 0 {
+                let tx = word.trailing_zeros();
+                word &= word - 1;
+                if tx >= max_tx {
+                    continue;
+                }
+                let x0 = (tx * COMPOSITOR_TILE_PX) as i32;
+                let y0 = (ty * COMPOSITOR_TILE_PX) as i32;
+                let x1 = ((tx + 1) * COMPOSITOR_TILE_PX).min(self.width) as i32;
+                let y1 = ((ty + 1) * COMPOSITOR_TILE_PX).min(self.height) as i32;
+                let tile_rect = Rect::new(x0, y0, x1 - x0, y1 - y0);
+
+                for cmd in &self.draw_queue {
+                    match *cmd {
+                        QueuedTileDraw::LiquidGlass {
+                            rect,
+                            corner_radius_px,
+                            tint,
+                            opacity_q16,
+                        } => {
+                            let exp = Rect::new(rect.x - 1, rect.y - 1, rect.w + 2, rect.h + 2);
+                            if !tile_rect.overlaps(exp) {
+                                continue;
+                            }
+                            let px0 = x0.max(exp.x);
+                            let py0 = y0.max(exp.y);
+                            let px1 = x1.min(exp.x + exp.w);
+                            let py1 = y1.min(exp.y + exp.h);
+                            let u_glass = [
+                                tint,
+                                Vec4Q16::new(
+                                    Q16_ONE - opacity_q16,
+                                    opacity_q16,
+                                    Q16_ONE,
+                                    Q16_ONE,
+                                ),
+                            ];
+
+                            for py in py0..py1 {
+                                let row_off = (py as usize) * (self.width as usize);
+                                for px in px0..px1 {
+                                    let sdf = rounded_rect_sdf_q16(px, py, rect, corner_radius_px);
+                                    if sdf >= Q16_ONE {
+                                        continue;
+                                    }
+                                    let cov_q16 = if sdf <= 0 {
+                                        Q16_ONE
+                                    } else {
+                                        Q16_ONE - sdf
+                                    };
+                                    let rim_q16 = if sdf >= -(Q16_ONE * 2) && sdf <= 0 {
+                                        (Q16_ONE * 2 + sdf) / 6
+                                    } else {
+                                        0
+                                    };
+                                    let bg_px = scanout_argb[row_off + (px as usize)];
+                                    let bg_v = Vec4Q16::from_argb8888(bg_px);
+                                    let rim_v = Vec4Q16::new(rim_q16, rim_q16, rim_q16, cov_q16);
+
+                                    let shaded_v = if let Some(ref fs) = self.fragment_shader {
+                                        let mut out = [Vec4Q16::ZERO; 1];
+                                        let _ = fs.execute_with_scratch(
+                                            &u_glass,
+                                            &[bg_v, rim_v],
+                                            &mut out,
+                                            &mut scratch_regs,
+                                            &mut scratch_locals,
+                                        );
+                                        out[0]
+                                    } else {
+                                        bg_v.scale(Q16_ONE - opacity_q16)
+                                            .add(tint.scale(opacity_q16))
+                                            .add(rim_v)
+                                    };
+
+                                    let final_v = if cov_q16 >= Q16_ONE {
+                                        Vec4Q16::new(shaded_v.x, shaded_v.y, shaded_v.z, Q16_ONE)
+                                    } else {
+                                        let blended = bg_v
+                                            .scale(Q16_ONE - cov_q16)
+                                            .add(shaded_v.scale(cov_q16));
+                                        Vec4Q16::new(blended.x, blended.y, blended.z, Q16_ONE)
+                                    };
+                                    scanout_argb[row_off + (px as usize)] = final_v.to_argb8888();
+                                }
+                            }
+                        }
+                        QueuedTileDraw::LitTriangle { v, shaded, bbox } => {
+                            if !tile_rect.overlaps(bbox) {
+                                continue;
+                            }
+                            let ax = (v[0].x_q16 >> 8) as i64;
+                            let ay = (v[0].y_q16 >> 8) as i64;
+                            let bx = (v[1].x_q16 >> 8) as i64;
+                            let by = (v[1].y_q16 >> 8) as i64;
+                            let cx = (v[2].x_q16 >> 8) as i64;
+                            let cy = (v[2].y_q16 >> 8) as i64;
+                            let area = Self::edge_q8(ax, ay, bx, by, cx, cy);
+                            if area == 0 {
+                                continue;
+                            }
+                            let abs_area = area.abs();
+                            let px0 = x0.max(bbox.x);
+                            let py0 = y0.max(bbox.y);
+                            let px1 = x1.min(bbox.x + bbox.w);
+                            let py1 = y1.min(bbox.y + bbox.h);
+
+                            for py in py0..py1 {
+                                let row_off = (py as usize) * (self.width as usize);
+                                let sy_q8 = ((py as i64) << 8) + 128;
+                                for px in px0..px1 {
+                                    let sx_q8 = ((px as i64) << 8) + 128;
+                                    let w0 = Self::edge_q8(bx, by, cx, cy, sx_q8, sy_q8);
+                                    let w1 = Self::edge_q8(cx, cy, ax, ay, sx_q8, sy_q8);
+                                    let w2 = Self::edge_q8(ax, ay, bx, by, sx_q8, sy_q8);
+                                    let inside = if area > 0 {
+                                        w0 >= 0 && w1 >= 0 && w2 >= 0
+                                    } else {
+                                        w0 <= 0 && w1 <= 0 && w2 <= 0
+                                    };
+                                    if !inside {
+                                        continue;
+                                    }
+                                    let b0 = ((w0.abs() << Q16_SHIFT) / abs_area) as i32;
+                                    let b1 = ((w1.abs() << Q16_SHIFT) / abs_area) as i32;
+                                    let b2 = (Q16_ONE - b0 - b1).max(0);
+                                    let interp = shaded[0]
+                                        .scale(b0)
+                                        .add(shaded[1].scale(b1))
+                                        .add(shaded[2].scale(b2));
+                                    let out_px = Vec4Q16::new(interp.x, interp.y, interp.z, Q16_ONE)
+                                        .to_argb8888();
+                                    scanout_argb[row_off + (px as usize)] = out_px;
+                                }
+                            }
+                        }
+                    }
+                }
+                self.rasterized_tiles = self.rasterized_tiles.saturating_add(1);
+            }
+        }
+
+        self.dirty_tiles = [0u64; COMPOSITOR_TILE_WORDS];
+        self.draw_queue.clear();
+        self.completed_batches = self.completed_batches.saturating_add(1);
+
+        let signaled_point = if let (Some(fd), Some(target)) = (self.bound_dmabuf_fd, target_fence) {
+            let point = target.max(retired_seq);
+            let _ = registry.signal_fence(fd, point);
+            point
+        } else {
+            retired_seq
+        };
+
+        if let (Some(ref mut ring), Some(fd)) = (&mut flip_ring, self.bound_dmabuf_fd) {
+            if let Some(exp) = registry.get(fd) {
+                if exp.fence.is_signaled() && self.bound_scanout_phys != 0 {
+                    let _ = ring.submit_page_flip(self.bound_scanout_phys);
+                }
+            }
+        }
+
+        Some(signaled_point)
+    }
+}
+
+/// Deterministic WMOS v82 bare-metal Intel Xe GuC/RCS & AMD RDNA PM4 3D command rings,
+/// Khronos SPIR-V (`0x0723_0203`) Q16.16 fixed-point shader validator/compiler, and
+/// zero-copy DMA-BUF Prime 64x64 tile compositor self-test.
+#[allow(dead_code)]
+pub fn gpu_3d_spirv_dmabuf_v82_selftest() -> bool {
+    use alloc::boxed::Box;
+    use crate::drivers::virtio_gpu::{
+        AMD_GFX10_DOORBELL_MMIO, AmdRdnaPm4Ring, DRM_FOURCC_AR24, DRM_FOURCC_NV12,
+        DRM_FOURCC_XR24, DmaBufImporter, DmaBufRegistry, GpuDisplayPipeArch,
+        PM4_PACKET3_CONTEXT_CONTROL, PM4_PACKET3_DRAW_INDEX_AUTO, PM4_PACKET3_RELEASE_MEM,
+        VsyncFlipRing, XE_3DPRIM_TRILIST, XE_3DPRIMITIVE, XE_3DSTATE_PIPELINE_SELECT,
+        XE_3DSTATE_PS, XE_3DSTATE_VIEWPORT_STATE_POINTERS, XE_3DSTATE_VS, XE_GUC_DOORBELL_MMIO,
+        XE_MI_BATCH_BUFFER_END, XE_MI_BATCH_BUFFER_START, XE_MI_BATCH_PPGTT_BIT, XE_MI_NOOP,
+        XE_PIPE_CONTROL, XE_RCS0_RING_HEAD, XE_RCS0_RING_TAIL, XeRcsCommandRing, pm4_type3_header,
+    };
+    use crate::serial_println;
+
+    // ------------------------------------------------------------------------
+    // (a) Intel Xe MI_BATCH_BUFFER_START/3DPRIMITIVE/PIPE_CONTROL &
+    //     AMD RDNA PM4 DRAW_INDEX_AUTO/RELEASE_MEM command-ring + fence
+    // ------------------------------------------------------------------------
+    let mut xe = Box::new(XeRcsCommandRing::new(0x8000_0000));
+    if !xe.is_ring_4k_aligned() || XE_GUC_DOORBELL_MMIO != 0x0C40 {
+        return false;
+    }
+    let Some(xe_seq1) = xe.submit_3d_draw_batch(
+        0x0000_1234_5678_9000,
+        0x0000_0001_0000_0040,
+        0x0000_0001_0000_0800,
+        0x0200,
+        36,
+        0,
+        1,
+        0x0000_0002_0000_1000,
+    ) else {
+        return false;
+    };
+    if xe_seq1 != 1
+        || xe.doorbell_kicks != 1
+        || xe.draw_calls != 1
+        || xe.used_dwords() != 42
+        || xe.ring_tail_mmio() != (XE_RCS0_RING_TAIL, 42 * 4)
+        || xe.ring[0] != (XE_3DSTATE_PIPELINE_SELECT | (0x3 << 8))
+        || xe.ring[1] != XE_3DSTATE_VIEWPORT_STATE_POINTERS
+        || xe.ring[3] != (XE_3DSTATE_VS | 7)
+        || xe.ring[12] != (XE_3DSTATE_PS | 10)
+        || xe.ring[24] != (XE_MI_BATCH_BUFFER_START | XE_MI_BATCH_PPGTT_BIT)
+        || xe.ring[25] != 0x5678_9000
+        || xe.ring[26] != 0x0000_1234
+        || xe.ring[27] != (XE_3DPRIMITIVE | 5)
+        || xe.ring[28] != XE_3DPRIM_TRILIST
+        || xe.ring[29] != 36
+        || xe.ring[34] != XE_MI_BATCH_BUFFER_END
+        || xe.ring[35] != (XE_PIPE_CONTROL | 4)
+        || xe.ring[41] != XE_MI_NOOP
+    {
+        return false;
+    }
+    if xe.retire_to_tail() != 1
+        || xe.completed_fence_seqno != 1
+        || xe.last_fence_gpu_va != 0x0000_0002_0000_1000
+        || xe.used_dwords() != 0
+        || xe.ring_head_mmio() != (XE_RCS0_RING_HEAD, 42 * 4)
+    {
+        return false;
+    }
+
+    let mut amd = Box::new(AmdRdnaPm4Ring::new(0x9000_0000));
+    if !amd.is_ring_4k_aligned()
+        || AMD_GFX10_DOORBELL_MMIO != 0x1000
+        || pm4_type3_header(PM4_PACKET3_CONTEXT_CONTROL, 2)
+            != (0xC000_0000 | (1 << 16) | (0x28 << 8))
+        || pm4_type3_header(PM4_PACKET3_DRAW_INDEX_AUTO, 2)
+            != (0xC000_0000 | (1 << 16) | (0x2D << 8))
+        || pm4_type3_header(PM4_PACKET3_RELEASE_MEM, 6)
+            != (0xC000_0000 | (5 << 16) | (0x49 << 8))
+    {
+        return false;
+    }
+    let Some(amd_seq1) = amd.submit_3d_draw_batch(
+        0x0000_0004_0010_0000,
+        0x0000_0004_0020_0000,
+        1920,
+        1080,
+        18,
+        0x0000_0005_0000_2000,
+    ) else {
+        return false;
+    };
+    if amd_seq1 != 1
+        || amd.doorbell_kicks != 1
+        || amd.draw_calls != 1
+        || amd.used_dwords() != 27
+        || amd.ring[0] != pm4_type3_header(PM4_PACKET3_CONTEXT_CONTROL, 2)
+        || amd.ring[17] != pm4_type3_header(PM4_PACKET3_DRAW_INDEX_AUTO, 2)
+        || amd.ring[18] != 18
+        || amd.ring[20] != pm4_type3_header(PM4_PACKET3_RELEASE_MEM, 6)
+    {
+        return false;
+    }
+    if amd.retire_to_wptr() != 1
+        || amd.completed_fence_seqno != 1
+        || amd.last_eop_fence_va != 0x0000_0005_0000_2000
+        || amd.used_dwords() != 0
+    {
+        return false;
+    }
+
+    // ------------------------------------------------------------------------
+    // (b) SPIR-V 0x07230203 validation, malformed/out-of-bound SSA rejection,
+    //     IEEE-754-bits -> Q16.16 lowering, and shader execution
+    // ------------------------------------------------------------------------
+    if ieee754_bits_to_q16(0x0000_0000) != 0
+        || ieee754_bits_to_q16(0x3F80_0000) != Q16_ONE
+        || ieee754_bits_to_q16(0xBF80_0000) != -Q16_ONE
+        || ieee754_bits_to_q16(0x3F40_0000) != 49152
+        || ieee754_bits_to_q16(0x3E00_0000) != 8192
+        || ieee754_bits_to_q16(0x7FC0_0000) != 0
+        || ieee754_bits_to_q16(0x7F80_0000) != i32::MAX
+        || ieee754_bits_to_q16(0xFF80_0000) != i32::MIN
+        || q16_div_guarded(Q16_ONE, 0) != i32::MAX
+        || q16_div_guarded(-Q16_ONE, 0) != i32::MIN
+    {
+        return false;
+    }
+
+    let demo_words = build_demo_spirv_fragment_shader();
+    if demo_words[0] != SPIRV_MAGIC {
+        return false;
+    }
+
+    let mut bad_magic = demo_words.clone();
+    bad_magic[0] = 0xDEAD_BEEF;
+    let mut bad_schema = demo_words.clone();
+    bad_schema[4] = 1;
+    let mut bad_bound = demo_words.clone();
+    bad_bound[3] = 6; // SSA IDs up to %17 exceed bound=6
+    let mut bad_word_count = demo_words.clone();
+    if let Some(last) = bad_word_count.last_mut() {
+        *last = spirv_word0(99, SPIRV_OP_FUNCTION_END);
+    }
+    if SpirvQ16Module::parse_and_lower(&bad_magic) != Err(SpirvValidateError::InvalidMagic)
+        || SpirvQ16Module::parse_and_lower(&bad_schema) != Err(SpirvValidateError::NonZeroSchema)
+        || SpirvQ16Module::parse_and_lower(&bad_bound) != Err(SpirvValidateError::SsaIdOutOfBounds)
+        || SpirvQ16Module::parse_and_lower(&bad_word_count)
+            != Err(SpirvValidateError::InvalidWordCount)
+    {
+        return false;
+    }
+
+    let Ok(demo_mod) = SpirvQ16Module::parse_and_lower(&demo_words) else {
+        return false;
+    };
+    let mut demo_out = [Vec4Q16::ZERO; 1];
+    let base_col = Vec4Q16::new(32768, 16384, 49152, 49152);
+    if !demo_mod.execute(&[], &[base_col], &mut demo_out)
+        || demo_out[0] != Vec4Q16::new(32768, 20480, 53248, 53248)
+    {
+        return false;
+    }
+
+    let Ok(glass_fs) = SpirvQ16Module::parse_and_lower(&build_liquid_glass_spirv_fragment_shader())
+    else {
+        return false;
+    };
+    let Ok(lit_vs) = SpirvQ16Module::parse_and_lower(&build_lit_vertex_spirv_shader()) else {
+        return false;
+    };
+    // Verify zero-guarded OpFDiv(136) inside Liquid Glass SPIR-V shader when divisor=0.
+    let mut glass_out = [Vec4Q16::ZERO; 1];
+    if !glass_fs.execute(
+        &[
+            Vec4Q16::new(Q16_HALF, Q16_HALF, Q16_ONE, Q16_ONE),
+            Vec4Q16::new(Q16_HALF, Q16_HALF, 0, Q16_ONE),
+        ],
+        &[
+            Vec4Q16::new(16384, 16384, 16384, Q16_ONE),
+            Vec4Q16::new(4096, 4096, 4096, Q16_ONE),
+        ],
+        &mut glass_out,
+    ) || glass_out[0].z <= 16384
+    {
+        return false;
+    }
+
+    // ------------------------------------------------------------------------
+    // (c) Zero-copy DmaBufRegistry export -> compositor import -> 64x64 tile
+    //     render -> scanout flip without copying backing frames
+    // ------------------------------------------------------------------------
+    let mut dmabuf_reg = DmaBufRegistry::new();
+    // Undersized backing must be rejected.
+    if dmabuf_reg
+        .export_surface(vec![(0x5000_0000, 4096)], 128, 128, 512, DRM_FOURCC_AR24, 1)
+        .is_some()
+    {
+        return false;
+    }
+
+    // 128x128 AR24 surface = 65536 bytes across 16 x 4 KiB scatter-gather physical frames.
+    let mut sg_ar24 = Vec::with_capacity(16);
+    for i in 0..16u64 {
+        sg_ar24.push((0x5000_0000 + i * 0x1000, 4096u32));
+    }
+    let Some(fd_ar24) = dmabuf_reg.export_surface(sg_ar24, 128, 128, 512, DRM_FOURCC_AR24, 7)
+    else {
+        return false;
+    };
+    // 320x180 NV12 video decode surface = 320 * (180 + 90) = 86400 bytes (22 x 4 KiB frames).
+    let Some(fd_nv12) = dmabuf_reg.export_surface(
+        vec![(0x6000_0000, 90_112)],
+        320,
+        180,
+        320,
+        DRM_FOURCC_NV12,
+        8,
+    ) else {
+        return false;
+    };
+    let Some(fd_xr24) = dmabuf_reg.export_surface(
+        vec![(0x6100_0000, 65_536)],
+        128,
+        128,
+        512,
+        DRM_FOURCC_XR24,
+        9,
+    ) else {
+        return false;
+    };
+    if fd_ar24 != 1
+        || fd_nv12 != 2
+        || fd_xr24 != 3
+        || dmabuf_reg
+            .attach_import(fd_nv12, DmaBufImporter::VideoDecoder)
+            .is_none()
+    {
+        return false;
+    }
+
+    let mut comp = Gpu3dTileCompositor::new(Gpu3dRingBackend::IntelXeRcs, 128, 128);
+    if !comp.bind_vertex_shader(lit_vs)
+        || !comp.bind_fragment_shader(glass_fs)
+        || !comp.bind_dmabuf_zero_copy(&mut dmabuf_reg, fd_ar24)
+        || comp.bound_scanout_phys != 0x5000_0000
+    {
+        return false;
+    }
+
+    let bg_fill = 0xFF10_2030u32;
+    let mut scanout = vec![bg_fill; 128 * 128];
+    let mut flip_ring = VsyncFlipRing::new(
+        GpuDisplayPipeArch::IntelGen9XePipeA,
+        [0x4000_0000, 0x4100_0000, 0x4200_0000],
+        1080,
+        1125,
+    );
+
+    // Enqueue Liquid Glass panel strictly inside top-left 64x64 tile (0, 0) and
+    // 3D lit triangle strictly inside bottom-right 64x64 tile (1, 1) -> 2 dirty tiles, 2 clean tiles.
+    comp.enqueue_liquid_glass_panel(
+        Rect::new(8, 8, 44, 44),
+        10,
+        Vec4Q16::new(40000, 52000, Q16_ONE, Q16_ONE),
+        32768,
+    );
+    let n_z = Vec4Q16::new(0, 0, Q16_ONE, 0);
+    let tri_albedo = Vec4Q16::new(58000, 24000, 16000, Q16_ONE);
+    comp.enqueue_lit_triangle_3d(
+        Vertex3dQ16::new_px(72, 114, 0, n_z, tri_albedo),
+        Vertex3dQ16::new_px(116, 114, 0, n_z, tri_albedo),
+        Vertex3dQ16::new_px(94, 74, 0, n_z, tri_albedo),
+        Vec4Q16::new(0, 0, Q16_ONE, 0),
+        Vec4Q16::new(6553, 6553, 6553, Q16_ONE),
+    );
+    if comp.dirty_tile_count() != 2 {
+        return false;
+    }
+
+    let Some(fence_pt1) = comp.flush_dirty_tiles(&mut dmabuf_reg, &mut scanout, Some(&mut flip_ring))
+    else {
+        return false;
+    };
+    // Latch zero-copy DMA-BUF physical scanout address on VBlank.
+    if fence_pt1 < 1
+        || comp.rasterized_tiles != 2
+        || comp.dirty_tile_count() != 0
+        || !flip_ring.on_vblank_irq(1090)
+        || flip_ring.front_surface() != 0x5000_0000
+    {
+        return false;
+    }
+    // Verify dirty tiles were shaded while clean tiles (top-right (96,16), bottom-left (16,96)) stayed untouched.
+    if scanout[30 * 128 + 30] == bg_fill
+        || scanout[100 * 128 + 94] == bg_fill
+        || scanout[16 * 128 + 96] != bg_fill
+        || scanout[96 * 128 + 16] != bg_fill
+    {
+        return false;
+    }
+
+    // Switch compositor backend to AMD RDNA PM4 and dispatch a second zero-copy tile pass.
+    comp.set_backend(Gpu3dRingBackend::AmdRdnaPm4);
+    comp.enqueue_liquid_glass_panel(
+        Rect::new(72, 12, 40, 40),
+        8,
+        Vec4Q16::new(30000, Q16_ONE, 48000, Q16_ONE),
+        28000,
+    );
+    let Some(fence_pt2) = comp.flush_dirty_tiles(&mut dmabuf_reg, &mut scanout, Some(&mut flip_ring))
+    else {
+        return false;
+    };
+    let Some(exp_after) = dmabuf_reg.get(fd_ar24) else {
+        return false;
+    };
+    if fence_pt2 < 2
+        || !exp_after.fence.is_signaled()
+        || exp_after.fence.signaled_seqno < 2
+        || !exp_after.is_attached(DmaBufImporter::Gpu3dEngine)
+        || !exp_after.is_attached(DmaBufImporter::DisplayScanout)
+        || exp_after.copied_bytes != 0
+        || dmabuf_reg.total_copied_bytes != 0
+        || scanout[32 * 128 + 92] == bg_fill
+        || comp.amd_ring.completed_fence_seqno != 1
+        || comp.xe_ring.completed_fence_seqno != 1
+    {
+        return false;
+    }
+
+    serial_println!(
+        "[wmos] gpu_3d_v82 selftest ok xe_rdna_ring=ok spirv_q16_shader=ok dmabuf_zerocopy=ok"
     );
     true
 }

@@ -1264,7 +1264,7 @@ pub fn active_zone_count() -> usize {
     z0 + inner.high.active_high_zones
 }
 
-/// Deterministic `v81.0.0` self-test validating:
+/// Deterministic `v82.0.0` self-test validating:
 /// (a) Isolated `64 GiB` (`Zone 15` @ `60..64 GiB`) and `256 GiB` (`Zone 63` @ `252..256 GiB`)
 ///     multi-zone initialization, Order-0/Order-9 allocation, CoW `retain`/`free`, and reclamation;
 /// (b) Live `alloc_huge_2m_frame()` / `alloc_contiguous_frames(9)` `2 MiB` alignment and

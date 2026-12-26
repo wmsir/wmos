@@ -65,7 +65,7 @@ import zlib
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 
-WMOS_INSTALLER_VERSION = "81.0.0"
+WMOS_INSTALLER_VERSION = "82.0.0"
 BACKUP_SCHEMA_VERSION = "wmos-gpt-backup-v1"
 BACKUP_MANIFEST_NAME = "wmos_gpt_backup.json"
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
@@ -1762,7 +1762,7 @@ def launch_gui(
     initial_target: str = "",
     initial_backup_dir: str = "",
 ) -> int:
-    """Launch the dark macOS-inspired 4-tab tkinter WMOS v81.0.0 Installation Wizard."""
+    """Launch the dark macOS-inspired 4-tab tkinter WMOS v82.0.0 Installation Wizard."""
     try:
         import tkinter as tk
         from tkinter import filedialog, messagebox, ttk
