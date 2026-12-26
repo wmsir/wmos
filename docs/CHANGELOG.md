@@ -32,7 +32,10 @@
   - **跨生态桌面活窗口（`xplatform_win.rs`、`desktop.rs`、`shell.rs`）**：新增 `XPlatformWindowManager` 在桌面原生渲染可拖动/聚焦/关闭并转发键鼠事件的 Win64 Wine GDI/D3D11 窗口、Android APK `SurfaceFlinger`/Binder 手机窗口与 Wayland `wl_shm`/`xdg_toplevel` 顶层窗口，打通访达双击 `.exe`/`.apk` 与 `wine-gui`/`apk-gui`/`wayland-win` 命令。
   - **Photo Booth 6 滤镜相机、TCP `:631` IPP/2.0 打印与 `.wmvm` 工具（`uvc_cam.rs`、`apple_utils.rs`、`ipp_cups.rs`、`sys_overlays.rs`、`wmos_chromium_bundle_mgr.py`）**：新增 `AppleUtilTab::PhotoBooth` 实时相机（6 种纯整数滤镜、闪光胶片条与 BMP24 相册直存），打印弹窗接入 TCP `:631` HTTP/1.1 `POST /ipp/print` 与 `/tmp/spool/cups/` 假脱机队列，新增 `WMVMBND1` 校验和扩展镜像打包器与 `h33_v84` 聚合自检。
 - **验证结果**：
-  - 本地双架构门禁、8 阶段云端 CI 与 6 屏视觉终审：待本轮编译、CI 与视觉终审完成后回填精确数据与运行链接。
+  - 本地门禁：`x86_64` `cargo build --release` **0 errors, 0 warnings**；`wmos_redteam_audit.py audit` **`OVERALL VERDICT: PASS`**（`15/15`、`f32/f64 = 0`）；`scripts/*.sh` `CR = 0`。
+  - 云端 8 阶段 QEMU CI：[`#51915803202`](https://github.com/wmsir/wmos/actions/runs/51915803202)（`c4aace4`）**`success`**，全部 5 条 `v84` 串口自检标记通过（`browser_async_v84`、`xplat_win_v84`、`photobooth_v84`、`ipp_live_v84`、`h33_v84`）。
+  - 6 屏商业视觉 QA：**`60/60`**（每屏 `10/10`，`VERDICT: SHIP`）。
+  - 注：修复 `xplatform_gui_windows_v84_selftest()` Z 序点击坐标（`(wcx + 80, wcy + 90)` → `(wcx + 12, wcy + 12)`，避开层叠的 `apk_id`）。
 
 ---
 
