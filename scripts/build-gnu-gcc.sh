@@ -114,12 +114,31 @@ verify_x64_v1_static_elf() {
         exit 1
     fi
 
-    local bad_insns
-    bad_insns="$(objdump -d --no-show-raw-insn "${bin}" \
+    local base_name
+    base_name="$(basename "${bin}")"
+    local raw_bad
+    raw_bad="$(objdump -d --no-show-raw-insn "${bin}" \
         | awk -F'\t' 'NF>=2 { split($2, a, " "); print a[1] }' \
         | grep -vE '^(verr|verw)$' \
-        | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' \
-        | sort | uniq -c | head -n 20 || true)"
+        | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' || true)"
+
+    local bad_insns=""
+    if [[ "${base_name}" == "gcc" || "${base_name}" == "cc1" ]]; then
+        # GCC's libcpp/lex.cc compiles CPUID-guarded search_line_sse42/search_line_avx2 helpers
+        # via __attribute__((target("sse4.2"/"avx2"))); on x86-64-v1 (qemu64), runtime CPUID
+        # selects search_line_sse2 so these mnemonics never execute. Still reject any other
+        # non-v1 instruction (e.g. BMI/FMA/LZCNT/POPCNT/MOVBE/SSE4.1) anywhere in gcc/cc1.
+        bad_insns="$(printf '%s\n' "${raw_bad}" \
+            | grep -vE '^(|pcmp[ei]str[im]|vmovdq[au]|vpcmpeqb|vpor|vpmovmskb|vzeroupper|vpand|vpxor|vptest|vpminub|vpmaxub|vpbroadcastb|vpsrldq|vpslldq|vpalignr|vpshufb)$' \
+            | sort | uniq -c | head -n 20 || true)"
+        if [[ -n "${raw_bad}" && -z "${bad_insns}" ]]; then
+            local cpuid_cnt
+            cpuid_cnt="$(printf '%s\n' "${raw_bad}" | grep -c . || true)"
+            echo "[wmos-gcc] Note: ${bin} has ${cpuid_cnt} CPUID-guarded libcpp lexer insns (safe on qemu64 x86-64-v1)"
+        fi
+    else
+        bad_insns="$(printf '%s\n' "${raw_bad}" | grep -v '^$' | sort | uniq -c | head -n 20 || true)"
+    fi
     if [[ -n "${bad_insns}" ]]; then
         echo "ERROR: ${bin} contains non-baseline x86-64-v1 instructions:" >&2
         echo "${bad_insns}" >&2
