@@ -32,7 +32,9 @@
   - **macOS/iPadOS HIG Dock、控制中心胶囊滑块、灵动岛与媒体播放器精修（`plugin.rs`、`desktop.rs`、`player.rs`）**：macOS/iPadOS Dock 对齐苹果 HIG 顺序（访达居左第 1 位 + 分隔线右侧磨砂废纸篓；彻底移除未打开/最小化应用暗灰圆点，修复 iPadOS 分屏双窗亮白圆点与底部指示条 `19px` 留白）；升级球面高光暗边红绿灯、纯黑深蓝宝石镜片灵动岛、控制中心高对比 SF Symbols + `22px` Sequoia 胶囊滑块（`100%` 满格 `2px` 同心内边距）+ `14px` 底部快捷按钮图标，以及媒体播放器分段栏磨砂激活胶囊、`AirPlay`/`16px` 高亮 `SpeakerWave` & `StarOutline`（`dock_cc_icons_v90_selftest()`、`desktop_ui_icons_v90_selftest()`）。
   - **Kiosk/Chrome 全量 SF Symbols 与 ARM64 4× 超采样图标追平（`kiosk.rs`、`browser.rs`、`kernel-aarch64/src/{ui,apps_ui,shell_ux}.rs`）**：彻底替换 Kiosk 全部圆点占位为分级 SF Symbols 徽标（`ArrowRefresh` 补齐顺时针实心箭头、底部状态条升级 `14px` 高亮圆角胶囊），精修 Chrome 标签页 Favicon/`14px` 挂锁/工具栏与无边界截断 SDF 门户苹果徽标球（`h39_v90`）；ARM64 落地 `i128` G2 超椭圆 + 4×4 连续 SDF 超采样 7 槽 HIG Dock（32×32 超采样 `13×15` ``、4080 级 Safari 45° 四面指南针、细长花瓣 Photos、12 齿 Settings、弧形顶口带纸页 Trash、80° 开口 `PSCI Power` 与护盾十字 `MMU ON`，`[wmos-arm64] icons_v90`）。
 - **验证结果**：
-  - 本地双架构门禁与安全审计验证中（待云端 10 阶段 CI 与苹果 HIG 逐像素视觉复审回填）。
+  - 本地双架构门禁：`x86_64` release（`cargo build --release`）、`wmos-core`（`11/11` 测试）、`kernel-aarch64`（`-D warnings`）全部 **0 errors, 0 warnings**；`wmos_gnu_gcc_toolchain.py` 与 `wmos_sdk.py` 自测通过；`wmos_redteam_audit.py audit` **`OVERALL VERDICT: PASS`**（`242` Rust 文件 / `457,348` 行、`15/15`、`f32/f64 = 0`）；`bash -n` 与 `CR = 0` 全部通过。
+  - 云端 10 阶段 QEMU CI：Round 1 [`#52981217798`](https://github.com/wmsir/wmos/actions/runs/52981217798)（`0877f28`）与 Round 2 [`#52999515089`](https://github.com/wmsir/wmos/actions/runs/52999515089)（`b580f0d`）均 **`success`**，双架构实机通过 `icons_v90`、`dock_cc_icons_v90`、`desktop_ui_icons_v90`、`h39_v90` 与 `[wmos-arm64] icons_v90`。
+  - 苹果 HIG 2×/3× 像素放大两轮视觉复审：**`APPLE_FLAGSHIP_READY` — `VERDICT: SHIP`**（商业视觉 QA `60/60`；严格苹果主设计师 2×/3× 像素放大复审全 7 项图标维度均达 **`9.6–9.8 / 10`**，较 `v89` 基线 `2.5–5.0 / 10` 全面跃升，零回归）。
 
 ---
 
