@@ -239,6 +239,7 @@ pub struct UiChromeContext<'a> {
     pub ipados_split_active: bool,
     pub ipados_split_ratio_wide: bool,
     pub ipados_split_pct: u8,
+    pub ipados_split_pair: Option<(usize, usize)>,
     pub notif_count: usize,
     pub island_alert_title: &'a str,
     pub now_playing_active: bool,
@@ -750,42 +751,47 @@ fn compute_macos_dock_layout(w: usize, h: usize, mouse_pos: (usize, usize)) -> M
     }
 }
 
-/// Unified Apple soft frosted-white circular 4px Dock running indicator dot.
+/// Unified Apple crisp frosted-white circular 4px Dock running indicator dot (open apps only).
 fn draw_dock_running_dot(
     fb: &mut Framebuffer,
     cx: usize,
     dot_cy: usize,
     active: bool,
     open: bool,
-    minimized: bool,
     is_light: bool,
 ) {
-    if !open && !minimized {
+    if !open {
         return;
     }
     let dot_cx2 = cx as isize * 2;
     let dot_cy2 = dot_cy as isize * 2;
-    let frost_col = if is_light {
-        Color::rgb(46, 52, 66)
-    } else {
-        Color::rgb(235, 240, 250)
-    };
+    if !is_light {
+        fb.draw_circle_aa_alpha(dot_cx2, dot_cy2 + 2, 5, Color::rgb(0, 0, 0), 68);
+    }
     if active {
         fb.draw_circle_aa_alpha(
             dot_cx2,
             dot_cy2,
             4,
             if is_light {
-                Color::rgb(28, 32, 42)
+                Color::rgb(24, 28, 38)
             } else {
-                Color::rgb(248, 250, 255)
+                Color::rgb(252, 254, 255)
             },
-            245,
+            if is_light { 246 } else { 252 },
         );
-    } else if open {
-        fb.draw_circle_aa_alpha(dot_cx2, dot_cy2, 4, frost_col, 205);
     } else {
-        fb.draw_circle_aa_alpha(dot_cx2, dot_cy2, 4, frost_col, 115);
+        fb.draw_circle_aa_alpha(
+            dot_cx2,
+            dot_cy2,
+            4,
+            if is_light {
+                Color::rgb(42, 48, 62)
+            } else {
+                Color::rgb(244, 248, 255)
+            },
+            if is_light { 222 } else { 236 },
+        );
     }
 }
 
@@ -1501,7 +1507,7 @@ impl UiShellPlugin for MacOsPlugin {
             }
         }
 
-        // Unified Apple soft frosted-white circular 4px running indicator dots (matched to DOCK_APP_ORDER)
+        // Unified Apple crisp frosted-white circular 4px running indicator dots (strictly open apps)
         let dot_cy = dock_y + layout.tile + 12;
         for slot in 0..APP_COUNT {
             let app_idx = DOCK_APP_ORDER[slot];
@@ -1512,7 +1518,6 @@ impl UiShellPlugin for MacOsPlugin {
                 dot_cy,
                 active,
                 ctx.open_mask[app_idx],
-                ctx.min_mask[app_idx],
                 is_light,
             );
         }
@@ -1711,8 +1716,9 @@ fn ipados_dock_geom(w: usize, h: usize) -> (usize, usize, usize, usize, usize, u
     let dock_w = DOCK_SLOT_COUNT * tile + (DOCK_SLOT_COUNT - 1) * gap + sep_extra + IPADOS_DOCK_PAD * 2;
     let dock_h = tile + 16;
     let dock_x = w.saturating_sub(dock_w) / 2;
-    // Home Indicator sits at h - 8 (height 4): dock bottom at h - 24 gives a clean 16px (>= 12px visible) clearance.
-    let dock_y = h.saturating_sub(dock_h + 24);
+    // Home Indicator sits at h - 8 (height 4): dock bottom at h - 27 gives 19px breathing clearance
+    // while staying cleanly below Split View windows (which end at h - IPADOS_DOCK_AREA_H - 6).
+    let dock_y = h.saturating_sub(dock_h + 27);
     (dock_x, dock_y, dock_w, dock_h, tile, gap)
 }
 
@@ -2204,9 +2210,16 @@ impl UiShellPlugin for IpadOsPlugin {
                     dock_y + 4
                 };
                 let is_trash = slot == DOCK_TRASH_SLOT;
-                let active = !is_trash
-                    && ctx.open_mask[DOCK_APP_ORDER[slot]]
-                    && ctx.active_idx == DOCK_APP_ORDER[slot];
+                let active = if is_trash {
+                    false
+                } else {
+                    let app_idx = DOCK_APP_ORDER[slot];
+                    let in_split = ctx.ipados_split_active
+                        && ctx
+                            .ipados_split_pair
+                            .map_or(false, |(l, r)| app_idx == l || app_idx == r);
+                    (ctx.open_mask[app_idx] || in_split) && (ctx.active_idx == app_idx || in_split)
+                };
                 let r = (draw_sz * 24 / 100).max(6);
                 if hovered {
                     fb.draw_soft_shadow(draw_x, draw_y + 2, draw_sz, draw_sz, r, 9, 4, 96);
@@ -2233,19 +2246,23 @@ impl UiShellPlugin for IpadOsPlugin {
             }
         }
 
-        // Unified Apple soft frosted-white circular 4px running indicator dots (matched to DOCK_APP_ORDER)
+        // Unified Apple crisp frosted-white circular 4px running indicator dots (open & Split View panes only)
         let dot_cy = dock_y + tile + 11;
         for slot in 0..APP_COUNT {
             let app_idx = DOCK_APP_ORDER[slot];
             let tx = dock_tile_x_pad(dock_x, IPADOS_DOCK_PAD, tile, gap, slot);
-            let active = ctx.open_mask[app_idx] && ctx.active_idx == app_idx;
+            let in_split = ctx.ipados_split_active
+                && ctx
+                    .ipados_split_pair
+                    .map_or(false, |(l, r)| app_idx == l || app_idx == r);
+            let is_open = ctx.open_mask[app_idx] || in_split;
+            let active = is_open && (ctx.active_idx == app_idx || in_split);
             draw_dock_running_dot(
                 fb,
                 tx + tile / 2,
                 dot_cy,
                 active,
-                ctx.open_mask[app_idx],
-                ctx.min_mask[app_idx],
+                is_open,
                 is_light,
             );
         }
@@ -2259,7 +2276,7 @@ impl UiShellPlugin for IpadOsPlugin {
             fb.draw_apple_tooltip(cx, dock_y.saturating_sub(8), label, !is_light);
         }
 
-        // 3. Bottom iPadOS Home Indicator Bar (14px below Dock bottom)
+        // 3. Bottom iPadOS Home Indicator Bar (19px below Dock bottom)
         let bar_w = 148usize.min(w.saturating_sub(40));
         let bar_x = w.saturating_sub(bar_w) / 2;
         let bar_y = h.saturating_sub(8);
@@ -4058,6 +4075,7 @@ pub fn plugin_apple_v67_selftest() -> bool {
         ipados_split_active: true,
         ipados_split_ratio_wide: false,
         ipados_split_pct: 60,
+        ipados_split_pair: None,
         notif_count: 0,
         island_alert_title: "",
         now_playing_active: true,
@@ -4274,6 +4292,7 @@ pub fn plugin_dock_v73_selftest() -> bool {
         ipados_split_active: true,
         ipados_split_ratio_wide: false,
         ipados_split_pct: 50,
+        ipados_split_pair: None,
         notif_count: 0,
         island_alert_title: "",
         now_playing_active: true,
@@ -4466,6 +4485,7 @@ pub fn dock_cc_icons_v90_selftest() -> bool {
         ipados_split_active: false,
         ipados_split_ratio_wide: false,
         ipados_split_pct: 50,
+        ipados_split_pair: None,
         notif_count: 0,
         island_alert_title: "",
         now_playing_active: true,
@@ -4501,11 +4521,15 @@ pub fn dock_cc_icons_v90_selftest() -> bool {
         }
     }
 
-    // 3. iPadOS Dock fits inside 1280px and every slot + Trash hit-tests cleanly
+    // 3. iPadOS Dock fits inside 1280px, maintains >= 18px Home Indicator clearance, and hit-tests cleanly
     ctx.screen_w = 1280;
     ctx.screen_h = 800;
-    let (id_x, id_y, id_w, _id_h, id_tile, id_gap) = ipados_dock_geom(1280, 800);
-    if id_x == 0 || id_x + id_w >= 1280 {
+    let (id_x, id_y, id_w, id_h, id_tile, id_gap) = ipados_dock_geom(1280, 800);
+    if id_x == 0
+        || id_x + id_w >= 1280
+        || id_y <= 800usize - IPADOS_DOCK_AREA_H
+        || (800usize - 8).saturating_sub(id_y + id_h) < 18
+    {
         return false;
     }
     for slot in 0..APP_COUNT {
@@ -4554,6 +4578,20 @@ pub fn dock_cc_icons_v90_selftest() -> bool {
         }
     }
     if painted < 300 {
+        return false;
+    }
+
+    // 5. Dock running dot contract: closed/minimized (open=false) paints 0 pixels; open paints bright white
+    fb.clear(bg);
+    draw_dock_running_dot(&mut fb, 24, 80, false, false, false);
+    if fb.get_pixel_raw(24, 80) != bg_raw {
+        return false;
+    }
+    draw_dock_running_dot(&mut fb, 64, 80, true, true, false);
+    draw_dock_running_dot(&mut fb, 96, 80, false, true, false);
+    let act_dot = Color::unpack(fb.get_pixel_raw(64, 80), &info);
+    let open_dot = Color::unpack(fb.get_pixel_raw(96, 80), &info);
+    if act_dot.r < 220 || open_dot.r < 210 {
         return false;
     }
 

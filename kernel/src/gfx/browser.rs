@@ -6022,29 +6022,32 @@ impl BrowserApp {
                         let screen_top = (vp_y as isize) + (cy as isize) - (tab_scroll as isize);
                         let screen_bot = screen_top + (disp_h as isize);
                         if screen_bot > clip_top as isize && screen_top < clip_bot as isize {
-                            blit_image_clipped(
-                                fb,
-                                content_x,
-                                screen_top,
-                                disp_w,
-                                disp_h,
-                                w,
-                                h,
-                                &pixels,
-                                alpha.as_deref(),
-                                clip_top,
-                                clip_bot,
-                            );
                             if screen_top >= clip_top as isize
                                 && screen_bot <= clip_bot as isize
                                 && is_wmos_portal_brand_orb(&source, disp_w, disp_h, w, h, &pixels)
                             {
+                                // Cleanly re-composite the `wmos.test` portal badge as an inset
+                                // analytical SDF circular medallion so raw PNG halos never clip.
                                 decorate_portal_brand_orb(
                                     fb,
                                     content_x,
                                     screen_top as usize,
                                     disp_w,
                                     disp_h,
+                                );
+                            } else {
+                                blit_image_clipped(
+                                    fb,
+                                    content_x,
+                                    screen_top,
+                                    disp_w,
+                                    disp_h,
+                                    w,
+                                    h,
+                                    &pixels,
+                                    alpha.as_deref(),
+                                    clip_top,
+                                    clip_bot,
                                 );
                             }
                             let vis_top = screen_top.max(clip_top as isize) as usize;
@@ -8571,8 +8574,157 @@ fn is_wmos_portal_brand_orb(
     center.b >= 200 && center.r <= 130
 }
 
-/// Refines a circular portal brand orb with a crisp specular glass rim and centered white WMOS
-/// vector emblem (`draw_wmos_emblem`).
+/// Renders the centered white WMOS Apple silhouette captured from `icons::draw_wmos_emblem`,
+/// automatically measuring its tight 8-bit AA alpha bounds for exact optical centering and using
+/// smooth pure-integer bilinear alpha resampling (with contour-preserving AA crispness) whenever
+/// the medallion scales (`>= 40px` or compact badges) so there is zero stair-stepping.
+fn draw_centered_portal_emblem(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    disp_w: usize,
+    disp_h: usize,
+) {
+    const CAP_SZ: usize = 24;
+    let mut scratch = alloc::vec![0u32; CAP_SZ * CAP_SZ];
+    let s_info = crate::boot_info::FramebufferInfo {
+        addr: scratch.as_mut_ptr() as *mut u8,
+        width: CAP_SZ,
+        height: CAP_SZ,
+        pitch: CAP_SZ * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut sfb = Framebuffer::new(s_info);
+    icons::draw_wmos_emblem(&mut sfb, 5, 4, color::WHITE);
+
+    let mut mask = [0u8; CAP_SZ * CAP_SZ];
+    let mut bx0 = CAP_SZ;
+    let mut by0 = CAP_SZ;
+    let mut bx1 = 0usize;
+    let mut by1 = 0usize;
+    for sy in 0..CAP_SZ {
+        for sx in 0..CAP_SZ {
+            let a = sfb.get_pixel(sx, sy).r;
+            mask[sy * CAP_SZ + sx] = a;
+            if a > 0 {
+                if sx < bx0 {
+                    bx0 = sx;
+                }
+                if sx > bx1 {
+                    bx1 = sx;
+                }
+                if sy < by0 {
+                    by0 = sy;
+                }
+                if sy > by1 {
+                    by1 = sy;
+                }
+            }
+        }
+    }
+    if bx0 > bx1 || by0 > by1 {
+        let ex = x + (disp_w / 2).saturating_sub(6);
+        let ey = y + (disp_h / 2).saturating_sub(7);
+        icons::draw_wmos_emblem(fb, ex, ey, color::WHITE);
+        return;
+    }
+
+    let src_w = bx1 - bx0 + 1;
+    let src_h = by1 - by0 + 1;
+    let min_dim = disp_w.min(disp_h);
+    let (dst_w, dst_h) = if min_dim >= 40 {
+        let th = ((min_dim * 50) / 100).max(src_h);
+        let tw = ((th * src_w + src_h / 2) / src_h).max(1);
+        (tw, th)
+    } else if src_h > (min_dim * 58) / 100 {
+        let th = ((min_dim * 54) / 100).max(8);
+        let tw = ((th * src_w + src_h / 2) / src_h).max(1);
+        (tw, th)
+    } else {
+        (src_w, src_h)
+    };
+
+    let ox = x + disp_w.saturating_sub(dst_w) / 2;
+    let oy = y + disp_h.saturating_sub(dst_h) / 2;
+    let shadow_col = Color::rgb(0, 32, 96);
+
+    if dst_w == src_w && dst_h == src_h {
+        for dy in 0..src_h {
+            for dx in 0..src_w {
+                let a = mask[(by0 + dy) * CAP_SZ + (bx0 + dx)];
+                if a > 0 {
+                    let sh = ((a as u16) * 64 / 255) as u8;
+                    fb.blend_pixel(ox + dx, oy + dy + 1, shadow_col, sh);
+                }
+            }
+        }
+        for dy in 0..src_h {
+            for dx in 0..src_w {
+                let a = mask[(by0 + dy) * CAP_SZ + (bx0 + dx)];
+                if a > 0 {
+                    fb.blend_pixel(ox + dx, oy + dy, color::WHITE, a);
+                }
+            }
+        }
+        return;
+    }
+
+    let upscaling = dst_h > src_h;
+    let sample_alpha = |u_q8: i32, v_q8: i32| -> u8 {
+        let ix = u_q8.div_euclid(256);
+        let fx = (u_q8 - ix * 256) as u32;
+        let iy = v_q8.div_euclid(256);
+        let fy = (v_q8 - iy * 256) as u32;
+        let at = |sx: i32, sy: i32| -> u32 {
+            if (0..CAP_SZ as i32).contains(&sx) && (0..CAP_SZ as i32).contains(&sy) {
+                mask[(sy as usize) * CAP_SZ + (sx as usize)] as u32
+            } else {
+                0
+            }
+        };
+        let top = at(ix, iy) * (256 - fx) + at(ix + 1, iy) * fx;
+        let bot = at(ix, iy + 1) * (256 - fx) + at(ix + 1, iy + 1) * fx;
+        let raw_a = ((top * (256 - fy) + bot * fy + 32_768) >> 16).min(255) as i32;
+        if upscaling {
+            ((raw_a * 5 - 128) / 4).clamp(0, 255) as u8
+        } else {
+            raw_a as u8
+        }
+    };
+
+    for pass in 0..2u8 {
+        for dy in 0..dst_h {
+            let v_q8 = (by0 as i32) * 256
+                + (((dy as i32) * 2 + 1) * (src_h as i32) * 128) / (dst_h as i32)
+                - 128;
+            for dx in 0..dst_w {
+                let u_q8 = (bx0 as i32) * 256
+                    + (((dx as i32) * 2 + 1) * (src_w as i32) * 128) / (dst_w as i32)
+                    - 128;
+                let a = sample_alpha(u_q8, v_q8);
+                if a > 0 {
+                    if pass == 0 {
+                        let sh = ((a as u16) * 64 / 255) as u8;
+                        fb.blend_pixel(ox + dx, oy + dy + 1, shadow_col, sh);
+                    } else {
+                        fb.blend_pixel(ox + dx, oy + dy, color::WHITE, a);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Cleanly composites a razor-smooth analytical SDF Apple circular brand medallion strictly inset
+/// inside `(x, y, disp_w, disp_h)` (`r = min(w,h)/2 - 2`, zero edge cutoff) with a luminous
+/// sky-to-cobalt radial gradient (`#38BDF8 -> #007AFF -> #0051CC`), crisp 1px top-arc specular
+/// glass highlight, and smooth centered white WMOS Apple emblem.
 fn decorate_portal_brand_orb(
     fb: &mut Framebuffer,
     x: usize,
@@ -8580,17 +8732,60 @@ fn decorate_portal_brand_orb(
     disp_w: usize,
     disp_h: usize,
 ) {
-    let cx_q4 = (x as i64) * 16 + (disp_w as i64) * 8;
-    let cy_q4 = (y as i64) * 16 + (disp_h as i64) * 8;
-    let min_dim = disp_w.min(disp_h) as i64;
-    let ring_r_q4 = (min_dim * 41 * 16) / 100;
-    // Delicate full glass inner specular border + crisp upper dome sheen arc
-    fb.draw_arc_aa(cx_q4, cy_q4, ring_r_q4, 8, (256, 0), (256, 0), true, color::WHITE, 64);
-    fb.draw_arc_aa(cx_q4, cy_q4, ring_r_q4, 9, (-232, -108), (232, -108), false, color::WHITE, 144);
-    // Centered silky 8-bit antialiased white WMOS emblem (`14x16` mask with built-in drop shadow)
-    let ex = x + (disp_w / 2).saturating_sub(6);
-    let ey = y + (disp_h / 2).saturating_sub(7);
-    icons::draw_wmos_emblem(fb, ex, ey, color::WHITE);
+    let min_dim = disp_w.min(disp_h);
+    if min_dim < 16 {
+        return;
+    }
+    let cx_2 = (x * 2 + disp_w) as isize;
+    let cy_2 = (y * 2 + disp_h) as isize;
+    let r_px = (min_dim / 2).saturating_sub(2).max(6);
+    let r_2 = (r_px * 2) as isize;
+    let cx_q4 = (cx_2 as i64) * 8;
+    let cy_q4 = (cy_2 as i64) * 8;
+    let r_q4 = (r_px as i64) * 16;
+
+    // Subtle grounded contact shadow strictly contained inside the `2px` inset margin
+    let contact_col = Color::rgb(0, 48, 148);
+    fb.draw_circle_shaded_aa(cx_2, cy_2 + 1, r_2, contact_col, contact_col, contact_col, 34);
+
+    // Analytical SDF circular medallion: luminous Apple sky -> system blue -> deep cobalt rim
+    fb.draw_circle_shaded_aa(
+        cx_2,
+        cy_2,
+        r_2,
+        Color::rgb(56, 189, 248),
+        Color::rgb(0, 122, 255),
+        Color::rgb(0, 81, 204),
+        255,
+    );
+
+    // Delicate inner glass border + crisp 1px top-arc specular glass highlight
+    let ring_r_q4 = r_q4.saturating_sub(10).max(32);
+    fb.draw_arc_aa(
+        cx_q4,
+        cy_q4,
+        ring_r_q4,
+        6,
+        (256, 0),
+        (256, 0),
+        true,
+        Color::rgb(186, 232, 255),
+        54,
+    );
+    fb.draw_arc_aa(
+        cx_q4,
+        cy_q4,
+        ring_r_q4,
+        8,
+        (-222, -128),
+        (222, -128),
+        false,
+        color::WHITE,
+        172,
+    );
+
+    // Smooth, crisp, optically centered white WMOS Apple emblem
+    draw_centered_portal_emblem(fb, x, y, disp_w, disp_h);
 }
 
 /// Draws a polished circular Apple cyan-blue gradient medallion with specular rim and crisp white
@@ -8599,17 +8794,6 @@ fn draw_portal_brand_medallion(fb: &mut Framebuffer, x: usize, y: usize, size: u
     if size < 20 {
         return;
     }
-    let cx_h = (x * 2 + size) as isize;
-    let cy_h = (y * 2 + size) as isize;
-    let rad_h = size.saturating_sub(2) as isize;
-    fb.draw_circle_radial_aa(
-        cx_h,
-        cy_h,
-        rad_h,
-        Color::rgb(56, 186, 255),
-        Color::rgb(10, 114, 245),
-        250,
-    );
     decorate_portal_brand_orb(fb, x, y, size, size);
 }
 
@@ -16703,8 +16887,10 @@ pub fn browser_icons_v90_selftest() -> bool {
     let (h_star_off, d_star_off, s_star_off, c_star_off) =
         measure_chrome_icon_region(&fb, star_sym_x, star_sym_y, 14, 14, nav_btn_bg);
 
-    // Portal brand orb (`https://wmos.test:18443/avatar.png`): verify white vector emblem pixels inside orb
+    // Portal brand orb (`https://wmos.test:18443/avatar.png`): verify centered white vector emblem
+    // pixels inside orb AND strictly inset outer perimeter (zero clipped glow at box boundary)
     let mut orb_white_px = 0usize;
+    let mut orb_border_clean = false;
     if let Some(hit) = app.img_hit_regions.first() {
         let cx0 = hit.x + hit.w / 4;
         let cx1 = hit.x + (hit.w * 3) / 4;
@@ -16718,8 +16904,51 @@ pub fn browser_icons_v90_selftest() -> bool {
                 }
             }
         }
+        let is_page_bg = |c: Color| c.r >= 245 && c.g >= 245 && c.b >= 245;
+        orb_border_clean = is_page_bg(fb.get_pixel(hit.x, hit.y))
+            && is_page_bg(fb.get_pixel(hit.x + hit.w - 1, hit.y))
+            && is_page_bg(fb.get_pixel(hit.x + hit.w / 2, hit.y))
+            && is_page_bg(fb.get_pixel(hit.x, hit.y + hit.h / 2))
+            && is_page_bg(fb.get_pixel(hit.x + hit.w - 1, hit.y + hit.h / 2))
+            && is_page_bg(fb.get_pixel(hit.x + hit.w / 2, hit.y + hit.h - 1));
     }
-    let portal_orb_ok = orb_white_px >= 24;
+    // Also verify `48x48` bilinear-scaled portal orb keeps clean perimeter + smooth white emblem
+    let mut orb48_buf = alloc::vec![0x00FF_FFFFu32; 48 * 48];
+    let orb48_info = crate::boot_info::FramebufferInfo {
+        addr: orb48_buf.as_mut_ptr() as *mut u8,
+        width: 48,
+        height: 48,
+        pitch: 48 * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut orb48_fb = Framebuffer::new(orb48_info);
+    decorate_portal_brand_orb(&mut orb48_fb, 0, 0, 48, 48);
+    let mut orb48_white = 0usize;
+    let mut orb48_blue = 0usize;
+    for py in 10..38usize {
+        for px in 10..38usize {
+            let c = orb48_fb.get_pixel(px, py);
+            if c.r >= 210 && c.g >= 210 && c.b >= 210 {
+                orb48_white += 1;
+            } else if c.b >= 180 && c.r <= 120 {
+                orb48_blue += 1;
+            }
+        }
+    }
+    let orb48_edges_clean = [(0usize, 0usize), (24, 0), (47, 24), (24, 47), (0, 24)]
+        .iter()
+        .all(|&(px, py)| {
+            let c = orb48_fb.get_pixel(px, py);
+            c.r == 255 && c.g == 255 && c.b == 255
+        });
+    let portal_orb_ok =
+        orb_white_px >= 24 && orb_border_clean && orb48_white >= 80 && orb48_blue >= 120 && orb48_edges_clean;
 
     // 2. Toggle bookmark in-memory + switch to Dark theme and verify starred icon + newtab render
     app.user_bookmarks.push(BookmarkEntry {

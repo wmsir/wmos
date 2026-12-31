@@ -150,13 +150,13 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
         )
     };
     let p_tw = ttf::text_width_px(pill_txt, 12);
-    let p_w = (p_tw + 36).min(w.saturating_sub(180));
+    let p_w = (p_tw + 38).min(w.saturating_sub(180));
     let p_x = w.saturating_sub(p_w + 18);
     fb.fill_rounded_rect_alpha(p_x, 10, p_w, 24, 12, pill_tint, 168);
     fb.draw_rounded_rect_outline_alpha(p_x, 10, p_w, 24, 12, pill_border, 96);
-    icons::draw_sf_symbol(fb, p_x + 8, 16, 12, icons::SfSymbolKind::LockShield, dot_col);
+    icons::draw_sf_symbol(fb, p_x + 8, 15, 14, icons::SfSymbolKind::LockShield, dot_col);
     let p_ty = if has_ttf { 15 } else { 18 };
-    ttf::draw_str(fb, p_x + 24, p_ty, pill_txt, 12, pill_fg, p_w.saturating_sub(30));
+    ttf::draw_str(fb, p_x + 26, p_ty, pill_txt, 12, pill_fg, p_w.saturating_sub(32));
 
     // 3. Structured 2-Column Balanced Viewport Layout
     let pad_x = 24usize.min(w / 20).max(10);
@@ -421,7 +421,7 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
             let eye_y = hero_y + 22;
             let eye_txt = "FLEET SIGNAGE";
             let eye_tw = ttf::text_width_px(eye_txt, 11);
-            let eye_w = eye_tw + 32;
+            let eye_w = eye_tw + 34;
             fb.fill_rounded_rect_alpha(inner_x, eye_y, eye_w, 22, 11, Color::rgb(10, 132, 255), 48);
             fb.draw_rounded_rect_outline_alpha(
                 inner_x,
@@ -435,19 +435,19 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
             icons::draw_sf_symbol(
                 fb,
                 inner_x + 7,
-                eye_y + 5,
-                12,
+                eye_y + 4,
+                14,
                 icons::SfSymbolKind::AntennaWaves,
                 Color::rgb(156, 212, 255),
             );
             ttf::draw_str(
                 fb,
-                inner_x + 22,
+                inner_x + 24,
                 eye_y + if has_ttf { 5 } else { 7 },
                 eye_txt,
                 11,
                 Color::rgb(156, 212, 255),
-                eye_w.saturating_sub(24),
+                eye_w.saturating_sub(26),
             );
 
             let snap = fleet::snapshot();
@@ -547,42 +547,42 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                     ttf::draw_str(
                         fb,
                         inner_x,
-                        hdr_y + 3,
+                        hdr_y + 4,
                         "PLATFORM POSTURE & CAPABILITIES",
                         11,
                         Color::rgb(154, 174, 206),
-                        inner_w.saturating_sub(120),
+                        inner_w.saturating_sub(128),
                     );
                     let badge_txt = "COMMERCIAL GA";
                     let b_tw = ttf::text_width_px(badge_txt, 10);
-                    let b_w = b_tw + 30;
+                    let b_w = b_tw + 34;
                     let b_x = inner_x + inner_w.saturating_sub(b_w);
-                    fb.fill_rounded_rect_alpha(b_x, hdr_y, b_w, 20, 10, Color::rgb(52, 199, 89), 34);
+                    fb.fill_rounded_rect_alpha(b_x, hdr_y, b_w, 22, 11, Color::rgb(52, 199, 89), 38);
                     fb.draw_rounded_rect_outline_alpha(
                         b_x,
                         hdr_y,
                         b_w,
-                        20,
-                        10,
+                        22,
+                        11,
                         Color::rgb(82, 224, 128),
-                        92,
+                        104,
                     );
                     icons::draw_sf_symbol(
                         fb,
                         b_x + 7,
                         hdr_y + 4,
-                        12,
+                        14,
                         icons::SfSymbolKind::Sparkles,
-                        Color::rgb(142, 242, 178),
+                        Color::rgb(154, 248, 188),
                     );
                     ttf::draw_str(
                         fb,
-                        b_x + 22,
-                        hdr_y + if has_ttf { 5 } else { 6 },
+                        b_x + 24,
+                        hdr_y + if has_ttf { 6 } else { 7 },
                         badge_txt,
                         10,
-                        Color::rgb(186, 246, 204),
-                        b_w.saturating_sub(24),
+                        Color::rgb(196, 250, 212),
+                        b_w.saturating_sub(26),
                     );
 
                     // 2x2 Harmonious Apple Bento Capability Grid (tight vertical rhythm, zero voids)
@@ -657,19 +657,19 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                 icons::draw_sf_symbol(
                     fb,
                     inner_x + 10,
-                    spec_y + (spec_h.saturating_sub(13)) / 2,
-                    13,
+                    spec_y + (spec_h.saturating_sub(14)) / 2,
+                    14,
                     icons::SfSymbolKind::AirPlay,
-                    Color::rgb(96, 184, 255),
+                    Color::rgb(125, 211, 252),
                 );
                 ttf::draw_str(
                     fb,
-                    inner_x + 28,
+                    inner_x + 29,
                     spec_y + if has_ttf { 10 } else { 13 },
                     spec_line.as_str(),
                     12,
                     Color::rgb(192, 206, 230),
-                    inner_w.saturating_sub(38),
+                    inner_w.saturating_sub(39),
                 );
             }
 
@@ -696,33 +696,57 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                 let snap_lbl = if snap_cnt == 1 { "snap" } else { "snaps" };
                 let log_lbl = if aud_cnt == 1 { "log" } else { "logs" };
                 let sb_str = format!("{} {} \u{00B7} {} {}", snap_cnt, snap_lbl, aud_cnt, log_lbl);
-                let items: [(&str, &str, Color, icons::SfSymbolKind); 3] = [
-                    ("APPLIANCE MODE", mode_desc, Color::rgb(64, 168, 255), icons::SfSymbolKind::Sliders),
-                    ("HTTP TELEMETRY", req_str.as_str(), Color::rgb(52, 199, 89), icons::SfSymbolKind::Globe),
-                    ("SANDBOX AUDIT", sb_str.as_str(), Color::rgb(168, 132, 255), icons::SfSymbolKind::LockShield),
+                let items: [(&str, &str, Color, Color, icons::SfSymbolKind); 3] = [
+                    (
+                        "APPLIANCE MODE",
+                        mode_desc,
+                        Color::rgb(56, 189, 248),
+                        Color::rgb(125, 211, 252),
+                        icons::SfSymbolKind::Sliders,
+                    ),
+                    (
+                        "HTTP TELEMETRY",
+                        req_str.as_str(),
+                        Color::rgb(52, 199, 89),
+                        Color::rgb(134, 239, 172),
+                        icons::SfSymbolKind::Globe,
+                    ),
+                    (
+                        "SANDBOX AUDIT",
+                        sb_str.as_str(),
+                        Color::rgb(168, 132, 255),
+                        Color::rgb(196, 181, 253),
+                        icons::SfSymbolKind::LockShield,
+                    ),
                 ];
-                for (i, &(k, v, sym_col, sym)) in items.iter().enumerate() {
+                let lbl_h = if has_ttf { 10usize } else { 8usize };
+                for (i, &(k, v, pill_tint, sym_fg, sym)) in items.iter().enumerate() {
                     let mx = metric_x0 + i * metric_w;
                     if i > 0 {
-                        fb.fill_rect_alpha(mx.saturating_sub(10), sy + 14, 1, strip_h - 28, color::WHITE, 26);
+                        fb.fill_rect_alpha(mx.saturating_sub(10), sy + 12, 1, strip_h - 24, color::WHITE, 26);
                     }
-                    icons::draw_sf_symbol(fb, mx, sy + 12, 12, sym, sym_col.lighten(32));
+                    // Subtle tinted 20x20 rounded icon pill matching the upper Apple bento hierarchy
+                    let pill_y = sy + 10;
+                    fb.fill_rounded_rect_alpha(mx, pill_y, 20, 20, 6, pill_tint, 44);
+                    fb.draw_rounded_rect_outline_alpha(mx, pill_y, 20, 20, 6, sym_fg, 112);
+                    fb.fill_rect_alpha(mx + 4, pill_y + 1, 12, 1, color::WHITE, 64);
+                    icons::draw_sf_symbol(fb, mx + 3, pill_y + 3, 14, sym, sym_fg);
                     ttf::draw_str(
                         fb,
-                        mx + 16,
-                        sy + 13,
+                        mx + 26,
+                        pill_y + (20usize.saturating_sub(lbl_h)) / 2,
                         k,
                         10,
-                        Color::rgb(156, 174, 204),
-                        metric_w.saturating_sub(26),
+                        Color::rgb(172, 188, 216),
+                        metric_w.saturating_sub(36),
                     );
                     ttf::draw_str(
                         fb,
                         mx,
-                        sy + if has_ttf { 33 } else { 35 },
+                        sy + if has_ttf { 38 } else { 39 },
                         v,
                         14,
-                        Color::rgb(242, 247, 255),
+                        Color::rgb(244, 248, 255),
                         metric_w.saturating_sub(12),
                     );
                 }
@@ -775,8 +799,8 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     icons::draw_sf_symbol(
         fb,
         pill_x + 11,
-        pill_y + (FOOTER_PILL_H.saturating_sub(12)) / 2,
-        12,
+        pill_y + (FOOTER_PILL_H.saturating_sub(14)) / 2,
+        14,
         footer_sym,
         status_dot,
     );
@@ -784,13 +808,13 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     let ty = pill_y + if has_ttf { 10 } else { 13 };
     let show_hint = pill_w > hint_tw + 140;
     let max_left_w = if show_hint {
-        pill_w.saturating_sub(hint_tw + 52)
+        pill_w.saturating_sub(hint_tw + 54)
     } else {
-        pill_w.saturating_sub(34)
+        pill_w.saturating_sub(36)
     };
     ttf::draw_str(
         fb,
-        pill_x + 28,
+        pill_x + 30,
         ty,
         left_status.as_str(),
         12,
@@ -1295,9 +1319,9 @@ pub fn kiosk_icons_v90_selftest() -> bool {
     } else {
         "Live \u{00B7} Read-Write"
     };
-    let p_w = (ttf::text_width_px(pill_txt, 12) + 36).min(w.saturating_sub(180));
+    let p_w = (ttf::text_width_px(pill_txt, 12) + 38).min(w.saturating_sub(180));
     let p_x = w.saturating_sub(p_w + 18);
-    let (_, hdr_dist, hdr_span) = measure_icon_region_signature(&fb, p_x + 8, 16, 12, 12);
+    let (_, hdr_dist, hdr_span) = measure_icon_region_signature(&fb, p_x + 8, 15, 14, 14);
     if hdr_dist < 4 || hdr_span < 50 {
         return false;
     }
@@ -1398,12 +1422,12 @@ pub fn kiosk_icons_v90_selftest() -> bool {
     let grid_limit_y = spec_y.saturating_sub(12);
     let hdr_y = sec_top + 12;
 
-    // COMMERCIAL GA badge Sparkles icon
+    // COMMERCIAL GA badge Sparkles icon (14px optically centered inside 22px pill)
     let b_tw = ttf::text_width_px("COMMERCIAL GA", 10);
-    let b_w = b_tw + 30;
+    let b_w = b_tw + 34;
     let b_x = inner_x + inner_w.saturating_sub(b_w);
-    let (_, ga_dist, ga_span) = measure_icon_region_signature(&fb, b_x + 7, hdr_y + 4, 12, 12);
-    if ga_dist < 4 || ga_span < 45 {
+    let (_, ga_dist, ga_span) = measure_icon_region_signature(&fb, b_x + 7, hdr_y + 4, 14, 14);
+    if ga_dist < 4 || ga_span < 50 {
         return false;
     }
 
@@ -1444,14 +1468,14 @@ pub fn kiosk_icons_v90_selftest() -> bool {
         }
     }
 
-    // 6. Bottom 3-stat strip icons (Sliders, Globe, LockShield)
+    // 6. Bottom 3-stat strip icons (Sliders, Globe, LockShield) at 14px inside 20x20 tinted pills
     let metric_x0 = inner_x + 18;
     let metric_w = inner_w.saturating_sub(36) / 3;
     let mut strip_hashes = [0u64; 3];
     for i in 0..3usize {
         let mx = metric_x0 + i * metric_w;
-        let (h_sig, dist, span) = measure_icon_region_signature(&fb, mx, sy + 12, 12, 12);
-        if dist < 4 || span < 45 {
+        let (h_sig, dist, span) = measure_icon_region_signature(&fb, mx + 3, sy + 13, 14, 14);
+        if dist < 4 || span < 55 {
             return false;
         }
         strip_hashes[i] = h_sig;

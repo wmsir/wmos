@@ -101,6 +101,7 @@ macro_rules! make_chrome_ctx {
             $s.ipados_split_active,
             $s.ipados_split_ratio_wide,
             $s.ipados_split_pct,
+            $s.ipados_split_pair,
             $s.notif_history.len(),
             island_alert,
             $np,
@@ -5188,7 +5189,7 @@ impl DesktopState {
 
     /// Minimizes older non-stage background windows on wide macOS desktops (`w >= 1200`) so
     /// gutters and wallpaper around active showcase windows stay completely unobstructed.
-    /// Minimized apps retain their Dock running dot and remain immediately reachable via Alt+Tab.
+    /// Minimized apps remain immediately reachable via Alt+Tab and Mission Control.
     fn tidy_wide_macos_stage(&mut self, keep_a: usize, keep_b: Option<usize>) {
         if self.ui_plugin != UiPluginId::MacOs || self.fb.width() < 1200 {
             return;
@@ -7125,7 +7126,11 @@ impl DesktopState {
             cx + pad + 12,
             y_row2 + 16,
             14,
-            if self.night_shift_on { color::WHITE } else { inactive_icon },
+            if self.night_shift_on {
+                color::WHITE
+            } else {
+                Color::rgb(235, 240, 248)
+            },
         );
         ttf::draw_str(
             &mut self.fb,
@@ -7605,18 +7610,28 @@ impl DesktopState {
             } else {
                 Color::rgb(232, 238, 248)
             };
-            let tw = ttf::text_width_px(lbl, 11).min(l.u_seg.saturating_sub(20));
-            let content_w = 12 + 4 + tw;
+            let icon_sz = 14usize;
+            let icon_gap = 3usize;
+            let max_lbl_w = l.u_seg.saturating_sub(icon_sz + icon_gap + 4);
+            let tw = ttf::text_width_px(lbl, 11).min(max_lbl_w);
+            let content_w = icon_sz + icon_gap + tw;
             let start_x = bx + l.u_seg.saturating_sub(content_w) / 2;
-            icons::draw_sf_symbol(&mut self.fb, start_x, y_util + 9, 12, sym, fg);
+            icons::draw_sf_symbol(
+                &mut self.fb,
+                start_x,
+                y_util + (util_h.saturating_sub(icon_sz)) / 2,
+                icon_sz,
+                sym,
+                fg,
+            );
             ttf::draw_str(
                 &mut self.fb,
-                start_x + 16,
+                start_x + icon_sz + icon_gap,
                 y_util + 9,
                 lbl,
                 11,
                 fg,
-                l.u_seg.saturating_sub(20),
+                max_lbl_w,
             );
         }
     }
@@ -13001,6 +13016,7 @@ fn build_chrome_ctx<'a>(
     ipados_split_active: bool,
     ipados_split_ratio_wide: bool,
     ipados_split_pct: u8,
+    ipados_split_pair: Option<(usize, usize)>,
     notif_count: usize,
     island_alert_title: &'a str,
     now_playing: &'a NowPlayingInfo,
@@ -13011,6 +13027,18 @@ fn build_chrome_ctx<'a>(
     for i in 0..WIN_COUNT {
         open_mask[i] = vis[i] == WindowVis::Open;
         min_mask[i] = vis[i] == WindowVis::Minimized;
+    }
+    if ipados_split_active {
+        if let Some((left_idx, right_idx)) = ipados_split_pair {
+            if left_idx < WIN_COUNT {
+                open_mask[left_idx] = true;
+                min_mask[left_idx] = false;
+            }
+            if right_idx < WIN_COUNT {
+                open_mask[right_idx] = true;
+                min_mask[right_idx] = false;
+            }
+        }
     }
     let active_idx = z_order[WIN_COUNT - 1];
     let pstats = pmm::stats();
@@ -13050,6 +13078,7 @@ fn build_chrome_ctx<'a>(
         ipados_split_active,
         ipados_split_ratio_wide,
         ipados_split_pct: ipados_split_pct.clamp(30, 70),
+        ipados_split_pair,
         notif_count,
         island_alert_title,
         now_playing_active: now_playing.active,
@@ -16168,34 +16197,41 @@ fn draw_sequoia_capsule_slider(
 
     let eff_pct = if muted { 0u8 } else { pct.min(100) };
     let has_white_pill = eff_pct >= 5;
-    if has_white_pill {
-        let raw_fill = (w.saturating_mul(eff_pct as usize)) / 100;
-        let fill_w = raw_fill.max(h).min(w);
+    let inset = 2usize;
+    let inner_x = x + inset;
+    let inner_y = y + inset;
+    let inner_w = w.saturating_sub(inset * 2);
+    let inner_h = h.saturating_sub(inset * 2);
+    let inner_r = inner_h / 2;
+    if has_white_pill && inner_w >= inner_h && inner_r >= 4 {
+        let min_fill = (inner_h + 4).min(inner_w);
+        let raw_fill = (inner_w.saturating_mul(eff_pct as usize)) / 100;
+        let fill_w = raw_fill.max(min_fill).min(inner_w);
         fb.fill_rounded_rect_alpha(
-            x,
-            y,
+            inner_x,
+            inner_y,
             fill_w,
-            h,
-            r,
+            inner_h,
+            inner_r,
             Color::rgb(252, 253, 255),
             if hovered { 255 } else { 248 },
         );
-        // Subtle tactile circular thumb cap depth at the right tip of the white capsule fill
-        let cap_cx2 = (x + fill_w.saturating_sub(r)) as isize * 2;
-        let cap_cy2 = (y + r) as isize * 2;
+        // Subtle tactile circular thumb cap depth concentric with the trough wall (2px inner margin at 100%)
+        let cap_cx2 = (inner_x + fill_w.saturating_sub(inner_r)) as isize * 2;
+        let cap_cy2 = (inner_y + inner_r) as isize * 2;
         fb.draw_ring_aa(
             cap_cx2,
             cap_cy2,
-            (r as isize * 2).saturating_sub(1),
-            (r as isize * 2).saturating_sub(3),
+            (inner_r as isize * 2).saturating_sub(1),
+            (inner_r as isize * 2).saturating_sub(3),
             Color::rgb(120, 128, 146),
-            if hovered { 64 } else { 38 },
+            if hovered { 64 } else { 40 },
         );
     }
 
     // Embedded SF Symbol neatly inset inside the left end of the capsule pill
     let icon_sz = 14usize;
-    let ix = x + 5;
+    let ix = x + 6;
     let iy = y + (h.saturating_sub(icon_sz)) / 2;
     let icon_col = if has_white_pill {
         Color::rgb(42, 48, 60)
@@ -16343,10 +16379,14 @@ pub fn desktop_ui_icons_v90_selftest() -> bool {
     fb.clear(bg);
     let bg_raw = bg.pack(&info);
 
-    // 1. Sequoia thick capsule pill sliders (active high level + very low muted level)
+    // 1. Sequoia thick capsule pill sliders (active, muted, and 100% with 2px right inner margin)
     draw_sequoia_capsule_slider(&mut fb, 12, 10, 196, 22, 72, icons::SfSymbolKind::SpeakerWave, false, false, false);
     draw_sequoia_capsule_slider(&mut fb, 12, 38, 196, 22, 0, icons::SfSymbolKind::SpeakerWave, true, false, false);
-    draw_sequoia_capsule_slider(&mut fb, 12, 66, 196, 22, 85, icons::SfSymbolKind::SunMax, false, true, false);
+    draw_sequoia_capsule_slider(&mut fb, 12, 66, 196, 22, 100, icons::SfSymbolKind::SunMax, false, true, false);
+    let right_margin_px = Color::unpack(fb.get_pixel_raw(12 + 196 - 2, 66 + 11), &info);
+    if right_margin_px.r > 160 {
+        return false;
+    }
 
     // 2. Sequoia traffic lights + all Control Center SF Symbols
     draw_sequoia_traffic_light(&mut fb, 24 * 2, 104 * 2, 12, Color::rgb(255, 95, 87), true, None);

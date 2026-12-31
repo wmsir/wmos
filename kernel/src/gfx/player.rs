@@ -2469,10 +2469,8 @@ impl MediaPlayerApp {
             Some(1)
         } else if self.queue_open {
             Some(2)
-        } else if show_sidebar {
-            Some(0)
         } else {
-            None
+            Some(0)
         };
 
         let seg_y = oy + 5;
@@ -2502,21 +2500,20 @@ impl MediaPlayerApp {
                     *sw,
                     seg_inner_h,
                     6,
-                    if is_hov { Color::rgb(252, 253, 255) } else { Color::rgb(242, 246, 255) },
-                    232,
+                    color::WHITE,
+                    if is_hov { 60 } else { 46 },
                 );
+                fb.draw_rounded_rect_outline_alpha(sx, seg_inner_y, *sw, seg_inner_h, 6, color::WHITE, 38);
                 if *sw > 12 {
-                    fb.fill_rect_alpha(sx + 6, seg_inner_y + 1, sw.saturating_sub(12), 1, color::WHITE, 190);
+                    fb.fill_rect_alpha(sx + 6, seg_inner_y + 1, sw.saturating_sub(12), 1, color::WHITE, 78);
                 }
             } else if is_hov {
-                fb.fill_rounded_rect_alpha(sx, seg_inner_y, *sw, seg_inner_h, 6, color::WHITE, 30);
+                fb.fill_rounded_rect_alpha(sx, seg_inner_y, *sw, seg_inner_h, 6, color::WHITE, 28);
             }
-            let fg = if is_sel {
-                Color::rgb(18, 22, 32)
-            } else if is_hov {
+            let fg = if is_sel || is_hov {
                 color::WHITE
             } else {
-                Color::rgb(206, 214, 232)
+                Color::rgb(198, 206, 224)
             };
             let tw = ttf::text_width_px(lbl, 11);
             let tx = sx + sw.saturating_sub(tw) / 2;
@@ -2565,13 +2562,14 @@ impl MediaPlayerApp {
             if is_fav {
                 draw_heart_glyph(fb, right_edge + fav_w / 2, tb_y + tb_h / 2, true, accent);
             } else {
+                let star_sz = 16usize;
                 icons::draw_sf_symbol(
                     fb,
-                    right_edge + (fav_w.saturating_sub(14)) / 2,
-                    tb_y + (tb_h.saturating_sub(14)) / 2,
-                    14,
+                    right_edge + (fav_w.saturating_sub(star_sz)) / 2,
+                    tb_y + (tb_h.saturating_sub(star_sz)) / 2,
+                    star_sz,
                     icons::SfSymbolKind::StarOutline,
-                    if fav_hov { color::WHITE } else { Color::rgb(218, 224, 236) },
+                    if fav_hov { color::WHITE } else { Color::rgb(234, 240, 250) },
                 );
             }
             self.clicks.push(ClickRegion {
@@ -3481,9 +3479,9 @@ impl MediaPlayerApp {
             } else if mute_hov {
                 color::WHITE
             } else {
-                Color::rgb(220, 226, 238)
+                Color::rgb(236, 240, 248)
             };
-            draw_speaker_glyph(fb, rx + 4, row_cy, muted || self.volume_pct == 0, spk_col);
+            draw_speaker_glyph(fb, rx + 3, row_cy, muted || self.volume_pct == 0, spk_col);
             self.clicks.push(ClickRegion {
                 x: rx,
                 y: pill_y,
@@ -3883,9 +3881,9 @@ fn draw_heart_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, filled: bool, co
     } else {
         icons::draw_sf_symbol(
             fb,
-            cx.saturating_sub(6),
-            cy.saturating_sub(6),
-            12,
+            cx.saturating_sub(7),
+            cy.saturating_sub(7),
+            14,
             icons::SfSymbolKind::StarOutline,
             col,
         );
@@ -3964,14 +3962,15 @@ fn draw_pause_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, half_h: usize, c
 }
 
 fn draw_prev_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
-    // Crisp analytical SDF double left-pointing rounded triangles (<<), exact mirror of draw_next_glyph_aa
+    // Crisp analytical SDF double left-pointing rounded triangles (<<) with clean inter-triangle spacing
     let hh = 5i64;
     let cx_q4 = (cx as i64) * 16 + 8;
     let cy_q4 = (cy as i64) * 16 + 8;
     let cr = ((hh * 16 * 16) / 100).max(6);
     let tri_w = (hh * 17).max(28);
     let tri_hh = (hh * 12).max(20);
-    for offset in [-tri_w / 2, tri_w / 2] {
+    let half_shift = (tri_w + 24) / 2;
+    for offset in [-half_shift, half_shift] {
         let bx = cx_q4 + offset;
         let p0 = (bx + tri_w / 2 - cr, cy_q4 - tri_hh + cr);
         let p1 = (bx - tri_w / 2 + cr, cy_q4);
@@ -3981,17 +3980,32 @@ fn draw_prev_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
 }
 
 fn draw_next_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
-    icons::draw_next_glyph_aa(fb, cx, cy, 5, col);
+    // Crisp analytical SDF double right-pointing rounded triangles (>>), exact mirror of draw_prev_glyph
+    let hh = 5i64;
+    let cx_q4 = (cx as i64) * 16 + 8;
+    let cy_q4 = (cy as i64) * 16 + 8;
+    let cr = ((hh * 16 * 16) / 100).max(6);
+    let tri_w = (hh * 17).max(28);
+    let tri_hh = (hh * 12).max(20);
+    let half_shift = (tri_w + 24) / 2;
+    for offset in [-half_shift, half_shift] {
+        let bx = cx_q4 + offset;
+        let p0 = (bx - tri_w / 2 + cr, cy_q4 - tri_hh + cr);
+        let p1 = (bx + tri_w / 2 - cr, cy_q4);
+        let p2 = (bx - tri_w / 2 + cr, cy_q4 + tri_hh - cr);
+        fb.fill_rounded_triangle_aa(p0, p1, p2, cr, col, 252);
+    }
 }
 
 fn draw_speaker_glyph(fb: &mut Framebuffer, x: usize, cy: usize, muted: bool, col: Color) {
-    let sy = cy.saturating_sub(7);
-    icons::draw_sf_symbol(fb, x, sy, 14, icons::SfSymbolKind::SpeakerWave, col);
+    let sz = 16usize;
+    let sy = cy.saturating_sub(sz / 2);
+    icons::draw_sf_symbol(fb, x, sy, sz, icons::SfSymbolKind::SpeakerWave, col);
     if muted {
         let x0 = ((x + 2) as i64) * 16 + 8;
         let y0 = ((sy + 2) as i64) * 16 + 8;
-        let x1 = ((x + 12) as i64) * 16 + 8;
-        let y1 = ((sy + 12) as i64) * 16 + 8;
+        let x1 = ((x + sz - 2) as i64) * 16 + 8;
+        let y1 = ((sy + sz - 2) as i64) * 16 + 8;
         fb.draw_capsule_seg_aa(x0, y0, x1, y1, 10, Color::rgb(255, 69, 58), 244);
     }
 }
