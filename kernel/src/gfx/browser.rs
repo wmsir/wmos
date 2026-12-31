@@ -16928,6 +16928,7 @@ pub fn browser_icons_v90_selftest() -> bool {
         blue_mask_shift: 0,
     };
     let mut orb48_fb = Framebuffer::new(orb48_info);
+    orb48_fb.clear(color::WHITE);
     decorate_portal_brand_orb(&mut orb48_fb, 0, 0, 48, 48);
     let mut orb48_white = 0usize;
     let mut orb48_blue = 0usize;
