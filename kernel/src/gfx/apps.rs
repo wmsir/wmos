@@ -153,13 +153,16 @@ const NOTEPAD_GUTTER_W: usize = 34;
 const MAX_EDITOR_TABS: usize = 6;
 const NOTEPAD_TAB_BAR_H: usize = 22;
 const NOTEPAD_PROMPT_BAR_H: usize = 26;
+const NOTEPAD_CONSOLE_H: usize = 96;
+const CODE_CONSOLE_MAX_LINES: usize = 64;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum EditorLang {
     Plain,
     Markdown,
     Rust,
     C,
+    Cpp,
     JavaScript,
     Python,
     Config,
@@ -170,14 +173,19 @@ enum EditorLang {
 impl EditorLang {
     fn from_filename(name: &str) -> Self {
         let leaf = name.rsplit('/').next().unwrap_or(name).trim();
-        let ext = match leaf.rsplit_once('.') {
-            Some((_, e)) => e.to_ascii_lowercase(),
+        let raw_ext = match leaf.rsplit_once('.') {
+            Some((_, e)) => e,
             None => return Self::Plain,
         };
+        if raw_ext == "C" {
+            return Self::Cpp;
+        }
+        let ext = raw_ext.to_ascii_lowercase();
         match ext.as_str() {
             "md" | "markdown" => Self::Markdown,
             "rs" => Self::Rust,
-            "c" | "h" | "cpp" | "hpp" => Self::C,
+            "c" | "h" => Self::C,
+            "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => Self::Cpp,
             "js" | "ts" | "jsx" | "tsx" | "mjs" => Self::JavaScript,
             "py" => Self::Python,
             "cfg" | "conf" | "toml" | "json" | "ini" | "yaml" | "yml" => Self::Config,
@@ -193,6 +201,7 @@ impl EditorLang {
             Self::Markdown => "Markdown",
             Self::Rust => "Rust",
             Self::C => "C",
+            Self::Cpp => "C++20",
             Self::JavaScript => "JS",
             Self::Python => "Python",
             Self::Config => "Config",
@@ -207,6 +216,7 @@ impl EditorLang {
             Self::Markdown => "MD",
             Self::Rust => "RS",
             Self::C => "C",
+            Self::Cpp => "C++",
             Self::JavaScript => "JS",
             Self::Python => "PY",
             Self::Config => "CFG",
@@ -215,11 +225,137 @@ impl EditorLang {
         }
     }
 
+    fn is_c_or_cpp(self) -> bool {
+        matches!(self, Self::C | Self::Cpp)
+    }
+
     fn comment_prefix(self) -> &'static str {
         match self {
             Self::Python | Self::Shell | Self::Config => "# ",
             _ => "// ",
         }
+    }
+}
+
+/// Parses standard GNU GCC / G++ / TinyCC diagnostic lines such as:
+/// - `main.cpp:14:9: error: expected ';' before '}' token` -> `Some((14, 9, true))`
+/// - `foo.c:7:3: warning: unused variable 'x'` -> `Some((7, 3, false))`
+/// - `foo.c:12: error: undeclared identifier` -> `Some((12, 1, true))`
+///
+/// Returns `(line_1based, col_1based, is_error)` or `None` for non-diagnostic lines.
+pub fn parse_gcc_diagnostic_line(diag: &str) -> Option<(usize, usize, bool)> {
+    let trimmed = diag.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (prefix, is_error) = if let Some((p, _)) = trimmed.split_once(": fatal error:") {
+        (p, true)
+    } else if let Some((p, _)) = trimmed.split_once(": error:") {
+        (p, true)
+    } else if let Some((p, _)) = trimmed.split_once(": warning:") {
+        (p, false)
+    } else {
+        return None;
+    };
+
+    let (before_last, last_tok) = prefix.rsplit_once(':')?;
+    if last_tok.is_empty() || !last_tok.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n1 = last_tok.parse::<usize>().ok()?;
+
+    if let Some((file_part, line_tok)) = before_last.rsplit_once(':') {
+        if !line_tok.is_empty() && line_tok.bytes().all(|b| b.is_ascii_digit()) {
+            let line = line_tok.parse::<usize>().ok()?;
+            let col = n1;
+            let fp = file_part.trim();
+            if line == 0
+                || col == 0
+                || fp.is_empty()
+                || fp.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            return Some((line, col, is_error));
+        }
+    }
+
+    let fp = before_last.trim();
+    if n1 == 0 || fp.is_empty() || fp.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((n1, 1, is_error))
+}
+
+/// Integrated Code Studio build & run console state inside `NotepadApp`.
+#[derive(Clone)]
+pub struct CodeBuildConsole {
+    pub output_lines: Vec<String>,
+    pub compiler_badge: &'static str,
+    pub exit_code: Option<i64>,
+    pub visible: bool,
+    pub error_line: Option<usize>,
+    pub error_col: Option<usize>,
+    pub last_build_target: String,
+    pub scroll: usize,
+}
+
+impl CodeBuildConsole {
+    pub fn new() -> Self {
+        Self {
+            output_lines: Vec::new(),
+            compiler_badge: "TinyCC",
+            exit_code: None,
+            visible: false,
+            error_line: None,
+            error_col: None,
+            last_build_target: String::new(),
+            scroll: 0,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.output_lines.clear();
+        self.exit_code = None;
+        self.error_line = None;
+        self.error_col = None;
+        self.scroll = 0;
+    }
+
+    pub fn toggle_visible(&mut self) {
+        self.visible = !self.visible;
+    }
+
+    pub fn set_result(
+        &mut self,
+        compiler_badge: &'static str,
+        target: String,
+        exit_code: i64,
+        mut lines: Vec<String>,
+    ) {
+        if lines.len() > CODE_CONSOLE_MAX_LINES {
+            lines.truncate(CODE_CONSOLE_MAX_LINES);
+        }
+        let mut first_err: Option<(usize, usize)> = None;
+        let mut first_warn: Option<(usize, usize)> = None;
+        for ln in &lines {
+            if let Some((line_no, col_no, is_err)) = parse_gcc_diagnostic_line(ln.as_str()) {
+                if is_err && first_err.is_none() {
+                    first_err = Some((line_no, col_no));
+                } else if !is_err && first_warn.is_none() {
+                    first_warn = Some((line_no, col_no));
+                }
+            }
+        }
+        let chosen = first_err.or(if exit_code != 0 { first_warn } else { None });
+        self.compiler_badge = compiler_badge;
+        self.last_build_target = target;
+        self.exit_code = Some(exit_code);
+        self.error_line = chosen.map(|(l, _)| l);
+        self.error_col = chosen.map(|(_, c)| c);
+        self.output_lines = lines;
+        self.scroll = 0;
+        self.visible = true;
     }
 }
 
@@ -389,6 +525,126 @@ fn is_lang_keyword(word: &str, lang: EditorLang) -> bool {
                 | "uint64_t"
                 | "int32_t"
                 | "int64_t"
+        ),
+        EditorLang::Cpp => matches!(
+            word,
+            "int" | "void"
+                | "char"
+                | "short"
+                | "long"
+                | "unsigned"
+                | "signed"
+                | "const"
+                | "static"
+                | "extern"
+                | "struct"
+                | "union"
+                | "enum"
+                | "typedef"
+                | "sizeof"
+                | "return"
+                | "if"
+                | "else"
+                | "for"
+                | "while"
+                | "do"
+                | "switch"
+                | "case"
+                | "default"
+                | "break"
+                | "continue"
+                | "goto"
+                | "volatile"
+                | "inline"
+                | "bool"
+                | "true"
+                | "false"
+                | "NULL"
+                | "size_t"
+                | "ptrdiff_t"
+                | "int8_t"
+                | "int16_t"
+                | "int32_t"
+                | "int64_t"
+                | "uint8_t"
+                | "uint16_t"
+                | "uint32_t"
+                | "uint64_t"
+                | "namespace"
+                | "class"
+                | "template"
+                | "typename"
+                | "constexpr"
+                | "consteval"
+                | "constinit"
+                | "concept"
+                | "requires"
+                | "auto"
+                | "nullptr"
+                | "override"
+                | "final"
+                | "virtual"
+                | "public"
+                | "private"
+                | "protected"
+                | "try"
+                | "catch"
+                | "throw"
+                | "noexcept"
+                | "using"
+                | "thread_local"
+                | "static_cast"
+                | "dynamic_cast"
+                | "const_cast"
+                | "reinterpret_cast"
+                | "new"
+                | "delete"
+                | "this"
+                | "operator"
+                | "friend"
+                | "explicit"
+                | "mutable"
+                | "decltype"
+                | "alignas"
+                | "alignof"
+                | "static_assert"
+                | "export"
+                | "module"
+                | "import"
+                | "co_await"
+                | "co_return"
+                | "co_yield"
+                | "char8_t"
+                | "char16_t"
+                | "char32_t"
+                | "wchar_t"
+                | "std"
+                | "thread"
+                | "mutex"
+                | "lock_guard"
+                | "unique_lock"
+                | "atomic"
+                | "vector"
+                | "string"
+                | "string_view"
+                | "array"
+                | "map"
+                | "unordered_map"
+                | "set"
+                | "span"
+                | "optional"
+                | "variant"
+                | "unique_ptr"
+                | "shared_ptr"
+                | "weak_ptr"
+                | "make_unique"
+                | "make_shared"
+                | "iostream"
+                | "cout"
+                | "cerr"
+                | "endl"
+                | "move"
+                | "forward"
         ),
         EditorLang::JavaScript => matches!(
             word,
@@ -749,13 +1005,19 @@ fn classify_syntax_line(line: &str, lang: EditorLang) -> Vec<SyntaxTokenKind> {
         _ => {}
     }
 
-    // Code languages: Rust, C, JavaScript, Python, Shell
+    // Code languages: Rust, C, C++20, JavaScript, Python, Shell
     let hash_comment = matches!(lang, EditorLang::Python | EditorLang::Shell);
-    let slash_comment = matches!(lang, EditorLang::Rust | EditorLang::C | EditorLang::JavaScript);
+    let slash_comment = matches!(
+        lang,
+        EditorLang::Rust | EditorLang::C | EditorLang::Cpp | EditorLang::JavaScript
+    );
     let lead = bytes.iter().take_while(|&&b| b == b' ' || b == b'\t').count();
 
-    if lang == EditorLang::C && lead < n && bytes[lead] == b'#' {
+    if matches!(lang, EditorLang::C | EditorLang::Cpp) && lead < n && bytes[lead] == b'#' {
         let mut i = lead + 1;
+        while i < n && (bytes[i] == b' ' || bytes[i] == b'\t') {
+            i += 1;
+        }
         while i < n && (bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
             i += 1;
         }
@@ -775,6 +1037,29 @@ fn classify_syntax_line(line: &str, lang: EditorLang) -> Vec<SyntaxTokenKind> {
             } else if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'/' {
                 fill_tok(&mut out, i, n, SyntaxTokenKind::Comment);
                 break;
+            } else if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                let s = i;
+                i += 2;
+                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = if i + 1 < n { i + 2 } else { n };
+                fill_tok(&mut out, s, i, SyntaxTokenKind::Comment);
+            } else if bytes[i].is_ascii_digit() {
+                let s = i;
+                i += 1;
+                while i < n
+                    && (bytes[i].is_ascii_alphanumeric()
+                        || bytes[i] == b'_'
+                        || bytes[i] == b'.'
+                        || (lang == EditorLang::Cpp
+                            && bytes[i] == b'\''
+                            && i + 1 < n
+                            && bytes[i + 1].is_ascii_hexdigit()))
+                {
+                    i += 1;
+                }
+                fill_tok(&mut out, s, i, SyntaxTokenKind::Number);
             } else {
                 i += 1;
             }
@@ -879,7 +1164,13 @@ fn classify_syntax_line(line: &str, lang: EditorLang) -> Vec<SyntaxTokenKind> {
             let s = i;
             i += 1;
             while i < n
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+                && (bytes[i].is_ascii_alphanumeric()
+                    || bytes[i] == b'_'
+                    || bytes[i] == b'.'
+                    || (lang == EditorLang::Cpp
+                        && bytes[i] == b'\''
+                        && i + 1 < n
+                        && bytes[i + 1].is_ascii_hexdigit()))
             {
                 i += 1;
             }
@@ -943,6 +1234,12 @@ fn is_supported_text_file(name: &str) -> bool {
         "txt" | "md"
             | "c"
             | "h"
+            | "cpp"
+            | "cc"
+            | "cxx"
+            | "hpp"
+            | "hh"
+            | "hxx"
             | "rs"
             | "js"
             | "ts"
@@ -1221,6 +1518,50 @@ struct StatusBarLayout {
     meta_x: usize,
     meta_w: usize,
     show_meta: bool,
+}
+
+struct CodeBarLayout {
+    btn_run: NotepadBtn,
+    pill_tc: NotepadBtn,
+    btn_console: NotepadBtn,
+    btn_dup: NotepadBtn,
+    btn_zoom_out: NotepadBtn,
+    btn_zoom_in: NotepadBtn,
+    end_x: usize,
+}
+
+fn compute_code_bar(fx: usize, fw: usize) -> CodeBarLayout {
+    let compact = fw < 360;
+    let run_w = if compact { 46usize } else { 66usize };
+    let tc_w = if compact { 52usize } else { 64usize };
+    let con_w = if compact { 38usize } else { 54usize };
+    let dup_w = 28usize;
+    let zm_w = 22usize;
+    let gap = if compact { 4usize } else { 5usize };
+
+    let mut x = fx + 8;
+    let btn_run = NotepadBtn { x, w: run_w };
+    x += run_w + gap;
+    let pill_tc = NotepadBtn { x, w: tc_w };
+    x += tc_w + gap;
+    let btn_console = NotepadBtn { x, w: con_w };
+    x += con_w + gap;
+    let btn_dup = NotepadBtn { x, w: dup_w };
+    x += dup_w + 4;
+    let btn_zoom_out = NotepadBtn { x, w: zm_w };
+    x += zm_w + 4;
+    let btn_zoom_in = NotepadBtn { x, w: zm_w };
+    let end_x = x + zm_w;
+
+    CodeBarLayout {
+        btn_run,
+        pill_tc,
+        btn_console,
+        btn_dup,
+        btn_zoom_out,
+        btn_zoom_in,
+        end_x,
+    }
 }
 
 #[inline]
@@ -2138,6 +2479,7 @@ pub struct NotepadApp {
     redo_stack: Vec<(String, usize)>,
     tabs: Vec<EditorDocTab>,
     active_tab: usize,
+    build_console: CodeBuildConsole,
     status: &'static str,
 }
 
@@ -2187,8 +2529,319 @@ impl NotepadApp {
             redo_stack: Vec::new(),
             tabs: alloc::vec![EditorDocTab::empty()],
             active_tab: 0,
+            build_console: CodeBuildConsole::new(),
             status: "Loaded",
         }
+    }
+
+    /// Returns `true` when the active buffer is a C or C++20 source/header file.
+    pub fn is_code_buildable(&self) -> bool {
+        EditorLang::from_filename(self.filename.as_str()).is_c_or_cpp()
+    }
+
+    /// Returns the short live toolchain status badge (`"G++ 13.3"` / `"GCC 13.3"` / `"TCC"`)
+    /// and whether that backend is currently mounted and ready.
+    pub fn active_toolchain_pill(&self) -> (&'static str, bool) {
+        match EditorLang::from_filename(self.filename.as_str()) {
+            EditorLang::Cpp => ("G++ 13.3", crate::user::gnu_gcc::is_real_gxx_available()),
+            EditorLang::C => {
+                if crate::user::gnu_gcc::is_real_gcc_available() {
+                    ("GCC 13.3", true)
+                } else {
+                    ("TCC", crate::user::cc::is_available())
+                }
+            }
+            _ => ("", false),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn build_console(&self) -> &CodeBuildConsole {
+        &self.build_console
+    }
+
+    #[allow(dead_code)]
+    pub fn build_console_mut(&mut self) -> &mut CodeBuildConsole {
+        &mut self.build_console
+    }
+
+    /// Jumps the editor cursor straight to a 1-based `(line, col)` coordinate.
+    pub fn jump_to_line_col(&mut self, line_1based: usize, col_1based: usize) -> bool {
+        if line_1based == 0 {
+            return false;
+        }
+        let mut cur_line = 1usize;
+        let mut line_start = 0usize;
+        for (idx, b) in self.text.bytes().enumerate() {
+            if cur_line == line_1based {
+                break;
+            }
+            if b == b'\n' {
+                cur_line += 1;
+                line_start = idx + 1;
+            }
+        }
+        let line_end = self.text[line_start..]
+            .find('\n')
+            .map_or(self.text.len(), |rel| line_start + rel);
+        let target_col = col_1based.saturating_sub(1);
+        let mut byte_pos = line_start;
+        for (ci, (rel, _)) in self.text[line_start..line_end].char_indices().enumerate() {
+            if ci == target_col {
+                byte_pos = line_start + rel;
+                break;
+            }
+            byte_pos = line_end;
+        }
+        if self.text[line_start..line_end].chars().count() <= target_col {
+            byte_pos = line_end;
+        }
+        self.cursor_pos = clamp_char_boundary(self.text.as_str(), byte_pos);
+        self.clear_selection();
+        self.mode = NotepadMode::Edit;
+        self.follow_cursor = true;
+        self.status = "Jumped";
+        true
+    }
+
+    /// Saves the active buffer (or writes to `/tmp/scratch.cpp` / `/tmp/scratch.c` when untitled)
+    /// and invokes GNU G++ 13.3 (`-std=c++20`), GNU GCC 13.3 (`-std=gnu11 -lm`), or TinyCC
+    /// fallback, streaming compiler diagnostics & program stdout into `self.build_console`.
+    pub fn build_and_run_active_file(&mut self) -> bool {
+        let detected = EditorLang::from_filename(self.filename.as_str());
+        let leaf_low = self
+            .filename
+            .rsplit('/')
+            .next()
+            .unwrap_or(self.filename.as_str())
+            .trim()
+            .to_ascii_lowercase();
+        let is_untitled = self.filename.trim().is_empty() || leaf_low.starts_with("untitled");
+
+        let build_lang = match detected {
+            EditorLang::Cpp => EditorLang::Cpp,
+            EditorLang::C => EditorLang::C,
+            _ if is_untitled => {
+                if self.text.contains("#include <iostream>")
+                    || self.text.contains("std::")
+                    || self.text.contains("namespace ")
+                    || self.text.contains("constexpr ")
+                {
+                    EditorLang::Cpp
+                } else {
+                    EditorLang::C
+                }
+            }
+            _ => {
+                self.build_console.set_result(
+                    "TinyCC",
+                    self.filename.clone(),
+                    1,
+                    alloc::vec![String::from(
+                        "Code Studio Run supports C (.c) and C++20 (.cpp/.cc/.cxx/.hpp) files."
+                    )],
+                );
+                self.status = "Build Err";
+                return false;
+            }
+        };
+
+        let target_fs = if is_untitled || self.read_only || !detected.is_c_or_cpp() {
+            let _ = fs::mkdir("tmp");
+            if build_lang == EditorLang::Cpp {
+                String::from("tmp/scratch.cpp")
+            } else {
+                String::from("tmp/scratch.c")
+            }
+        } else {
+            String::from(self.filename.trim().trim_start_matches('/'))
+        };
+
+        if let Err(e) = fs::write(target_fs.as_str(), self.text.as_bytes()) {
+            let badge = if build_lang == EditorLang::Cpp {
+                "GNU G++ 13.3"
+            } else if crate::user::gnu_gcc::is_real_gcc_available() {
+                "GNU GCC 13.3"
+            } else {
+                "TinyCC"
+            };
+            self.build_console.set_result(
+                badge,
+                format!("/{}", target_fs),
+                1,
+                alloc::vec![format!("Failed to save buffer before build: {}", e)],
+            );
+            self.status = "Error";
+            return false;
+        }
+        if !is_untitled && !self.read_only && detected.is_c_or_cpp() {
+            self.dirty = false;
+        }
+
+        let abs_path = format!("/{}", target_fs);
+        let cwd = abs_path
+            .rsplit_once('/')
+            .map(|(d, _)| if d.is_empty() { "/" } else { d })
+            .unwrap_or("/");
+
+        let mut lines: Vec<String> = Vec::new();
+        let (compiler_badge, exit_code) = match build_lang {
+            EditorLang::Cpp => {
+                let badge = "GNU G++ 13.3";
+                if !crate::user::gnu_gcc::is_real_gxx_available() {
+                    lines.push(String::from(
+                        "GNU G++ 13.3 toolchain (/opt/gcc/bin/g++) is not mounted.",
+                    ));
+                    lines.push(String::from(
+                        "Mount WMOSGCC FAT32 disk at /opt/gcc to compile & run C++20 natively.",
+                    ));
+                    self.build_console
+                        .set_result(badge, abs_path.clone(), 1, lines);
+                    self.status = "No G++";
+                    crate::serial_println!(
+                        "[wmos] code_studio build target={} compiler={} exit=1 (unmounted)",
+                        abs_path,
+                        badge
+                    );
+                    return true;
+                }
+                let args = alloc::vec![
+                    String::from("--run"),
+                    String::from("-O2"),
+                    String::from("-Wall"),
+                    String::from("-std=c++20"),
+                    abs_path.clone(),
+                ];
+                match crate::user::gnu_gcc::invoke_gxx(&args, cwd) {
+                    Ok(res) => {
+                        for ln in res.stdout.lines() {
+                            if !ln.trim().is_empty() {
+                                lines.push(String::from(ln));
+                            }
+                        }
+                        let run_code = if let Some(exec) = res.run_exec {
+                            for ln in exec.stdout.lines() {
+                                lines.push(String::from(ln));
+                            }
+                            exec.exit_code
+                        } else {
+                            res.exit_code
+                        };
+                        lines.push(format!(
+                            "[{} OK — exit={}, {} B ELF]",
+                            badge, run_code, res.out_bytes
+                        ));
+                        (badge, run_code)
+                    }
+                    Err(err_msg) => {
+                        for ln in err_msg.lines() {
+                            if !ln.trim().is_empty() {
+                                lines.push(String::from(ln));
+                            }
+                        }
+                        if lines.is_empty() {
+                            lines.push(String::from("g++ compilation failed"));
+                        }
+                        (badge, 1)
+                    }
+                }
+            }
+            _ => {
+                if crate::user::gnu_gcc::is_real_gcc_available() {
+                    let badge = "GNU GCC 13.3";
+                    let args = alloc::vec![
+                        String::from("--run"),
+                        String::from("-O2"),
+                        String::from("-Wall"),
+                        String::from("-std=gnu11"),
+                        abs_path.clone(),
+                        String::from("-lm"),
+                    ];
+                    match crate::user::gnu_gcc::invoke_gcc(&args, cwd) {
+                        Ok(res) => {
+                            for ln in res.stdout.lines() {
+                                if !ln.trim().is_empty() {
+                                    lines.push(String::from(ln));
+                                }
+                            }
+                            let run_code = if let Some(exec) = res.run_exec {
+                                for ln in exec.stdout.lines() {
+                                    lines.push(String::from(ln));
+                                }
+                                exec.exit_code
+                            } else {
+                                res.exit_code
+                            };
+                            lines.push(format!(
+                                "[{} OK — exit={}, {} B ELF]",
+                                badge, run_code, res.out_bytes
+                            ));
+                            (badge, run_code)
+                        }
+                        Err(err_msg) => {
+                            for ln in err_msg.lines() {
+                                if !ln.trim().is_empty() {
+                                    lines.push(String::from(ln));
+                                }
+                            }
+                            if lines.is_empty() {
+                                lines.push(String::from("gcc compilation failed"));
+                            }
+                            (badge, 1)
+                        }
+                    }
+                } else {
+                    let badge = "TinyCC";
+                    match crate::user::cc::compile_and_run(abs_path.as_str(), &[]) {
+                        Ok(run_res) => {
+                            for ln in run_res.exec.stdout.lines() {
+                                lines.push(String::from(ln));
+                            }
+                            let run_code = run_res.exec.exit_code;
+                            lines.push(format!(
+                                "[{} OK — exit={}, {} B ELF]",
+                                badge, run_code, run_res.elf_bytes
+                            ));
+                            (badge, run_code)
+                        }
+                        Err(err_msg) => {
+                            for ln in err_msg.lines() {
+                                if !ln.trim().is_empty() {
+                                    lines.push(String::from(ln));
+                                }
+                            }
+                            if lines.is_empty() {
+                                lines.push(String::from("TinyCC compilation failed"));
+                            }
+                            (badge, 1)
+                        }
+                    }
+                }
+            }
+        };
+
+        self.build_console
+            .set_result(compiler_badge, abs_path.clone(), exit_code, lines);
+        if exit_code != 0 {
+            if let Some(err_ln) = self.build_console.error_line {
+                let err_col = self.build_console.error_col.unwrap_or(1);
+                let _ = self.jump_to_line_col(err_ln, err_col);
+            }
+            self.status = if self.build_console.error_line.is_some() {
+                "Build Err"
+            } else {
+                "Run Err"
+            };
+        } else {
+            self.status = "Run OK";
+        }
+        crate::serial_println!(
+            "[wmos] code_studio build target={} compiler={} exit={}",
+            abs_path,
+            compiler_badge,
+            exit_code
+        );
+        true
     }
 
     fn tab_filename(&self, idx: usize) -> &str {
@@ -2255,6 +2908,8 @@ impl NotepadApp {
         self.pending_action = None;
         self.find_match_idx = 0;
         self.follow_cursor = true;
+        self.build_console.error_line = None;
+        self.build_console.error_col = None;
     }
 
     fn switch_tab(&mut self, idx: usize) -> bool {
@@ -2387,6 +3042,8 @@ impl NotepadApp {
         self.dirty = false;
         self.undo_stack.clear();
         self.redo_stack.clear();
+        self.build_console.error_line = None;
+        self.build_console.error_col = None;
         self.status = if self.read_only { "ReadOnly" } else { "Loaded" };
     }
 
@@ -2875,6 +3532,14 @@ impl NotepadApp {
         }
     }
 
+    fn console_drawer_height(&self, ch: usize) -> usize {
+        if self.build_console.visible && ch >= 200 {
+            NOTEPAD_CONSOLE_H.min(ch / 3)
+        } else {
+            0
+        }
+    }
+
     fn notepad_editor_bounds(&self, ox: usize, oy: usize, cw: usize, ch: usize) -> (usize, usize, usize, usize, usize) {
         let side_w = if self.sidebar_open && cw >= 320 {
             NOTEPAD_SIDEBAR_W
@@ -2898,11 +3563,12 @@ impl NotepadApp {
         } else {
             0
         };
+        let console_h = self.console_drawer_height(ch);
         let top_h = TOOLBAR_H + tab_h + find_h + prompt_h + fmt_h + unsaved_h;
         let ex = ox + side_w + 6;
         let ey = oy + top_h + 6;
         let ew = cw.saturating_sub(side_w + 12);
-        let eh = ch.saturating_sub(top_h + NOTEPAD_STATUS_BAR_H + 12);
+        let eh = ch.saturating_sub(top_h + NOTEPAD_STATUS_BAR_H + console_h + 12);
         (side_w, ex, ey, ew, eh)
     }
 
@@ -3039,6 +3705,8 @@ impl NotepadApp {
         self.dirty = false;
         self.undo_stack.clear();
         self.redo_stack.clear();
+        self.build_console.error_line = None;
+        self.build_console.error_col = None;
         self.status = "New";
     }
 
@@ -3349,6 +4017,22 @@ impl NotepadApp {
         let in_replace = self.find_open && self.find_field == NotepadFindFocus::Replace;
         let in_find = self.find_open && !in_replace && (self.find_field == NotepadFindFocus::Find || self.find_focus);
         match ev {
+            KeyEvent::F5 => {
+                if self.is_code_buildable() {
+                    self.build_and_run_active_file();
+                    true
+                } else {
+                    false
+                }
+            }
+            KeyEvent::Ctrl(b'r') => {
+                if self.is_code_buildable() {
+                    self.build_and_run_active_file();
+                    true
+                } else {
+                    false
+                }
+            }
             KeyEvent::Ctrl(b't') => {
                 self.new_tab();
                 true
@@ -3563,6 +4247,10 @@ impl NotepadApp {
                 } else if self.mode == NotepadMode::Preview {
                     self.mode = NotepadMode::Edit;
                     self.status = "Edit";
+                    true
+                } else if self.build_console.visible {
+                    self.build_console.visible = false;
+                    self.status = "Ready";
                     true
                 } else {
                     false
@@ -4144,7 +4832,7 @@ impl NotepadApp {
             return true;
         }
 
-        // Formatting Toolbar Strip (Edit mode)
+        // Formatting / Code Studio Action Strip (Edit mode)
         let fmt_h = if self.mode == NotepadMode::Edit && ch >= 160 {
             NOTEPAD_FMT_BAR_H
         } else {
@@ -4152,6 +4840,33 @@ impl NotepadApp {
         };
         let fmt_y = body_top_y;
         if fmt_h > 0 && my >= fmt_y && my < fmt_y + fmt_h && mx >= ox + side_w {
+            if self.is_code_buildable() {
+                let fx = ox + side_w;
+                let fw = cw.saturating_sub(side_w);
+                let cb = compute_code_bar(fx, fw);
+                if cb.btn_run.contains(mx) {
+                    let _ = self.build_and_run_active_file();
+                    return true;
+                }
+                if cb.btn_console.contains(mx) || cb.pill_tc.contains(mx) {
+                    self.build_console.toggle_visible();
+                    return true;
+                }
+                if cb.btn_dup.contains(mx) {
+                    return self.duplicate_current_line();
+                }
+                if cb.btn_zoom_out.contains(mx) {
+                    self.font_scale = self.font_scale.saturating_sub(1);
+                    self.status = "Zoom -";
+                    return true;
+                }
+                if cb.btn_zoom_in.contains(mx) {
+                    self.font_scale = (self.font_scale + 1).min(2);
+                    self.status = "Zoom +";
+                    return true;
+                }
+                return true;
+            }
             let mut px = ox + side_w + 8;
             let pill_widths = [22usize, 24, 24, 22, 24, 22, 30, 24, 24];
             for (idx, &pw_b) in pill_widths.iter().enumerate() {
@@ -4161,6 +4876,49 @@ impl NotepadApp {
                 px += pw_b + 4;
             }
             return true;
+        }
+
+        // Bottom Code Build Console Drawer click handling (Jump / Clear / Close / click diagnostic line)
+        let console_h = self.console_drawer_height(ch);
+        if console_h > 0 {
+            let cy = sb.sy.saturating_sub(console_h);
+            let cx = ox + side_w;
+            let c_w = cw.saturating_sub(side_w);
+            if my >= cy && my < sb.sy && mx >= cx && mx < cx + c_w {
+                if my < cy + 20 {
+                    let close_x = cx + c_w.saturating_sub(22);
+                    let clear_x = close_x.saturating_sub(42);
+                    if mx >= close_x && mx < close_x + 18 {
+                        self.build_console.visible = false;
+                        return true;
+                    }
+                    if mx >= clear_x && mx < clear_x + 38 {
+                        self.build_console.clear();
+                        return true;
+                    }
+                    if let Some(err_ln) = self.build_console.error_line {
+                        let jump_x = clear_x.saturating_sub(54);
+                        if mx >= jump_x && mx < jump_x + 50 {
+                            let err_col = self.build_console.error_col.unwrap_or(1);
+                            let _ = self.jump_to_line_col(err_ln, err_col);
+                            return true;
+                        }
+                    }
+                    return true;
+                }
+                let body_y = cy + 22;
+                if my >= body_y {
+                    let row_idx = self.build_console.scroll + (my - body_y) / 12;
+                    if let Some(line) = self.build_console.output_lines.get(row_idx) {
+                        if let Some((ln, col, _)) = parse_gcc_diagnostic_line(line.as_str()) {
+                            self.build_console.error_line = Some(ln);
+                            self.build_console.error_col = Some(col);
+                            let _ = self.jump_to_line_col(ln, col);
+                        }
+                    }
+                }
+                return true;
+            }
         }
 
         // Unsaved Changes Confirmation Banner
@@ -4467,9 +5225,13 @@ impl NotepadApp {
         let right_avail = (ox + cw).saturating_sub(tb.buttons_end_x + 10);
         if right_avail >= status_w && status_w > 0 {
             let st_col = match self.status {
-                "Saved" | "PDF OK" | "Replaced" | "Replaced All" | "Toggled" => Color::rgb(34, 168, 76),
-                "Modified" | "ReadOnly" | "No match" | "Unsaved" | "Max tabs" => Color::rgb(208, 128, 16),
-                "Error" => color::DOT_RED,
+                "Saved" | "PDF OK" | "Replaced" | "Replaced All" | "Toggled" | "Run OK" => {
+                    Color::rgb(34, 168, 76)
+                }
+                "Modified" | "ReadOnly" | "No match" | "Unsaved" | "Max tabs" | "No G++" => {
+                    Color::rgb(208, 128, 16)
+                }
+                "Error" | "Build Err" | "Run Err" => color::DOT_RED,
                 "New"
                 | "Copied"
                 | "Cut"
@@ -4707,7 +5469,7 @@ impl NotepadApp {
             }
         }
 
-        // Formatting + Pro Action Toolbar Strip (Edit mode)
+        // Formatting / Apple Xcode-Inspired Code Studio Action Strip (Edit mode)
         let fmt_h = if self.mode == NotepadMode::Edit && ch >= 160 {
             NOTEPAD_FMT_BAR_H
         } else {
@@ -4719,48 +5481,165 @@ impl NotepadApp {
             let fw = cw.saturating_sub(side_w);
             fb.fill_rect(fx, fy, fw, fmt_h, find_bg_bar);
             fb.draw_hline(fx, fy + fmt_h - 1, fw, pal.win_border);
-            let mut px = fx + 8;
-            let pills: [(&str, usize); 9] = [
-                ("B", 22),
-                ("H1", 24),
-                ("H2", 24),
-                ("*", 22),
-                ("[x]", 24),
-                ("`", 22),
-                ("Dup", 30),
-                ("A-", 24),
-                ("A+", 24),
-            ];
-            for (idx, &(lbl, pw_b)) in pills.iter().enumerate() {
-                if px + pw_b > fx + fw - 6 {
-                    break;
-                }
-                fb.fill_rounded_rect(px, fy + 3, pw_b, 16, 4, btn_idle);
-                fb.draw_rounded_rect_outline(px, fy + 3, pw_b, 16, 4, pal.win_border);
-                if idx == 3 {
-                    fb.draw_circle_aa((px + pw_b / 2) as isize * 2, (fy + 11) as isize * 2, 5, pal.accent_bright);
-                } else if idx == 4 {
-                    let cx2 = (px + pw_b / 2) as isize * 2;
-                    let cy2 = (fy + 11) as isize * 2;
-                    fb.draw_circle_aa(cx2, cy2, 10, pal.accent);
-                    fb.draw_line_aa((px + pw_b / 2 - 3) as i64, (fy + 11) as i64, (px + pw_b / 2 - 1) as i64, (fy + 13) as i64, 12, color::WHITE, 240);
-                    fb.draw_line_aa((px + pw_b / 2 - 1) as i64, (fy + 13) as i64, (px + pw_b / 2 + 3) as i64, (fy + 9) as i64, 12, color::WHITE, 240);
-                } else {
-                    fb.draw_str_centered(px, fy + 7, pw_b, lbl, pal.text_primary, None);
-                }
-                px += pw_b + 4;
-            }
-            let tip_x = px + 6;
-            let tip_w = (fx + fw).saturating_sub(tip_x + 8);
-            if tip_w >= 88 {
+            if self.is_code_buildable() {
+                let cb = compute_code_bar(fx, fw);
+                let run_bg = Color::rgb(36, 166, 84);
+                fb.fill_rounded_rect(cb.btn_run.x, fy + 3, cb.btn_run.w, 16, 4, run_bg);
+                let tx0 = (cb.btn_run.x as i64 + 7) * 16;
+                let ty0 = (fy as i64 + 11) * 16;
+                fb.fill_rounded_triangle_aa(
+                    (tx0, ty0 - 52),
+                    (tx0, ty0 + 52),
+                    (tx0 + 76, ty0),
+                    6,
+                    color::WHITE,
+                    245,
+                );
+                let run_lbl = if cb.btn_run.w >= 60 { "Run F5" } else { "Run" };
                 fb.draw_str_clipped(
-                    tip_x,
+                    cb.btn_run.x + 15,
                     fy + 7,
-                    tip_w,
-                    i18n::tr("Ctrl+O Open | Ctrl+G Line | Ctrl+/", "Ctrl+O 打开 | Ctrl+G 跳行 | Ctrl+/ 注释"),
-                    pal.text_muted,
+                    cb.btn_run.w.saturating_sub(17),
+                    run_lbl,
+                    color::WHITE,
                     None,
                 );
+
+                // Live Toolchain Status Pill (G++ 13.3 / GCC 13.3 / TCC)
+                let (tc_lbl, tc_ready) = self.active_toolchain_pill();
+                let tc_bg = if tc_ready {
+                    if tc_lbl == "TCC" {
+                        Color::rgb(26, 128, 146)
+                    } else {
+                        Color::rgb(52, 98, 214)
+                    }
+                } else {
+                    Color::rgb(168, 108, 24)
+                };
+                if cb.pill_tc.x + cb.pill_tc.w <= fx + fw - 4 {
+                    fb.fill_rounded_rect(cb.pill_tc.x, fy + 3, cb.pill_tc.w, 16, 4, tc_bg);
+                    fb.draw_str_centered(
+                        cb.pill_tc.x,
+                        fy + 7,
+                        cb.pill_tc.w,
+                        tc_lbl,
+                        color::WHITE,
+                        None,
+                    );
+                }
+
+                // Console drawer toggle button
+                if cb.btn_console.x + cb.btn_console.w <= fx + fw - 4 {
+                    let con_bg = if self.build_console.visible {
+                        pal.accent
+                    } else {
+                        btn_idle
+                    };
+                    let con_fg = if self.build_console.visible {
+                        color::WHITE
+                    } else {
+                        pal.text_primary
+                    };
+                    fb.fill_rounded_rect(cb.btn_console.x, fy + 3, cb.btn_console.w, 16, 4, con_bg);
+                    fb.draw_rounded_rect_outline(
+                        cb.btn_console.x,
+                        fy + 3,
+                        cb.btn_console.w,
+                        16,
+                        4,
+                        pal.win_border,
+                    );
+                    let con_lbl = if cb.btn_console.w >= 48 {
+                        "Console"
+                    } else {
+                        "Out"
+                    };
+                    fb.draw_str_centered(
+                        cb.btn_console.x,
+                        fy + 7,
+                        cb.btn_console.w,
+                        con_lbl,
+                        con_fg,
+                        None,
+                    );
+                    if self.build_console.error_line.is_some() {
+                        fb.draw_circle_aa(
+                            (cb.btn_console.x + cb.btn_console.w - 4) as isize * 2,
+                            (fy + 6) as isize * 2,
+                            5,
+                            color::DOT_RED,
+                        );
+                    }
+                }
+
+                for &(btn_x, btn_w, lbl) in &[
+                    (cb.btn_dup.x, cb.btn_dup.w, "Dup"),
+                    (cb.btn_zoom_out.x, cb.btn_zoom_out.w, "A-"),
+                    (cb.btn_zoom_in.x, cb.btn_zoom_in.w, "A+"),
+                ] {
+                    if btn_x + btn_w <= fx + fw - 4 {
+                        fb.fill_rounded_rect(btn_x, fy + 3, btn_w, 16, 4, btn_idle);
+                        fb.draw_rounded_rect_outline(btn_x, fy + 3, btn_w, 16, 4, pal.win_border);
+                        fb.draw_str_centered(btn_x, fy + 7, btn_w, lbl, pal.text_primary, None);
+                    }
+                }
+
+                let tip_x = cb.end_x + 8;
+                let tip_w = (fx + fw).saturating_sub(tip_x + 8);
+                if tip_w >= 88 {
+                    fb.draw_str_clipped(
+                        tip_x,
+                        fy + 7,
+                        tip_w,
+                        i18n::tr("F5 Build & Run | Ctrl+/ Comment", "F5 编译运行 | Ctrl+/ 注释"),
+                        pal.text_muted,
+                        None,
+                    );
+                }
+            } else {
+                let mut px = fx + 8;
+                let pills: [(&str, usize); 9] = [
+                    ("B", 22),
+                    ("H1", 24),
+                    ("H2", 24),
+                    ("*", 22),
+                    ("[x]", 24),
+                    ("`", 22),
+                    ("Dup", 30),
+                    ("A-", 24),
+                    ("A+", 24),
+                ];
+                for (idx, &(lbl, pw_b)) in pills.iter().enumerate() {
+                    if px + pw_b > fx + fw - 6 {
+                        break;
+                    }
+                    fb.fill_rounded_rect(px, fy + 3, pw_b, 16, 4, btn_idle);
+                    fb.draw_rounded_rect_outline(px, fy + 3, pw_b, 16, 4, pal.win_border);
+                    if idx == 3 {
+                        fb.draw_circle_aa((px + pw_b / 2) as isize * 2, (fy + 11) as isize * 2, 5, pal.accent_bright);
+                    } else if idx == 4 {
+                        let cx2 = (px + pw_b / 2) as isize * 2;
+                        let cy2 = (fy + 11) as isize * 2;
+                        fb.draw_circle_aa(cx2, cy2, 10, pal.accent);
+                        fb.draw_line_aa((px + pw_b / 2 - 3) as i64, (fy + 11) as i64, (px + pw_b / 2 - 1) as i64, (fy + 13) as i64, 12, color::WHITE, 240);
+                        fb.draw_line_aa((px + pw_b / 2 - 1) as i64, (fy + 13) as i64, (px + pw_b / 2 + 3) as i64, (fy + 9) as i64, 12, color::WHITE, 240);
+                    } else {
+                        fb.draw_str_centered(px, fy + 7, pw_b, lbl, pal.text_primary, None);
+                    }
+                    px += pw_b + 4;
+                }
+                let tip_x = px + 6;
+                let tip_w = (fx + fw).saturating_sub(tip_x + 8);
+                if tip_w >= 88 {
+                    fb.draw_str_clipped(
+                        tip_x,
+                        fy + 7,
+                        tip_w,
+                        i18n::tr("Ctrl+O Open | Ctrl+G Line | Ctrl+/", "Ctrl+O 打开 | Ctrl+G 跳行 | Ctrl+/ 注释"),
+                        pal.text_muted,
+                        None,
+                    );
+                }
             }
         }
 
@@ -4845,7 +5724,21 @@ impl NotepadApp {
                     for (vis_i, row) in rows.iter().skip(skip).take(max_rows).enumerate() {
                         let abs_row = skip + vis_i;
                         let y = text_y + vis_i * line_step;
-                        if abs_row == cur_row && sel_range.is_none() {
+                        let is_err_line = self.build_console.error_line == Some(row.line_no);
+                        if is_err_line {
+                            let err_row_bg = if is_light {
+                                Color::rgb(255, 224, 226)
+                            } else {
+                                Color::rgb(82, 24, 30)
+                            };
+                            fb.fill_rect(
+                                ex + gutter_w + 1,
+                                y.saturating_sub(2),
+                                ew.saturating_sub(gutter_w + 10),
+                                line_step,
+                                err_row_bg,
+                            );
+                        } else if abs_row == cur_row && sel_range.is_none() {
                             fb.fill_rect(
                                 ex + gutter_w + 1,
                                 y.saturating_sub(2),
@@ -4856,12 +5749,22 @@ impl NotepadApp {
                         }
                         if gutter_w > 0 && row.is_first {
                             let ln_str = format!("{:>3}", row.line_no % 1000);
-                            let gcol = if row.line_no == active_line_no {
+                            let gcol = if is_err_line {
+                                Color::rgb(248, 86, 86)
+                            } else if row.line_no == active_line_no {
                                 pal.accent_bright
                             } else {
                                 pal.text_muted
                             };
                             let gy = y + line_step.saturating_sub(10) / 2;
+                            if is_err_line {
+                                fb.draw_circle_aa(
+                                    (ex + 4) as isize * 2,
+                                    (gy + 4) as isize * 2,
+                                    5,
+                                    color::DOT_RED,
+                                );
+                            }
                             fb.draw_str_clipped(ex + 5, gy, gutter_w.saturating_sub(8), &ln_str, gcol, None);
                         }
 
@@ -5006,6 +5909,141 @@ impl NotepadApp {
 
         // Bottom Status Bar
         let sb = compute_status_bar(ox, oy, cw, ch);
+
+        // Integrated Code Studio Build & Diagnostics Console Drawer
+        let console_h = self.console_drawer_height(ch);
+        if console_h > 0 {
+            let cy = sb.sy.saturating_sub(console_h);
+            let cx = ox + side_w;
+            let c_w = cw.saturating_sub(side_w);
+            let con_bg = if is_light {
+                Color::rgb(246, 248, 252)
+            } else {
+                Color::rgb(13, 17, 26)
+            };
+            let hdr_bg = if is_light {
+                Color::rgb(232, 236, 244)
+            } else {
+                Color::rgb(20, 26, 40)
+            };
+            fb.fill_rect(cx, cy, c_w, console_h, con_bg);
+            fb.fill_rect(cx, cy, c_w, 20, hdr_bg);
+            fb.draw_hline(cx, cy, c_w, pal.win_border_active);
+            fb.draw_hline(cx, cy + 19, c_w, pal.win_border);
+
+            let badge_w = (font::text_width(self.build_console.compiler_badge) + 10).min(104);
+            let badge_col = if self.build_console.compiler_badge == "TinyCC" {
+                Color::rgb(26, 128, 146)
+            } else {
+                Color::rgb(52, 98, 214)
+            };
+            fb.fill_rounded_rect(cx + 6, cy + 3, badge_w, 14, 4, badge_col);
+            fb.draw_str_centered(
+                cx + 6,
+                cy + 6,
+                badge_w,
+                self.build_console.compiler_badge,
+                color::WHITE,
+                None,
+            );
+            let mut hx = cx + 6 + badge_w + 6;
+            if let Some(code) = self.build_console.exit_code {
+                let exit_lbl = format!("EXIT {}", code);
+                let ew_b = (font::text_width(&exit_lbl) + 8).min(56);
+                let ecol = if code == 0 {
+                    Color::rgb(34, 168, 76)
+                } else {
+                    color::DOT_RED
+                };
+                fb.fill_rounded_rect(hx, cy + 3, ew_b, 14, 4, ecol);
+                fb.draw_str_centered(hx, cy + 6, ew_b, &exit_lbl, color::WHITE, None);
+                hx += ew_b + 6;
+            }
+
+            let close_x = cx + c_w.saturating_sub(22);
+            let clear_x = close_x.saturating_sub(42);
+            let mut right_bound = clear_x;
+            if let Some(err_ln) = self.build_console.error_line {
+                let jump_x = clear_x.saturating_sub(54);
+                let jlbl = format!("Jump L{}", err_ln);
+                fb.fill_rounded_rect(jump_x, cy + 3, 50, 14, 4, Color::rgb(198, 56, 62));
+                fb.draw_str_centered(jump_x, cy + 6, 50, &jlbl, color::WHITE, None);
+                right_bound = jump_x;
+            }
+            fb.fill_rounded_rect(clear_x, cy + 3, 38, 14, 4, btn_idle);
+            fb.draw_str_centered(clear_x, cy + 6, 38, "Clear", pal.text_primary, None);
+            fb.fill_rounded_rect(close_x, cy + 3, 18, 14, 4, Color::rgb(138, 54, 64));
+            fb.draw_str_centered(close_x, cy + 6, 18, "X", color::WHITE, None);
+
+            let tgt_max = right_bound.saturating_sub(hx + 8);
+            if tgt_max >= 28 && !self.build_console.last_build_target.is_empty() {
+                let leaf = self
+                    .build_console
+                    .last_build_target
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(self.build_console.last_build_target.as_str());
+                fb.draw_str_clipped(hx, cy + 6, tgt_max, leaf, pal.text_muted, None);
+            }
+
+            let body_y = cy + 22;
+            let max_vis = console_h.saturating_sub(24) / 12;
+            let text_max = c_w.saturating_sub(16);
+            if self.build_console.output_lines.is_empty() {
+                fb.draw_str_clipped(
+                    cx + 8,
+                    body_y + 2,
+                    text_max,
+                    i18n::tr(
+                        "Press Run (F5) to build & execute C/C++20 in Ring-3.",
+                        "按 Run (F5) 在 Ring-3 中编译并运行 C/C++20。",
+                    ),
+                    pal.text_muted,
+                    None,
+                );
+            } else {
+                let skip = self
+                    .build_console
+                    .scroll
+                    .min(self.build_console.output_lines.len().saturating_sub(1));
+                for (slot, line) in self
+                    .build_console
+                    .output_lines
+                    .iter()
+                    .skip(skip)
+                    .take(max_vis.max(1))
+                    .enumerate()
+                {
+                    let ry = body_y + slot * 12;
+                    let col = match parse_gcc_diagnostic_line(line.as_str()) {
+                        Some((_, _, true)) => {
+                            if is_light {
+                                Color::rgb(196, 32, 32)
+                            } else {
+                                Color::rgb(255, 118, 118)
+                            }
+                        }
+                        Some((_, _, false)) => {
+                            if is_light {
+                                Color::rgb(176, 108, 12)
+                            } else {
+                                Color::rgb(245, 184, 58)
+                            }
+                        }
+                        None if line.starts_with('[') && line.contains("OK") => {
+                            if is_light {
+                                Color::rgb(24, 132, 66)
+                            } else {
+                                Color::rgb(112, 224, 148)
+                            }
+                        }
+                        None => pal.text_primary,
+                    };
+                    fb.draw_str_clipped(cx + 8, ry + 1, text_max, line.as_str(), col, None);
+                }
+            }
+        }
+
         fb.fill_rect(ox, sb.sy, cw, NOTEPAD_STATUS_BAR_H, pal.title_inactive);
         fb.draw_hline(ox, sb.sy, cw, pal.win_border);
 
@@ -12435,7 +13473,7 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 110,
-                "WMOS v88.0.0",
+                "WMOS v89.0.0",
                 pal.text_muted,
                 None,
             );
@@ -13401,7 +14439,7 @@ impl SettingsApp {
                     fb.fill_rounded_rect(px, about_y, pw, 66, 8, card_bg);
                     fb.draw_rounded_rect_outline(px, about_y, pw, 66, 8, pal.win_border);
                     let l1 = format!(
-                        "WMOS v88.0.0 Unified OS | {}x{} ({})",
+                        "WMOS v89.0.0 Unified OS | {}x{} ({})",
                         fb.width(),
                         fb.height(),
                         fb.resolution_tier()
@@ -13745,7 +14783,7 @@ impl SettingsApp {
     }
 }
 
-/// Aggregated v88.0.0 Apple Sequoia Core Productivity Suite Pro self-test.
+/// Aggregated v89.0.0 Apple Sequoia Core Productivity Suite Pro self-test.
 /// Verifies CalculatorApp (fixed-point decimal, unary %, Sci sqrt, Prog hex, History tape),
 /// NotepadApp (Find & Replace + Markdown checklist toggle + Smart Enter),
 /// FilesApp (Name/Size/Type sorting + Quick Look toggle),
@@ -13925,7 +14963,7 @@ pub fn productivity_apps_v69_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v88.0.0 System Default Text Editor Pro (`NotepadApp`).
+/// Built-in verification for WMOS v89.0.0 System Default Text Editor Pro (`NotepadApp`).
 #[allow(dead_code)]
 pub fn text_editor_v70_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -14256,7 +15294,7 @@ pub fn text_editor_v70_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v88.0.0 Settings Gallery Pro, Display Toggles & App Focus UX Polish.
+/// Built-in verification for WMOS v89.0.0 Settings Gallery Pro, Display Toggles & App Focus UX Polish.
 #[allow(dead_code)]
 pub fn apps_v73_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -14534,7 +15572,7 @@ pub fn apps_v73_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v88.0.0 Suite SDF Icons, Finder PDF/Archive/AirDrop/Print
+/// Built-in verification for WMOS v89.0.0 Suite SDF Icons, Finder PDF/Archive/AirDrop/Print
 /// integration, Settings Pro panels (Audio Mixer, Disk Utility, Time Machine, Hot Corners,
 /// live Auth accounts), and dynamic per-app macOS Menu Bar metadata.
 #[allow(dead_code)]
@@ -14839,6 +15877,223 @@ pub fn apps_integration_v74_selftest() -> bool {
 
     crate::serial_println!(
         "[wmos] apps_integration_v74 selftest ok finder_archive_pdf=ok settings_tabs=ok suite_icons=ok"
+    );
+    true
+}
+
+/// Deterministic self-test for WMOS v89.0.0 Native C/C++20 Code Studio:
+/// verifies `.cpp`/`.cc`/`.cxx`/`.hpp`/`.hh`/`.hxx`/`.C`/`.c` language detection,
+/// C++20 syntax token classification, `parse_gcc_diagnostic_line` error/warning/reject cases,
+/// `CodeBuildConsole` state transitions, cursor error jump, and Light/Dark offscreen rendering.
+#[allow(dead_code)]
+pub fn code_studio_v89_selftest() -> bool {
+    use crate::boot_info::FramebufferInfo;
+
+    // 1. Language detection & status badges for C++20 and C extensions
+    let lang_ok = EditorLang::from_filename("/home/wmos/Code/main.cpp") == EditorLang::Cpp
+        && EditorLang::from_filename("algo.cc") == EditorLang::Cpp
+        && EditorLang::from_filename("vec.cxx") == EditorLang::Cpp
+        && EditorLang::from_filename("math.hpp") == EditorLang::Cpp
+        && EditorLang::from_filename("defs.hh") == EditorLang::Cpp
+        && EditorLang::from_filename("types.hxx") == EditorLang::Cpp
+        && EditorLang::from_filename("legacy.C") == EditorLang::Cpp
+        && EditorLang::from_filename("driver.c") == EditorLang::C
+        && EditorLang::from_filename("api.h") == EditorLang::C
+        && EditorLang::Cpp.label() == "C++20"
+        && EditorLang::Cpp.short_badge() == "C++"
+        && EditorLang::C.label() == "C"
+        && EditorLang::Cpp.is_c_or_cpp()
+        && EditorLang::C.is_c_or_cpp()
+        && !EditorLang::Markdown.is_c_or_cpp()
+        && is_supported_text_file("main.cpp")
+        && is_supported_text_file("engine.hpp")
+        && is_supported_text_file("worker.cxx");
+    if !lang_ok {
+        crate::serial_println!("[wmos] code_studio_v89 selftest fail: lang");
+        return false;
+    }
+
+    // 2. C++20 syntax token classification (preprocessor, keywords, comments, strings, char, numbers)
+    let inc_line = "#include <iostream> // std io";
+    let inc_tok = classify_syntax_line(inc_line, EditorLang::Cpp);
+    let inc_ok = inc_tok.len() == inc_line.len()
+        && inc_tok[0] == SyntaxTokenKind::Keyword
+        && inc_tok[7] == SyntaxTokenKind::Keyword
+        && inc_tok[9] == SyntaxTokenKind::StringLit
+        && inc_tok[18] == SyntaxTokenKind::StringLit
+        && inc_tok[20] == SyntaxTokenKind::Comment
+        && inc_tok[inc_line.len() - 1] == SyntaxTokenKind::Comment;
+
+    let kw_line = "template <typename T> concept Addable = requires(T a) { co_return nullptr; };";
+    let kw_tok = classify_syntax_line(kw_line, EditorLang::Cpp);
+    let kw_ok = kw_tok.len() == kw_line.len()
+        && kw_tok[0] == SyntaxTokenKind::Keyword
+        && kw_tok[10] == SyntaxTokenKind::Keyword
+        && kw_tok[22] == SyntaxTokenKind::Keyword
+        && kw_tok[40] == SyntaxTokenKind::Keyword
+        && kw_tok[56] == SyntaxTokenKind::Keyword
+        && kw_tok[66] == SyntaxTokenKind::Keyword;
+
+    let num_line = "constexpr auto n = 1'000; /* block */ const char* s = \"hi\"; char c = 'x';";
+    let num_tok = classify_syntax_line(num_line, EditorLang::Cpp);
+    let num_ok = num_tok.len() == num_line.len()
+        && num_tok[0] == SyntaxTokenKind::Keyword
+        && num_tok[10] == SyntaxTokenKind::Keyword
+        && num_tok[19] == SyntaxTokenKind::Number
+        && num_tok[20] == SyntaxTokenKind::Number
+        && num_tok[23] == SyntaxTokenKind::Number
+        && num_tok[26] == SyntaxTokenKind::Comment
+        && num_tok[36] == SyntaxTokenKind::Comment
+        && num_tok[54] == SyntaxTokenKind::StringLit
+        && num_tok[57] == SyntaxTokenKind::StringLit
+        && num_tok[69] == SyntaxTokenKind::StringLit
+        && num_tok[71] == SyntaxTokenKind::StringLit;
+
+    let ns_line = "namespace app { std::vector<std::string> v; std::unique_ptr<int> p; }";
+    let ns_tok = classify_syntax_line(ns_line, EditorLang::Cpp);
+    let ns_ok = ns_tok.len() == ns_line.len()
+        && ns_tok[0] == SyntaxTokenKind::Keyword
+        && ns_tok[16] == SyntaxTokenKind::Keyword
+        && ns_tok[21] == SyntaxTokenKind::Keyword
+        && ns_tok[33] == SyntaxTokenKind::Keyword
+        && ns_tok[49] == SyntaxTokenKind::Keyword;
+
+    let cpp20_syntax_ok = inc_ok && kw_ok && num_ok && ns_ok;
+    if !cpp20_syntax_ok {
+        crate::serial_println!(
+            "[wmos] code_studio_v89 selftest fail: cpp20_syntax inc={} kw={} num={} ns={}",
+            inc_ok, kw_ok, num_ok, ns_ok
+        );
+        return false;
+    }
+
+    // 3. GCC / G++ / TinyCC diagnostic parser verification
+    let diag_ok = parse_gcc_diagnostic_line("main.cpp:14:9: error: expected ';' before '}' token")
+        == Some((14, 9, true))
+        && parse_gcc_diagnostic_line(
+            "/home/wmos/Code/foo.c:7:3: warning: unused variable 'x' [-Wunused-variable]",
+        ) == Some((7, 3, false))
+        && parse_gcc_diagnostic_line(
+            "/tmp/scratch.cpp:22:15: fatal error: iostream: No such file or directory",
+        ) == Some((22, 15, true))
+        && parse_gcc_diagnostic_line("foo.c:12: error: undeclared identifier")
+            == Some((12, 1, true))
+        && parse_gcc_diagnostic_line("Hello from WMOS C++20!").is_none()
+        && parse_gcc_diagnostic_line("main.cpp:14:9: note: suggested alternative").is_none()
+        && parse_gcc_diagnostic_line("In file included from main.cpp:1:").is_none()
+        && parse_gcc_diagnostic_line("main.cpp: In function 'int main()':").is_none()
+        && parse_gcc_diagnostic_line("main.cpp:0:5: error: invalid line").is_none()
+        && parse_gcc_diagnostic_line("14:9: error: missing filename").is_none();
+    if !diag_ok {
+        crate::serial_println!("[wmos] code_studio_v89 selftest fail: diag_parse");
+        return false;
+    }
+
+    // 4. CodeBuildConsole state transitions, cursor error jump, and offscreen Dark/Light smoke render
+    let mut con = CodeBuildConsole::new();
+    let init_ok = !con.visible
+        && con.exit_code.is_none()
+        && con.error_line.is_none()
+        && con.output_lines.is_empty();
+
+    con.set_result(
+        "GNU G++ 13.3",
+        String::from("/tmp/demo.cpp"),
+        1,
+        alloc::vec![
+            String::from("/tmp/demo.cpp:2:5: warning: unused variable 'y'"),
+            String::from("/tmp/demo.cpp:3:12: error: expected ';' before '}'"),
+        ],
+    );
+    let err_state_ok = con.visible
+        && con.compiler_badge == "GNU G++ 13.3"
+        && con.exit_code == Some(1)
+        && con.error_line == Some(3)
+        && con.error_col == Some(12)
+        && con.last_build_target == "/tmp/demo.cpp"
+        && con.output_lines.len() == 2;
+
+    con.set_result(
+        "GNU GCC 13.3",
+        String::from("/tmp/demo.c"),
+        0,
+        alloc::vec![String::from("42"), String::from("[GNU GCC 13.3 OK — exit=0]")],
+    );
+    let ok_state_ok = con.visible
+        && con.compiler_badge == "GNU GCC 13.3"
+        && con.exit_code == Some(0)
+        && con.error_line.is_none();
+
+    con.toggle_visible();
+    let hide_ok = !con.visible;
+    con.toggle_visible();
+    let show_ok = con.visible;
+    con.clear();
+    let clear_ok = con.output_lines.is_empty() && con.exit_code.is_none() && con.error_line.is_none();
+
+    let mut app = NotepadApp::new();
+    app.filename = String::from("tmp/demo.cpp");
+    app.read_only = false;
+    app.text = String::from("#include <iostream>\nint main() {\n    auto x = 42;\n    return 0;\n}");
+    app.build_console.set_result(
+        "GNU G++ 13.3",
+        String::from("/tmp/demo.cpp"),
+        1,
+        alloc::vec![String::from("tmp/demo.cpp:3:10: error: test diagnostic")],
+    );
+    let jumped = app.jump_to_line_col(3, 10);
+    let (j_ln, j_col) = cursor_line_col(app.text.as_str(), app.cursor_pos);
+    let jump_ok = jumped && j_ln == 3 && j_col == 10 && app.is_code_buildable();
+
+    let fw = 520usize;
+    let fh = 360usize;
+    let mut vram = alloc::vec![0u32; fw * fh];
+    let fb_info = FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: fw,
+        height: fh,
+        pitch: fw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(fb_info);
+    let win = Window {
+        x: 8,
+        y: 8,
+        w: 500,
+        h: 340,
+        title: "TextEdit",
+        active: true,
+    };
+    app.render_themed(&mut fb, &win, true, Theme::Dark.palette());
+    let px_dark = fb.get_pixel_raw(200, 290);
+    app.render_themed(&mut fb, &win, true, Theme::Light.palette());
+    let px_light = fb.get_pixel_raw(200, 290);
+    let render_ok = px_dark != px_light;
+
+    let console_ok = init_ok
+        && err_state_ok
+        && ok_state_ok
+        && hide_ok
+        && show_ok
+        && clear_ok
+        && jump_ok
+        && render_ok;
+    if !console_ok {
+        crate::serial_println!(
+            "[wmos] code_studio_v89 selftest fail: console init={} err={} ok={} tog={}/{} clr={} jmp={} rnd={}",
+            init_ok, err_state_ok, ok_state_ok, hide_ok, show_ok, clear_ok, jump_ok, render_ok
+        );
+        return false;
+    }
+
+    crate::serial_println!(
+        "[wmos] code_studio_v89 selftest ok lang=ok cpp20_syntax=ok diag_parse=ok console=ok"
     );
     true
 }

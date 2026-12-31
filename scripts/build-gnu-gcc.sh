@@ -124,7 +124,11 @@ verify_x64_v1_static_elf() {
         | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' || true)"
 
     local bad_insns=""
-    if [[ "${base_name}" == "smoke.elf" || "${base_name}" == "cpp20_smoke.elf" || "${base_name}" == "mix_smoke.elf" ]]; then
+    if [[ "${base_name}" == "smoke.elf" \
+       || "${base_name}" == "cpp20_smoke.elf" \
+       || "${base_name}" == "mix_smoke.elf" \
+       || "${base_name}" == "pthread_c11_smoke.elf" \
+       || "${base_name}" == "pthread_cpp20_smoke.elf" ]]; then
         # Programs compiled BY WMOS GNU GCC/G++ must contain ZERO non-x86-64-v1 instructions.
         bad_insns="$(printf '%s\n' "${raw_bad}" | grep -v '^$' | sort | uniq -c | head -n 20 || true)"
     else
@@ -677,6 +681,188 @@ if [[ "${MIX_SMOKE_OUT}" != "${EXPECTED_MIX}" ]]; then
 fi
 echo "[wmos-gcc] Host mixed C11+C++20 smoke-test PASS"
 
+# Stage and verify multithreaded C11 pthread example on host
+cat > "${STAGE_DIR}/examples/pthread_c11.c" <<'PTHREADCEOF'
+#if !defined(__GNUC__) || defined(__TINYC__)
+#error "Expected real GNU GCC compiler"
+#endif
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+
+typedef struct {
+    int start;
+    int end;
+    int *total;
+    pthread_mutex_t *mu;
+} worker_arg_t;
+
+static void *worker_fn(void *arg) {
+    worker_arg_t *w = (worker_arg_t *)arg;
+    for (int i = w->start; i <= w->end; ++i) {
+        pthread_mutex_lock(w->mu);
+        *(w->total) += i;
+        pthread_mutex_unlock(w->mu);
+    }
+    return NULL;
+}
+
+int main(void) {
+    int total = 0;
+    pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    pthread_t tids[2];
+    worker_arg_t args[2] = {
+        { 1, 50, &total, &mu },
+        { 51, 100, &total, &mu },
+    };
+
+    for (int i = 0; i < 2; ++i) {
+        if (pthread_create(&tids[i], NULL, worker_fn, &args[i]) != 0) {
+            return 1;
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (pthread_join(tids[i], NULL) != 0) {
+            return 2;
+        }
+    }
+    (void)pthread_mutex_destroy(&mu);
+
+    printf("WMOS_GNU_PTHREAD_C11_OK threads=2 total=%d\n", total);
+    return (total == 5050) ? 0 : 1;
+}
+PTHREADCEOF
+
+echo "[wmos-gcc] Running mandatory host C11 pthread smoke-test..."
+env -i PATH="${STAGE_DIR}/bin" TMPDIR="${SMOKE_DIR}" \
+    "${STAGE_DIR}/bin/gcc" \
+    --sysroot="${STAGE_DIR}" \
+    -static -O2 -Wall -Wextra -std=gnu11 -pthread \
+    "${STAGE_DIR}/examples/pthread_c11.c" -o "${SMOKE_DIR}/pthread_c11_smoke.elf"
+
+verify_x64_v1_static_elf "${SMOKE_DIR}/pthread_c11_smoke.elf"
+
+PTHREAD_C11_SMOKE_OUT="$("${SMOKE_DIR}/pthread_c11_smoke.elf")"
+EXPECTED_PTHREAD_C11="WMOS_GNU_PTHREAD_C11_OK threads=2 total=5050"
+echo "[wmos-gcc] Pthread C11 smoke output: ${PTHREAD_C11_SMOKE_OUT}"
+if [[ "${PTHREAD_C11_SMOKE_OUT}" != "${EXPECTED_PTHREAD_C11}" ]]; then
+    echo "ERROR: pthread C11 smoke test output mismatch" >&2
+    echo "  expected: ${EXPECTED_PTHREAD_C11}" >&2
+    echo "  actual:   ${PTHREAD_C11_SMOKE_OUT}" >&2
+    exit 1
+fi
+echo "[wmos-gcc] Host C11 pthread smoke-test PASS"
+
+# Stage and verify multithreaded C++20 std::thread/mutex/condition_variable/thread_local example on host
+cat > "${STAGE_DIR}/examples/pthread_cpp20.cpp" <<'PTHREADCPPEOF'
+#if !defined(__cplusplus) || !defined(__GNUC__)
+#error "Expected real GNU G++ compiler"
+#endif
+#include <atomic>
+#include <condition_variable>
+#include <iostream>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+thread_local int tls_worker_id = 0;
+
+__attribute__((noinline)) static int read_tls_worker_id() {
+    return tls_worker_id;
+}
+
+int main() {
+    constexpr int kWorkers = 4;
+    constexpr int kIters = 10000;
+
+    std::mutex cv_mu;
+    std::condition_variable cv;
+    bool start_go = false;
+    std::atomic<int> ready_count{0};
+    std::atomic<int> cv_woken{0};
+
+    std::mutex sum_mu;
+    int shared_sum = 0;
+    std::vector<int> results(static_cast<std::size_t>(kWorkers), 0);
+
+    std::vector<std::thread> workers;
+    workers.reserve(static_cast<std::size_t>(kWorkers));
+    for (int id = 1; id <= kWorkers; ++id) {
+        workers.emplace_back([&, id]() {
+            tls_worker_id = id;
+            {
+                std::unique_lock<std::mutex> lk(cv_mu);
+                ready_count.fetch_add(1, std::memory_order_release);
+                cv.wait(lk, [&]() { return start_go; });
+            }
+            cv_woken.fetch_add(1, std::memory_order_relaxed);
+
+            for (int step = 0; step < kIters; ++step) {
+                {
+                    std::lock_guard<std::mutex> guard(sum_mu);
+                    ++shared_sum;
+                }
+                if (step == 4999) {
+                    std::this_thread::yield();
+                }
+            }
+
+            results[static_cast<std::size_t>(id - 1)] = read_tls_worker_id();
+        });
+    }
+
+    while (ready_count.load(std::memory_order_acquire) < kWorkers) {
+        std::this_thread::yield();
+    }
+    {
+        std::lock_guard<std::mutex> lk(cv_mu);
+        start_go = true;
+    }
+    cv.notify_all();
+
+    for (auto& t : workers) {
+        t.join();
+    }
+
+    bool tls_ok = (results.size() == static_cast<std::size_t>(kWorkers));
+    for (int i = 0; i < kWorkers; ++i) {
+        if (results[static_cast<std::size_t>(i)] != i + 1) {
+            tls_ok = false;
+        }
+    }
+    bool cv_ok = (cv_woken.load(std::memory_order_relaxed) == kWorkers) && start_go;
+
+    std::cout << "WMOS_GNU_PTHREAD_CPP20_OK threads=" << kWorkers
+              << " sum=" << shared_sum
+              << " cv=" << (cv_ok ? "ok" : "fail")
+              << " tls=" << results[0] << ',' << results[1]
+              << ',' << results[2] << ',' << results[3] << '\n';
+
+    bool ok = (shared_sum == kWorkers * kIters) && cv_ok && tls_ok;
+    return ok ? 0 : 1;
+}
+PTHREADCPPEOF
+
+echo "[wmos-gcc] Running mandatory host C++20 pthread/std::thread smoke-test..."
+env -i PATH="${STAGE_DIR}/bin" TMPDIR="${SMOKE_DIR}" \
+    "${STAGE_DIR}/bin/g++" \
+    --sysroot="${STAGE_DIR}" \
+    -static -O2 -Wall -Wextra -std=c++20 -pthread \
+    "${STAGE_DIR}/examples/pthread_cpp20.cpp" -o "${SMOKE_DIR}/pthread_cpp20_smoke.elf"
+
+verify_x64_v1_static_elf "${SMOKE_DIR}/pthread_cpp20_smoke.elf"
+
+PTHREAD_CPP20_SMOKE_OUT="$("${SMOKE_DIR}/pthread_cpp20_smoke.elf")"
+EXPECTED_PTHREAD_CPP20="WMOS_GNU_PTHREAD_CPP20_OK threads=4 sum=40000 cv=ok tls=1,2,3,4"
+echo "[wmos-gcc] Pthread C++20 smoke output: ${PTHREAD_CPP20_SMOKE_OUT}"
+if [[ "${PTHREAD_CPP20_SMOKE_OUT}" != "${EXPECTED_PTHREAD_CPP20}" ]]; then
+    echo "ERROR: pthread C++20 smoke test output mismatch" >&2
+    echo "  expected: ${EXPECTED_PTHREAD_CPP20}" >&2
+    echo "  actual:   ${PTHREAD_CPP20_SMOKE_OUT}" >&2
+    exit 1
+fi
+echo "[wmos-gcc] Host C++20 pthread/std::thread smoke-test PASS"
+
 # ==============================================================================
 # Stage 6: Write Manifest & Build FAT32 Disk Image (WMOSGCC) + Tarball
 # ==============================================================================
@@ -698,6 +884,8 @@ MANIFEST_PATH="${STAGE_DIR}/WMOS_GCC_MANIFEST.txt"
     echo "C11 Smoke:    ${SMOKE_OUT}"
     echo "C++20 Smoke:  ${CPP20_SMOKE_OUT}"
     echo "Mix Smoke:    ${MIX_SMOKE_OUT}"
+    echo "Pthread C11:  ${PTHREAD_C11_SMOKE_OUT}"
+    echo "Pthread C++20: ${PTHREAD_CPP20_SMOKE_OUT}"
     echo "Staged Size:  $(du -sh "${STAGE_DIR}" | awk '{print $1}')"
     echo "Staged Files: $(find "${STAGE_DIR}" -type f | wc -l | tr -d ' ')"
     echo ""
@@ -780,6 +968,8 @@ for fat_check in \
     "::/include/wmos.h" \
     "::/examples/gnu11_demo.c" \
     "::/examples/cpp20_demo.cpp" \
+    "::/examples/pthread_c11.c" \
+    "::/examples/pthread_cpp20.cpp" \
     "::/examples/mix_proj/Makefile" \
     "::/examples/mix_proj/math_ops.c" \
     "::/examples/mix_proj/main.cpp" \

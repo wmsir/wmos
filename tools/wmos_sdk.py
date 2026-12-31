@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-WMOS v88.0.0 Cross-Platform Commercial Developer SDK CLI (`tools/wmos_sdk.py`).
+WMOS v89.0.0 Cross-Platform Commercial Developer SDK CLI (`tools/wmos_sdk.py`).
 
 Pure Python 3 standard-library developer toolchain supporting:
   - `init <app_name> [--runtime elf|wasm] [--out <dir>]`:
         Scaffolds a WMOS GUI/Wasm app (`wmos.toml`, `main.c` using `<wmos_ui.h>`, `Makefile`).
-  - `build <dir> [--compiler auto|gcc|g++|tcc]`:
+  - `build <dir> [--compiler auto|gcc|g++|tcc] [--pthread]`:
         Builds an x86_64 static ELF64 (GNU GCC x86-64-v1 / GNU G++ C++20 for
-        `.cpp`/`.cc`/`.cxx` entries / TinyCC / fallback) or WebAssembly 1.0 payload.
+        `.cpp`/`.cc`/`.cxx` entries, with optional `--pthread` forwarding to GNU
+        `gcc`/`g++` / TinyCC / fallback) or WebAssembly 1.0 payload.
   - `pack <dir> --out <file.wapp>`:
         Bundles manifest + payload into the exact `WMOSWAPP` (`WMOS-WAPP1`) binary format
         matching `kernel/src/pkg/wapp.rs` with pure-Python RFC 8032 Ed25519 signing.
@@ -16,11 +17,12 @@ Pure Python 3 standard-library developer toolchain supporting:
         RFC 8032 Ed25519 signature, manifest fields, and payload magic (`\\x7fELF` / `\\x00asm`).
   - `info`:
         Displays WMOS SDK version, package spec, developer public key, GNU GCC/G++ C++20
-        toolchain support (`x86_64-wmos-gcc`, `x86_64-wmos-g++`, `cc1plus`, `libstdc++.a`,
-        `wmos-gnu-gcc.img` `/opt/gcc`), and detected compilers.
+        and POSIX `-pthread` toolchain support (`x86_64-wmos-gcc`, `x86_64-wmos-g++`,
+        `cc1plus`, `libstdc++.a`, `wmos-gnu-gcc.img` `/opt/gcc`), Code Studio live run,
+        16 MiB multi-group `/ext4` persistence, and detected compilers.
   - `--self-test`:
         Runs RFC 8032 Ed25519 TV1/TV2 checks plus end-to-end `init` -> `build` -> `pack` ->
-        `verify` PASS and 1-byte tamper REJECT tests for C, C++20, and Wasm in an isolated temp dir.
+        `verify` PASS and 1-byte tamper REJECT tests for C, C++20, `-pthread`, and Wasm in an isolated temp dir.
 """
 
 from __future__ import annotations
@@ -39,7 +41,7 @@ import tempfile
 from typing import Dict, List, Optional, Tuple
 
 
-SDK_VERSION = "88.0.0"
+SDK_VERSION = "89.0.0"
 CPP_SOURCE_EXTENSIONS = frozenset({".cpp", ".cc", ".cxx", ".c++"})
 WAPP_MAGIC = b"WMOSWAPP"
 WAPP_DOMAIN = b"WMOS-WAPP1:"
@@ -733,7 +735,11 @@ def _find_tcc_compiler() -> Optional[str]:
     return found
 
 
-def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, object]:
+def cmd_build(
+    project_dir: pathlib.Path,
+    compiler: str = "auto",
+    pthread: bool = False,
+) -> Dict[str, object]:
     if compiler not in ("auto", "gcc", "g++", "tcc"):
         raise ValueError(f"Unsupported compiler '{compiler}' (expected auto, gcc, g++, or tcc)")
 
@@ -768,6 +774,7 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
             "id": app_id,
             "runtime": "wasm",
             "compiler": compiler,
+            "pthread": pthread,
             "mode": mode,
             "output": str(out_bin),
             "bytes": out_bin.stat().st_size,
@@ -786,8 +793,22 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
     sdk_ready = entry_src.exists() and sdk_inc.exists() and sdk_crt0.exists() and sdk_lib.exists()
 
     def _try_gnu_gcc(cc_bin: str) -> bool:
-        proc = subprocess.run(
-            [
+        if pthread:
+            cmd = [
+                cc_bin,
+                "-std=gnu11",
+                "-O2",
+                *X86_64_V1_BASELINE_FLAGS,
+                "-fno-pie",
+                "-no-pie",
+                "-static",
+                "-pthread",
+            ]
+            if sdk_inc.exists():
+                cmd.extend(["-idirafter", str(sdk_inc)])
+            cmd.extend([str(entry_src), "-o", str(out_bin)])
+        else:
+            cmd = [
                 cc_bin,
                 "-std=c99",
                 "-O2",
@@ -804,7 +825,9 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
                 str(sdk_lib),
                 "-o",
                 str(out_bin),
-            ],
+            ]
+        proc = subprocess.run(
+            cmd,
             capture_output=True,
             text=True,
             check=False,
@@ -821,6 +844,8 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
             "-no-pie",
             "-static",
         ]
+        if pthread:
+            cmd.append("-pthread")
         if sdk_inc.exists():
             cmd.extend(["-idirafter", str(sdk_inc)])
         cmd.extend([str(entry_src), "-o", str(out_bin)])
@@ -857,13 +882,13 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
         if gxx_cc and _try_gnu_gxx(gxx_cc):
             mode = f"gnu-g++:{pathlib.Path(gxx_cc).name}"
             syntax_checked = True
-    elif sdk_ready:
+    elif sdk_ready or (pthread and entry_src.exists()):
         if compiler == "gcc":
             gcc_cc = _find_gnu_gcc_compiler(musl_only=False)
             if gcc_cc and _try_gnu_gcc(gcc_cc):
                 mode = f"gnu-gcc:{pathlib.Path(gcc_cc).name}"
                 syntax_checked = True
-        elif compiler == "tcc":
+        elif compiler == "tcc" and sdk_ready:
             tcc_cc = _find_tcc_compiler()
             if tcc_cc and _try_tcc(tcc_cc):
                 mode = f"tcc:{pathlib.Path(tcc_cc).name}"
@@ -874,7 +899,7 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
             if gcc_cc and _try_gnu_gcc(gcc_cc):
                 mode = f"gnu-gcc:{pathlib.Path(gcc_cc).name}"
                 syntax_checked = True
-            else:
+            elif sdk_ready and not pthread:
                 tcc_cc = _find_tcc_compiler()
                 if tcc_cc and _try_tcc(tcc_cc):
                     mode = f"tcc:{pathlib.Path(tcc_cc).name}"
@@ -885,6 +910,8 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
             host_cxx = shutil.which("g++") or shutil.which("clang++")
             if host_cxx and entry_src.exists():
                 chk_cmd = [host_cxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Wextra"]
+                if pthread:
+                    chk_cmd.append("-pthread")
                 if pathlib.Path(host_cxx).stem.lower().endswith("g++"):
                     chk_cmd.extend(X86_64_V1_BASELINE_FLAGS)
                 if sdk_inc.exists():
@@ -900,15 +927,18 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
                     raise RuntimeError(f"C++20 syntax check failed for {entry_src}:\n{chk.stderr}")
                 syntax_checked = True
         else:
-            # Validate C99 syntax against <wmos_ui.h> when a host GCC/Clang is installed.
+            # Validate C99/GNU11 syntax against <wmos_ui.h> when a host GCC/Clang is installed.
             host_cc = shutil.which("gcc") or shutil.which("clang")
             if host_cc and entry_src.exists() and sdk_inc.exists():
                 inc_flags = (
                     ["-idirafter", str(sdk_inc), "-Wno-pointer-to-int-cast"]
-                    if sys.platform == "win32"
+                    if sys.platform == "win32" or pthread
                     else [f"-I{sdk_inc}"]
                 )
-                chk_cmd = [host_cc, "-std=c99", "-fsyntax-only", "-Wall", "-Wextra"]
+                c_std = "-std=gnu11" if pthread else "-std=c99"
+                chk_cmd = [host_cc, c_std, "-fsyntax-only", "-Wall", "-Wextra"]
+                if pthread:
+                    chk_cmd.append("-pthread")
                 if pathlib.Path(host_cc).stem.lower().endswith("gcc"):
                     chk_cmd.extend(X86_64_V1_BASELINE_FLAGS)
                 chk_cmd.extend([*inc_flags, str(entry_src)])
@@ -919,7 +949,7 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
                     check=False,
                 )
                 if chk.returncode != 0:
-                    raise RuntimeError(f"C99 syntax check failed for {entry_src}:\n{chk.stderr}")
+                    raise RuntimeError(f"C syntax check failed for {entry_src}:\n{chk.stderr}")
                 syntax_checked = True
         out_bin.write_bytes(build_minimal_elf64_x86_64())
 
@@ -929,6 +959,7 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
         "runtime": "elf",
         "language": "cpp" if is_cpp else "c",
         "compiler": compiler,
+        "pthread": pthread,
         "mode": mode,
         "syntax_checked": syntax_checked,
         "output": str(out_bin),
@@ -1023,6 +1054,14 @@ def cmd_info() -> Dict[str, object]:
             "cpp_compiler_backend": "cc1plus",
             "cpp_stdlib": "libstdc++.a",
             "cpp_exceptions_rtti": True,
+            "pthread_support": True,
+            "pthread_flag": "--pthread",
+            "pthread_examples": [
+                "/opt/gcc/examples/pthread_c11.c",
+                "/opt/gcc/examples/pthread_cpp20.cpp",
+            ],
+            "code_studio_live_run": True,
+            "ext4_persistence_mib": 16,
             "baseline_isa": "x86-64-v1",
             "detected_musl_gcc": musl_gcc,
             "detected_gnu_gcc": gnu_gcc,
@@ -1091,7 +1130,7 @@ def run_self_test() -> bool:
         assert build_tcc_res["compiler"] == "tcc" and pathlib.Path(str(build_tcc_res["output"])).exists()
 
         info_res = cmd_info()
-        assert info_res["version"] == "88.0.0"
+        assert info_res["version"] == "89.0.0"
         gcc_meta = info_res["gnu_gcc_toolchain"]
         assert "g++" in gcc_meta["supported_compilers"]  # type: ignore[operator,index]
         assert gcc_meta["cross_wrapper"] == "x86_64-wmos-gcc"  # type: ignore[index]
@@ -1099,6 +1138,10 @@ def run_self_test() -> bool:
         assert gcc_meta["aarch64_cxx_wrapper"] == "aarch64-wmos-g++"  # type: ignore[index]
         assert gcc_meta["cpp_compiler_backend"] == "cc1plus"  # type: ignore[index]
         assert gcc_meta["cpp_stdlib"] == "libstdc++.a"  # type: ignore[index]
+        assert gcc_meta["pthread_support"] is True  # type: ignore[index]
+        assert gcc_meta["pthread_flag"] == "--pthread"  # type: ignore[index]
+        assert gcc_meta["code_studio_live_run"] is True  # type: ignore[index]
+        assert gcc_meta["ext4_persistence_mib"] == 16  # type: ignore[index]
         assert gcc_meta["on_device_prefix"] == "/opt/gcc"  # type: ignore[index]
         assert gcc_meta["on_device_disk_image"] == "dist/wmos-gnu-gcc.img"  # type: ignore[index]
 
@@ -1129,7 +1172,11 @@ def run_self_test() -> bool:
         cpp_gcc = cmd_build(cpp_proj, compiler="gcc")
         assert cpp_gcc["language"] == "cpp" and pathlib.Path(str(cpp_gcc["output"])).exists()
         cpp_gxx = cmd_build(cpp_proj, compiler="g++")
-        assert cpp_gxx["compiler"] == "g++" and cpp_gxx["language"] == "cpp"
+        assert cpp_gxx["compiler"] == "g++" and cpp_gxx["language"] == "cpp" and cpp_gxx["pthread"] is False
+        cpp_gxx_pt = cmd_build(cpp_proj, compiler="g++", pthread=True)
+        assert cpp_gxx_pt["compiler"] == "g++" and cpp_gxx_pt["language"] == "cpp" and cpp_gxx_pt["pthread"] is True
+        c_gcc_pt = cmd_build(elf_proj, compiler="gcc", pthread=True)
+        assert c_gcc_pt["compiler"] == "gcc" and c_gcc_pt["language"] == "c" and c_gcc_pt["pthread"] is True
         assert _is_cpp_source(pathlib.Path("app.cc")) and _is_cpp_source(pathlib.Path("app.cxx"))
 
         wapp_cpp = root / "hello_cpp20.wapp"
@@ -1189,7 +1236,7 @@ def run_self_test() -> bool:
     print(
         f"[wmos_sdk] self-test PASS "
         f"(ed25519_tv1_tv2=ok, elf_wapp={init_res['id']}:{pack_res['sig_prefix']}, "
-        f"wasm_wapp=ok, tamper_rejected=ok, syntax_checked={build_res['syntax_checked']})"
+        f"wasm_wapp=ok, pthread=ok, tamper_rejected=ok, syntax_checked={build_res['syntax_checked']})"
     )
     return True
 
@@ -1235,6 +1282,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         default="auto",
         help="C/C++ compiler backend for ELF64 builds (default: auto)",
     )
+    p_build.add_argument(
+        "--pthread",
+        action="store_true",
+        help="Forward -pthread to GNU gcc/g++ for POSIX threads and C++20 std::thread builds",
+    )
 
     p_pack = sub.add_parser("pack", help="Sign and package a WMOS project into a .wapp bundle")
     p_pack.add_argument("dir", help="Path to project directory containing wmos.toml")
@@ -1259,7 +1311,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.command == "build":
-        res = cmd_build(pathlib.Path(args.dir), compiler=args.compiler)
+        res = cmd_build(pathlib.Path(args.dir), compiler=args.compiler, pthread=args.pthread)
         print(json.dumps(res, indent=2))
         return 0
 

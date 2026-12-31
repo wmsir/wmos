@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-WMOS v88.0.0 Official GNU GCC / G++ Cross-Compilation & Toolchain CLI
+WMOS v89.0.0 Official GNU GCC / G++ Cross-Compilation & Toolchain CLI
 (`tools/wmos_gnu_gcc_toolchain.py`).
 
 Pure Python 3 standard-library toolchain manager supporting `x86_64-wmos-musl`
-and `aarch64-wmos-musl` targets for both C (GNU11) and C++ (C++17 / C++20):
+and `aarch64-wmos-musl` targets for both C (GNU11) and C++ (C++17 / C++20),
+including POSIX multithreading (`--pthread`):
   - `specs`:        Generate a GNU GCC/G++ `.specs` file enforcing baseline ISA,
                     static non-PIE Ring-3 layout, WMOS sysroot paths, and
                     `crt1.o`/`crti.o`/`libwmos.a`/`libc.a`/`libgcc.a`/`crtn.o`
@@ -12,10 +13,10 @@ and `aarch64-wmos-musl` targets for both C (GNU11) and C++ (C++17 / C++20):
   - `detect`:       Probe host and local repository paths for GNU GCC (`gcc`),
                     GNU G++ (`g++`), and GNU Binutils toolchains.
   - `compile`:      Compile and link C or C++ sources (`--lang auto|c|cpp`,
-                    defaulting to `c++20` for C++ and `gnu11` for C) with
-                    detected GNU GCC/G++ + WMOS flags/specs, validate the output
-                    ELF64, and optionally run `objdump` baseline x86-64-v1 ISA
-                    hygiene verification.
+                    defaulting to `c++20` for C++ and `gnu11` for C, with
+                    optional `--pthread`) using detected GNU GCC/G++ + WMOS
+                    flags/specs, validate the output ELF64, and optionally run
+                    `objdump` baseline x86-64-v1 ISA hygiene verification.
   - `verify-elf`:   Pure-Python ELF64 header, architecture, `PT_LOAD` W^X,
                     `PT_INTERP`, and optional `objdump` x86-64-v1 validator.
   - `emit-wrapper`: Emit standalone `x86_64-wmos-gcc` + `x86_64-wmos-g++` (and
@@ -41,7 +42,7 @@ import tempfile
 from typing import Dict, List, Optional, Sequence, Tuple
 
 
-TOOLCHAIN_VERSION = "88.0.0"
+TOOLCHAIN_VERSION = "89.0.0"
 
 CPP_SOURCE_EXTENSIONS = frozenset({".cpp", ".cc", ".cxx", ".c++"})
 
@@ -417,6 +418,7 @@ def cmd_detect(repo_root: Optional[pathlib.Path] = None) -> Dict[str, object]:
             "cpp_standards": ["c++17", "c++20"],
             "cc1plus": True,
             "libstdcxx": "libstdc++.a",
+            "pthread": True,
             "binutils_version": "2.44",
         },
     }
@@ -755,6 +757,7 @@ def plan_compile_command(
     std: Optional[str] = None,
     lang: str = "auto",
     extra_flags: Sequence[str] = (),
+    pthread: bool = False,
 ) -> Tuple[List[str], str, str, bool]:
     if arch not in ARCH_META:
         raise ValueError(f"Unsupported arch '{arch}'")
@@ -770,6 +773,8 @@ def plan_compile_command(
 
     cmd: List[str] = [compiler_path, opt_flag, std_flag]
     cmd.extend(meta["baseline_flags"])  # type: ignore[arg-type]
+    if pthread and "-pthread" not in extras:
+        cmd.append("-pthread")
 
     used_specs = False
     if specs_file:
@@ -815,6 +820,7 @@ def cmd_compile(
     extra_flags: Sequence[str] = (),
     check_isa: bool = False,
     verify: bool = True,
+    pthread: bool = False,
 ) -> Tuple[bool, Dict[str, object]]:
     if arch not in ARCH_META:
         return False, {"status": "error", "error": f"Unsupported arch '{arch}'"}
@@ -882,6 +888,7 @@ def cmd_compile(
         std=std,
         lang=resolved_lang,
         extra_flags=extra_flags,
+        pthread=pthread,
     )
     output.parent.mkdir(parents=True, exist_ok=True)
 
@@ -891,6 +898,7 @@ def cmd_compile(
         "arch": arch,
         "lang": resolved_lang,
         "std": resolved_std,
+        "pthread": pthread,
         "compiler": cc_path,
         "command": cmd,
         "returncode": proc.returncode,
@@ -1270,6 +1278,48 @@ def run_self_test() -> bool:
         )
         assert c_lang == "c" and c_std == "gnu11" and "-std=gnu11" in c_plan
 
+        # 2c. -pthread C++20 std::thread/std::mutex and C11 pthread compile plans
+        assert TOOLCHAIN_VERSION == "89.0.0"
+        sample_pthread_cpp = tmp / "wmos_pthread_cpp20.cpp"
+        sample_pthread_cpp.write_text(
+            "#include <mutex>\n"
+            "#include <thread>\n"
+            "int main() {\n"
+            "    std::mutex mu;\n"
+            "    int acc = 0;\n"
+            "    std::thread t([&]() { std::lock_guard<std::mutex> lk(mu); acc += 42; });\n"
+            "    t.join();\n"
+            "    return acc == 42 ? 0 : 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        pthread_cpp_plan, pt_lang, pt_std, pt_co = plan_compile_command(
+            arch="x86_64",
+            compiler_path="x86_64-linux-musl-g++",
+            sources=[str(sample_pthread_cpp)],
+            output=tmp / "wmos_pthread_cpp20.elf",
+            opt="O2",
+            lang="cpp",
+            pthread=True,
+        )
+        assert pt_lang == "cpp" and pt_std == "c++20" and not pt_co
+        assert pthread_cpp_plan[0] == "x86_64-linux-musl-g++"
+        for flag in ("-O2", "-std=c++20", "-pthread", "-march=x86-64", "-mno-avx", "-static", "-no-pie", "-fno-pie"):
+            assert flag in pthread_cpp_plan, f"Missing '{flag}' in -pthread C++20 plan: {pthread_cpp_plan}"
+        assert pthread_cpp_plan.count("-pthread") == 1, "Duplicate -pthread in C++20 plan"
+
+        pthread_c_plan, ptc_lang, ptc_std, _ = plan_compile_command(
+            arch="x86_64",
+            compiler_path="x86_64-linux-musl-gcc",
+            sources=["/opt/gcc/examples/pthread_c11.c"],
+            output=tmp / "wmos_pthread_c11.elf",
+            lang="c",
+            pthread=True,
+            extra_flags=["-pthread"],
+        )
+        assert ptc_lang == "c" and ptc_std == "gnu11"
+        assert pthread_c_plan.count("-pthread") == 1, "Duplicate -pthread when also in extra_flags"
+
         # 3. verify-elf PASS & REJECT suite
         elf_x64_static = tmp / "static_x64.elf"
         elf_x64_static.write_bytes(_build_synthetic_elf64(EM_X86_64, ET_EXEC))
@@ -1459,7 +1509,7 @@ def run_self_test() -> bool:
 
     print(
         f"WMOS_GNU_GCC_TOOLCHAIN_SELFTEST_PASS "
-        f"(specs=x86_64+aarch64, wrappers=gcc+g++, cpp20_plan=ok, verify_elf=ok, "
+        f"(specs=x86_64+aarch64, wrappers=gcc+g++, cpp20_plan=ok, pthread_cpp20_plan=ok, verify_elf=ok, "
         f"detect=ok, host_gcc={host_probe_status}, host_gxx={host_gxx_status})"
     )
     return True
@@ -1512,6 +1562,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         action="append",
         default=[],
         help="Additional compiler/linker flag (repeatable)",
+    )
+    p_compile.add_argument(
+        "--pthread",
+        action="store_true",
+        help="Enable POSIX threads (-pthread) for C11 pthread and C++20 std::thread/std::mutex",
     )
     p_compile.add_argument("--check-isa", action="store_true", help="Run objdump x86-64-v1 ISA hygiene check")
     p_compile.add_argument("--no-verify", action="store_true", help="Skip post-link ELF64 verification")
@@ -1572,11 +1627,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             extra_flags=args.extra_flag,
             check_isa=args.check_isa,
             verify=not args.no_verify,
+            pthread=args.pthread,
         )
         if args.json:
             print(json.dumps(rep, indent=2))
         elif ok:
-            print(f"Compiled {args.out} ({args.arch}, lang={rep['lang']}, std={rep['std']}, compiler={rep['compiler']})")
+            print(
+                f"Compiled {args.out} ({args.arch}, lang={rep['lang']}, std={rep['std']}, "
+                f"pthread={rep['pthread']}, compiler={rep['compiler']})"
+            )
         else:
             err_msg = rep.get("error") or rep.get("stderr") or "compilation failed"
             print(f"ERROR: {err_msg}", file=sys.stderr)

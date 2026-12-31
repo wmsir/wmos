@@ -56,6 +56,7 @@ const SYS_MREMAP: u64 = 25;
 const SYS_MADVISE: u64 = 28;
 const SYS_DUP: u64 = 32;
 const SYS_DUP2: u64 = 33;
+const SYS_NANOSLEEP: u64 = 35;
 const SYS_GETPID: u64 = 39;
 const SYS_SOCKET: u64 = 41;
 const SYS_CONNECT: u64 = 42;
@@ -122,6 +123,8 @@ const SYS_EPOLL_CREATE: u64 = 213;
 const SYS_GETDENTS64: u64 = 217;
 const SYS_SET_TID_ADDRESS: u64 = 218;
 const SYS_CLOCK_GETTIME: u64 = 228;
+const SYS_CLOCK_GETRES: u64 = 229;
+const SYS_CLOCK_NANOSLEEP: u64 = 230;
 const SYS_EXIT_GROUP: u64 = 231;
 const SYS_EPOLL_WAIT: u64 = 232;
 const SYS_EPOLL_CTL: u64 = 233;
@@ -141,6 +144,7 @@ const SYS_FCHMODAT: u64 = 268;
 const SYS_FACCESSAT: u64 = 269;
 const SYS_PPOLL: u64 = 271;
 const SYS_SET_ROBUST_LIST: u64 = 273;
+const SYS_GET_ROBUST_LIST: u64 = 274;
 const SYS_UTIMENSAT: u64 = 280;
 const SYS_EPOLL_PWAIT: u64 = 281;
 const SYS_SIGNALFD: u64 = 282;
@@ -160,6 +164,7 @@ const SYS_SCHED_GETCPU: u64 = 309;
 const SYS_RENAMEAT2: u64 = 316;
 const SYS_GETRANDOM: u64 = 318;
 const SYS_MEMFD_CREATE: u64 = 319;
+const SYS_MEMBARRIER: u64 = 324;
 const SYS_STATX: u64 = 332;
 const SYS_RSEQ: u64 = 334;
 const SYS_IO_URING_SETUP: u64 = 425;
@@ -192,13 +197,15 @@ const CLONE_VFORK: u64 = 0x0000_4000;
 const CLONE_THREAD: u64 = 0x0001_0000;
 const CLONE_SETTLS: u64 = 0x0008_0000;
 const CLONE_PARENT_SETTID: u64 = 0x0010_0000;
+const CLONE_CHILD_CLEARTID: u64 = 0x0020_0000;
 const CLONE_CHILD_SETTID: u64 = 0x0100_0000;
 const EPROTONOSUPPORT: i64 = -93;
 const EOPNOTSUPP: i64 = -95;
 const EAFNOSUPPORT: i64 = -97;
 const EADDRINUSE: i64 = -98;
-const ECONNREFUSED: i64 = -111;
 const ENOTCONN: i64 = -107;
+const ETIMEDOUT: i64 = -110;
+const ECONNREFUSED: i64 = -111;
 const ECANCELED: i64 = -125;
 
 const ARCH_SET_FS: u64 = 0x1002;
@@ -238,6 +245,8 @@ const USER_MMAP_BASE: u64 = 0x0000_2000_0000;
 const USER_MAX_DYNAMIC_BYTES: u64 = 256 * 1024 * 1024;
 const SYSCALL_STACK_SIZE: usize = 64 * 1024;
 const MAX_NEST_DEPTH: usize = 8;
+const MAX_PROCESS_THREADS: usize = 32;
+const THREAD_COOP_YIELD_BUDGET: u32 = 8;
 const MAX_USER_STDOUT_BYTES: usize = 1024 * 1024;
 const MAX_OPEN_FDS: usize = 128;
 const MAX_PIPE_BYTES: usize = 256 * 1024;
@@ -621,6 +630,7 @@ impl SandboxPolicy {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct SyscallRegs {
     pub rax: u64,
     pub rdi: u64,
@@ -638,6 +648,58 @@ pub struct SyscallRegs {
     pub r11: u64,
     pub rcx: u64,
     pub user_rsp: u64,
+}
+
+impl SyscallRegs {
+    const fn zeroed() -> Self {
+        Self {
+            rax: 0,
+            rdi: 0,
+            rdx: 0,
+            rsi: 0,
+            r8: 0,
+            r9: 0,
+            r10: 0,
+            r15: 0,
+            r14: 0,
+            r13: 0,
+            r12: 0,
+            rbx: 0,
+            rbp: 0,
+            r11: 0x202,
+            rcx: 0,
+            user_rsp: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UserThreadState {
+    Runnable,
+    BlockedFutex(u64),
+    Exited,
+}
+
+struct UserThreadSlot {
+    tid: u32,
+    state: UserThreadState,
+    regs: SyscallRegs,
+    fs_base: u64,
+    fxsave: Box<crate::arch::cpu::Ring3FxSaveArea>,
+    clear_child_tid: u64,
+}
+
+impl UserThreadSlot {
+    fn new_main(tid: u32, fs_base: u64) -> Self {
+        Self {
+            tid,
+            state: UserThreadState::Runnable,
+            regs: SyscallRegs::zeroed(),
+            fs_base,
+            fxsave: Box::new(crate::arch::cpu::Ring3FxSaveArea::default_user_state()),
+            clear_child_tid: 0,
+        }
+    }
 }
 
 #[repr(C, align(16))]
@@ -1255,6 +1317,9 @@ pub(crate) struct UserRuntime {
     pub active_tid: u32,
     pub next_tid: u32,
     pub in_thread: bool,
+    threads: Vec<UserThreadSlot>,
+    active_thread_idx: usize,
+    thread_syscall_budget: u32,
     pub uid: u32,
     pub gid: u32,
     pub stdout: Vec<u8>,
@@ -1309,6 +1374,9 @@ impl UserRuntime {
             active_tid: pid,
             next_tid: pid.saturating_add(1),
             in_thread: false,
+            threads: alloc::vec![UserThreadSlot::new_main(pid, 0)],
+            active_thread_idx: 0,
+            thread_syscall_budget: 0,
             uid,
             gid,
             stdout: Vec::new(),
@@ -1426,6 +1494,30 @@ impl UserRuntime {
         self.map_range_perms(start_va, end_va, true, false)
     }
 
+    fn reclaim_exited_threads(&mut self) -> usize {
+        let cur_tid = self.active_tid;
+        let before = self.threads.len();
+        self.threads
+            .retain(|slot| slot.tid == cur_tid || slot.state != UserThreadState::Exited);
+        if let Some(new_idx) = self.threads.iter().position(|s| s.tid == cur_tid) {
+            self.active_thread_idx = new_idx;
+        } else {
+            self.active_thread_idx = 0;
+        }
+        before.saturating_sub(self.threads.len())
+    }
+
+    fn reset_threads_for_exec(&mut self) {
+        self.active_tid = self.pid;
+        self.next_tid = self.pid.saturating_add(1);
+        self.in_thread = false;
+        self.fs_base = 0;
+        self.threads.clear();
+        self.threads.push(UserThreadSlot::new_main(self.pid, 0));
+        self.active_thread_idx = 0;
+        self.thread_syscall_budget = 0;
+    }
+
     fn next_rand64(&mut self) -> u64 {
         let mut x = self.prng_state ^ cpu::rdtsc();
         if x == 0 {
@@ -1516,31 +1608,6 @@ enter_user_trampoline:
     ldmxcsr [rip + DEFAULT_MXCSR]
 
     mov cr3, rdx
-
-    push 0x1B
-    push rsi
-    push 0x202
-    push 0x23
-    push rdi
-    iretq
-
-.global enter_user_thread_trampoline
-enter_user_thread_trampoline:
-    push rbp
-    push rbx
-    push r12
-    push r13
-    push r14
-    push r15
-    mov [rip + KERNEL_SAVE_RSP], rsp
-
-    mov rbx, [rdx + 88]
-    mov rbp, [rdx + 96]
-    mov r12, [rdx + 80]
-    mov r13, [rdx + 72]
-    mov r14, [rdx + 64]
-    mov r15, [rdx + 56]
-    xor rax, rax
 
     push 0x1B
     push rsi
@@ -1645,7 +1712,6 @@ syscall_return_to_kernel:
 extern "C" {
     fn syscall_entry();
     fn enter_user_trampoline(entry_rip: u64, user_rsp: u64, user_cr3: u64) -> i64;
-    fn enter_user_thread_trampoline(child_rip: u64, child_rsp: u64, regs_ptr: u64) -> i64;
     fn enter_user_fork_trampoline(
         child_rip: u64,
         child_rsp: u64,
@@ -3552,19 +3618,46 @@ fn handle_sys_mmap(
 }
 
 fn handle_sys_mprotect(rt: &mut UserRuntime, addr: u64, len: u64, prot: u64) -> i64 {
-    if len == 0 || (addr & (PAGE_SIZE - 1)) != 0 || addr >= USER_ADDR_LIMIT {
+    if (addr & (PAGE_SIZE - 1)) != 0 || addr >= USER_ADDR_LIMIT {
         return EINVAL;
+    }
+    if len == 0 {
+        return 0;
     }
     let aligned = (len + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
     let end = addr.saturating_add(aligned);
     let writable = (prot & PROT_WRITE) != 0;
     let executable = (prot & PROT_EXEC) != 0;
-    for v in &mut rt.vmas {
-        if v.start < end && v.end > addr {
-            v.writable = writable;
-            v.executable = executable;
+    let mut updated_vmas: Vec<UserVma> = Vec::with_capacity(rt.vmas.len() + 2);
+    for v in rt.vmas.iter().copied() {
+        if v.end <= addr || v.start >= end {
+            updated_vmas.push(v);
+            continue;
+        }
+        if v.start < addr {
+            updated_vmas.push(UserVma {
+                start: v.start,
+                end: addr,
+                writable: v.writable,
+                executable: v.executable,
+            });
+        }
+        updated_vmas.push(UserVma {
+            start: v.start.max(addr),
+            end: v.end.min(end),
+            writable,
+            executable,
+        });
+        if v.end > end {
+            updated_vmas.push(UserVma {
+                start: end,
+                end: v.end,
+                writable: v.writable,
+                executable: v.executable,
+            });
         }
     }
+    rt.vmas = updated_vmas;
     let us = unsafe { &mut *rt.user_space };
     let mut page = addr;
     while page < end {
@@ -3580,7 +3673,30 @@ fn handle_sys_munmap(rt: &mut UserRuntime, addr: u64, len: u64) -> i64 {
     }
     let aligned = (len + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
     let end = addr.saturating_add(aligned);
-    rt.vmas.retain(|v| v.end <= addr || v.start >= end);
+    let mut remaining_vmas: Vec<UserVma> = Vec::with_capacity(rt.vmas.len() + 1);
+    for v in rt.vmas.iter().copied() {
+        if v.end <= addr || v.start >= end {
+            remaining_vmas.push(v);
+            continue;
+        }
+        if v.start < addr {
+            remaining_vmas.push(UserVma {
+                start: v.start,
+                end: addr,
+                writable: v.writable,
+                executable: v.executable,
+            });
+        }
+        if v.end > end {
+            remaining_vmas.push(UserVma {
+                start: end,
+                end: v.end,
+                writable: v.writable,
+                executable: v.executable,
+            });
+        }
+    }
+    rt.vmas = remaining_vmas;
     let us = unsafe { &mut *rt.user_space };
     let mut page = addr;
     while page < end {
@@ -3632,6 +3748,52 @@ fn handle_sys_clock_gettime(clk_id: u64, ts_ptr: u64) -> i64 {
         *(ts_ptr as *mut i64) = sec;
         *((ts_ptr + 8) as *mut i64) = nsec;
     }
+    0
+}
+
+fn handle_sys_clock_getres(ts_ptr: u64) -> i64 {
+    if ts_ptr != 0 {
+        if !verify_user_write_range(ts_ptr, 16, 16) {
+            return EFAULT;
+        }
+        let nsec_res = (1_000_000_000u64 / pit::HZ) as i64;
+        unsafe {
+            *(ts_ptr as *mut i64) = 0;
+            *((ts_ptr + 8) as *mut i64) = nsec_res;
+        }
+    }
+    0
+}
+
+fn handle_sys_nanosleep(
+    rt: &mut UserRuntime,
+    regs: &mut SyscallRegs,
+    req_ptr: u64,
+    rem_ptr: u64,
+) -> i64 {
+    if req_ptr == 0 || !verify_user_range(req_ptr, 16, 16) {
+        return EFAULT;
+    }
+    let tv_sec = unsafe { *(req_ptr as *const i64) };
+    let tv_nsec = unsafe { *((req_ptr + 8) as *const i64) };
+    if tv_sec < 0 || tv_nsec < 0 || tv_nsec >= 1_000_000_000 {
+        return EINVAL;
+    }
+    if rem_ptr != 0 {
+        if !verify_user_write_range(rem_ptr, 16, 16) {
+            return EFAULT;
+        }
+        unsafe {
+            *(rem_ptr as *mut i64) = 0;
+            *((rem_ptr + 8) as *mut i64) = 0;
+        }
+    }
+    if let Some(next_rax) =
+        switch_to_next_runnable_thread(rt, regs, 0, UserThreadState::Runnable)
+    {
+        return next_rax;
+    }
+    task::yield_now();
     0
 }
 
@@ -4147,7 +4309,7 @@ fn handle_sys_uname(buf_ptr: u64) -> i64 {
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v88.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v89.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
@@ -4633,18 +4795,207 @@ fn handle_sys_epoll_wait(rt: &UserRuntime, epfd: u64, events_ptr: u64, maxevents
     count as i64
 }
 
-fn handle_sys_futex(rt: &UserRuntime, uaddr: u64, op: u64, val: u32) -> i64 {
+fn find_next_runnable_thread_idx(rt: &UserRuntime) -> Option<usize> {
+    let n = rt.threads.len();
+    if n <= 1 {
+        return None;
+    }
+    let cur = rt.active_thread_idx % n;
+    for step in 1..n {
+        let idx = (cur + step) % n;
+        if rt.threads[idx].state == UserThreadState::Runnable {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn switch_to_next_runnable_thread(
+    rt: &mut UserRuntime,
+    regs: &mut SyscallRegs,
+    save_ret: i64,
+    new_state: UserThreadState,
+) -> Option<i64> {
+    let next_idx = find_next_runnable_thread_idx(rt)?;
+    let cur_idx = rt.active_thread_idx;
+    if cur_idx >= rt.threads.len() || cur_idx == next_idx {
+        return None;
+    }
+
+    let cur_fs = unsafe { rdmsr(IA32_FS_BASE) };
+    {
+        let cur = &mut rt.threads[cur_idx];
+        cur.regs = *regs;
+        cur.regs.rax = save_ret as u64;
+        cur.state = new_state;
+        cur.fs_base = cur_fs;
+        cpu::fxsave64_to(&mut cur.fxsave);
+    }
+
+    let next_rax = {
+        let next = &rt.threads[next_idx];
+        *regs = next.regs;
+        rt.active_thread_idx = next_idx;
+        rt.active_tid = next.tid;
+        rt.in_thread = next.tid != rt.pid;
+        rt.fs_base = next.fs_base;
+        unsafe { wrmsr(IA32_FS_BASE, next.fs_base) };
+        cpu::fxrstor64_from(&next.fxsave);
+        next.regs.rax as i64
+    };
+    rt.thread_syscall_budget = 0;
+
+    Some(next_rax)
+}
+
+fn maybe_cooperative_thread_yield(
+    rt: &mut UserRuntime,
+    regs: &mut SyscallRegs,
+    completed_ret: i64,
+) -> i64 {
+    if rt.threads.len() <= 1 || find_next_runnable_thread_idx(rt).is_none() {
+        return completed_ret;
+    }
+    rt.thread_syscall_budget = rt.thread_syscall_budget.saturating_add(1);
+    if rt.thread_syscall_budget >= THREAD_COOP_YIELD_BUDGET {
+        rt.thread_syscall_budget = 0;
+        if let Some(next_rax) =
+            switch_to_next_runnable_thread(rt, regs, completed_ret, UserThreadState::Runnable)
+        {
+            return next_rax;
+        }
+    }
+    completed_ret
+}
+
+fn wake_futex_waiters(rt: &mut UserRuntime, uaddr: u64, max_wake: u32) -> u32 {
+    let n = rt.threads.len();
+    if n <= 1 || max_wake == 0 {
+        return 0;
+    }
+    let cur = rt.active_thread_idx % n;
+    let mut woken: u32 = 0;
+    for step in 1..n {
+        if woken >= max_wake {
+            break;
+        }
+        let idx = (cur + step) % n;
+        if rt.threads[idx].state == UserThreadState::BlockedFutex(uaddr) {
+            rt.threads[idx].state = UserThreadState::Runnable;
+            rt.threads[idx].regs.rax = 0;
+            woken = woken.saturating_add(1);
+        }
+    }
+    if woken > 0 {
+        crate::user::futex::record_wake(woken as u64);
+    }
+    woken
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_sys_futex(
+    rt: &mut UserRuntime,
+    regs: &mut SyscallRegs,
+    uaddr: u64,
+    op: u64,
+    val: u32,
+    a4_timeout_or_val2: u64,
+    a5_uaddr2: u64,
+    a6_val3: u64,
+) -> i64 {
+    use crate::user::futex::{
+        FUTEX_CMD_MASK, FUTEX_CMP_REQUEUE, FUTEX_REQUEUE, FUTEX_WAIT, FUTEX_WAIT_BITSET,
+        FUTEX_WAKE, FUTEX_WAKE_BITSET,
+    };
+
     if uaddr == 0 || !verify_user_range(uaddr, 4, 4) {
         return EFAULT;
     }
-    let user_cr3 = unsafe { (*rt.user_space).pml4_phys() };
-    let cmd = op & crate::user::futex::FUTEX_CMD_MASK;
-    let cur = if cmd == crate::user::futex::FUTEX_WAIT {
-        unsafe { core::ptr::read_volatile(uaddr as *const u32) }
-    } else {
-        0
-    };
-    crate::user::futex::futex_dispatch(user_cr3, uaddr, op, val, cur)
+    if (uaddr & 3) != 0 {
+        return EINVAL;
+    }
+
+    let cmd = op & FUTEX_CMD_MASK;
+    match cmd {
+        FUTEX_WAIT | FUTEX_WAIT_BITSET => {
+            let cur = unsafe { read_volatile(uaddr as *const u32) };
+            if cur != val {
+                crate::user::futex::record_contention();
+                return EAGAIN;
+            }
+            let has_other_waiter = rt
+                .threads
+                .iter()
+                .any(|t| t.state == UserThreadState::BlockedFutex(uaddr));
+            if let Some(next_rax) = switch_to_next_runnable_thread(
+                rt,
+                regs,
+                0,
+                UserThreadState::BlockedFutex(uaddr),
+            ) {
+                crate::user::futex::record_wait(has_other_waiter);
+                return next_rax;
+            }
+            crate::user::futex::record_wait(has_other_waiter);
+            task::yield_now();
+            if a4_timeout_or_val2 != 0 {
+                ETIMEDOUT
+            } else {
+                EAGAIN
+            }
+        }
+        FUTEX_WAKE | FUTEX_WAKE_BITSET => {
+            if val == 0 {
+                return 0;
+            }
+            let woken = wake_futex_waiters(rt, uaddr, val);
+            if woken > 0 {
+                return woken as i64;
+            }
+            let user_cr3 = unsafe { (*rt.user_space).pml4_phys() };
+            crate::user::futex::futex_wake(user_cr3, uaddr, val)
+        }
+        FUTEX_REQUEUE | FUTEX_CMP_REQUEUE => {
+            if a5_uaddr2 == 0 || !verify_user_range(a5_uaddr2, 4, 4) {
+                return EFAULT;
+            }
+            if (a5_uaddr2 & 3) != 0 {
+                return EINVAL;
+            }
+            if cmd == FUTEX_CMP_REQUEUE {
+                let cur = unsafe { read_volatile(uaddr as *const u32) };
+                if cur != a6_val3 as u32 {
+                    crate::user::futex::record_contention();
+                    return EAGAIN;
+                }
+            }
+            let n = rt.threads.len();
+            let cur_idx = rt.active_thread_idx % n.max(1);
+            let requeue_limit = a4_timeout_or_val2 as u32;
+            let mut woken: u32 = 0;
+            let mut requeued: u32 = 0;
+            for step in 1..n {
+                let idx = (cur_idx + step) % n;
+                if rt.threads[idx].state == UserThreadState::BlockedFutex(uaddr) {
+                    if woken < val {
+                        rt.threads[idx].state = UserThreadState::Runnable;
+                        rt.threads[idx].regs.rax = 0;
+                        woken = woken.saturating_add(1);
+                    } else if requeued < requeue_limit {
+                        rt.threads[idx].state = UserThreadState::BlockedFutex(a5_uaddr2);
+                        requeued = requeued.saturating_add(1);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if woken > 0 {
+                crate::user::futex::record_wake(woken as u64);
+            }
+            (woken as i64).saturating_add(requeued as i64)
+        }
+        _ => ENOSYS,
+    }
 }
 
 fn handle_sys_fork_common(
@@ -4715,6 +5066,15 @@ fn handle_sys_fork_common(
     child_rt.mmap_next = rt.mmap_next;
     child_rt.dynamic_mapped_bytes = rt.dynamic_mapped_bytes;
     child_rt.fs_base = rt.fs_base;
+    if let Some(main_slot) = child_rt.threads.get_mut(0) {
+        main_slot.fs_base = rt.fs_base;
+        if (clone_flags & CLONE_CHILD_CLEARTID) != 0
+            && child_tid_ptr >= PAGE_SIZE
+            && child_tid_ptr < USER_ADDR_LIMIT
+        {
+            main_slot.clear_child_tid = child_tid_ptr;
+        }
+    }
     child_rt.vmas = rt.vmas.clone();
     child_rt.signals = rt.signals;
 
@@ -4940,7 +5300,8 @@ fn handle_sys_execve(
     // Release raw ELF buffer immediately before entering Ring-3 so large tools (cc1/ld) reclaim kernel heap.
     drop(bytes);
 
-    // Point of no return: close all FD_CLOEXEC descriptors (signals posix_spawn O_CLOEXEC pipe EOF!)
+    // Point of no return: reset multi-thread context and close FD_CLOEXEC descriptors
+    rt.reset_threads_for_exec();
     for fd in 0..3 {
         if rt.stdio_redir[fd]
             .as_ref()
@@ -5133,6 +5494,20 @@ fn handle_sys_rt_sigaction(
         return EINVAL;
     }
     let act_size = core::mem::size_of::<SigAction>() as u64;
+    if (32..=64).contains(&sig) {
+        if oldact_ptr != 0 {
+            if !verify_user_write_range(oldact_ptr, act_size, act_size) {
+                return EFAULT;
+            }
+            unsafe {
+                core::ptr::write(oldact_ptr as *mut SigAction, SigAction::default_action());
+            }
+        }
+        if act_ptr != 0 && !verify_user_range(act_ptr, act_size, act_size) {
+            return EFAULT;
+        }
+        return 0;
+    }
     if oldact_ptr != 0 {
         let old = match rt.signals.get_action(sig as u32) {
             Ok(a) => a,
@@ -5258,54 +5633,139 @@ fn handle_sys_clone(
     if (flags & CLONE_VM) == 0 || child_stack < PAGE_SIZE || child_stack >= USER_ADDR_LIMIT {
         return EINVAL;
     }
-    let depth = NEST_DEPTH.load(Ordering::Acquire);
-    if depth >= MAX_NEST_DEPTH {
+    if (flags & CLONE_SETTLS) != 0 && tls_ptr >= USER_ADDR_LIMIT {
+        return EINVAL;
+    }
+    if rt.threads.len() >= MAX_PROCESS_THREADS {
+        rt.reclaim_exited_threads();
+    }
+    if rt.threads.len() >= MAX_PROCESS_THREADS {
         return EAGAIN;
     }
+
     let child_tid = rt.next_tid;
     rt.next_tid = rt.next_tid.saturating_add(1);
-    let prev_tid = rt.active_tid;
-    let prev_in_thread = rt.in_thread;
-    let prev_rt_fs_base = rt.fs_base;
-    let user_cr3 = unsafe { (*rt.user_space).pml4_phys() };
 
-    let (saved_kernel_rsp, saved_kernel_cr3, saved_stack_top, saved_user_rsp, saved_fs_base) =
+    if (flags & CLONE_PARENT_SETTID) != 0
+        && parent_tid_ptr != 0
+        && verify_user_write_range(parent_tid_ptr, 4, 4)
+    {
         unsafe {
-            let saved = (
-                KERNEL_SAVE_RSP,
-                KERNEL_CR3_VAL,
-                SYSCALL_STACK_TOP,
-                USER_RSP_SCRATCH,
-                rdmsr(IA32_FS_BASE),
-            );
-            NEST_DEPTH.store(depth + 1, Ordering::Release);
-            SYSCALL_STACK_TOP = (SYSCALL_STACKS[depth].0.get() as u64) + SYSCALL_STACK_SIZE as u64;
-            KERNEL_CR3_VAL = user_cr3;
-            if (flags & CLONE_SETTLS) != 0 && tls_ptr != 0 {
-                rt.fs_base = tls_ptr;
-                wrmsr(IA32_FS_BASE, tls_ptr);
-            }
-            saved
-        };
-
-    rt.active_tid = child_tid;
-    rt.in_thread = true;
-    let _child_exit = unsafe {
-        enter_user_thread_trampoline(regs.rcx, child_stack, regs as *const SyscallRegs as u64)
-    };
-    rt.active_tid = prev_tid;
-    rt.in_thread = prev_in_thread;
-    rt.fs_base = prev_rt_fs_base;
-
-    unsafe {
-        KERNEL_SAVE_RSP = saved_kernel_rsp;
-        KERNEL_CR3_VAL = saved_kernel_cr3;
-        SYSCALL_STACK_TOP = saved_stack_top;
-        USER_RSP_SCRATCH = saved_user_rsp;
-        wrmsr(IA32_FS_BASE, saved_fs_base);
-        NEST_DEPTH.store(depth, Ordering::Release);
+            core::ptr::write_unaligned(parent_tid_ptr as *mut i32, child_tid as i32);
+        }
     }
+    if (flags & CLONE_CHILD_SETTID) != 0
+        && child_tid_ptr != 0
+        && verify_user_write_range(child_tid_ptr, 4, 4)
+    {
+        unsafe {
+            core::ptr::write_unaligned(child_tid_ptr as *mut i32, child_tid as i32);
+        }
+    }
+
+    let mut child_regs = *regs;
+    child_regs.rax = 0;
+    child_regs.user_rsp = child_stack;
+
+    let child_fs = if (flags & CLONE_SETTLS) != 0 && tls_ptr != 0 {
+        tls_ptr
+    } else {
+        rt.fs_base
+    };
+    let child_clear_tid = if (flags & CLONE_CHILD_CLEARTID) != 0
+        && child_tid_ptr >= PAGE_SIZE
+        && child_tid_ptr < USER_ADDR_LIMIT
+    {
+        child_tid_ptr
+    } else {
+        0
+    };
+
+    rt.threads.push(UserThreadSlot {
+        tid: child_tid,
+        state: UserThreadState::Runnable,
+        regs: child_regs,
+        fs_base: child_fs,
+        fxsave: Box::new(crate::arch::cpu::Ring3FxSaveArea::default_user_state()),
+        clear_child_tid: child_clear_tid,
+    });
+
     child_tid as i64
+}
+
+fn handle_sys_exit_thread(rt: &mut UserRuntime, regs: &mut SyscallRegs, exit_code: i64) -> i64 {
+    let clear_tid = rt
+        .threads
+        .get(rt.active_thread_idx)
+        .map(|s| s.clear_child_tid)
+        .unwrap_or(0);
+    if clear_tid != 0 && verify_user_write_range(clear_tid, 4, 4) {
+        unsafe {
+            if (clear_tid & 3) == 0 {
+                write_volatile(clear_tid as *mut u32, 0u32);
+            } else {
+                core::ptr::write_unaligned(clear_tid as *mut u32, 0u32);
+            }
+        }
+        let _ = wake_futex_waiters(rt, clear_tid, 1);
+    }
+
+    if let Some(next_rax) =
+        switch_to_next_runnable_thread(rt, regs, exit_code, UserThreadState::Exited)
+    {
+        return next_rax;
+    }
+
+    if let Some(slot) = rt.threads.get_mut(rt.active_thread_idx) {
+        slot.state = UserThreadState::Exited;
+    }
+    if crate::user::r3sched::is_active() {
+        crate::user::r3sched::on_active_task_exit(exit_code);
+    }
+    unsafe { syscall_return_to_kernel(exit_code) }
+}
+
+fn handle_sys_tgkill(
+    rt: &mut UserRuntime,
+    regs: &mut SyscallRegs,
+    tgid: i32,
+    tid: i32,
+    sig: u64,
+    check_tgid: bool,
+) -> i64 {
+    if check_tgid && tgid != 0 && tgid as u32 != rt.pid {
+        return ESRCH;
+    }
+    let target_exists = tid == rt.pid as i32
+        || rt
+            .threads
+            .iter()
+            .any(|t| t.tid == tid as u32 && t.state != UserThreadState::Exited);
+    if sig == 0 {
+        return if target_exists { 0 } else { ESRCH };
+    }
+    // musl internal SIGTIMER (32) / SIGCANCEL (33) / SIGSYNCCALL (34)
+    if sig == 32 || sig == 33 || sig == 34 {
+        return 0;
+    }
+    if !target_exists {
+        return ESRCH;
+    }
+    if sig < 32 {
+        if let Ok(act) = rt.signals.get_action(sig as u32) {
+            if act.handler == crate::user::signal::SIG_IGN {
+                return 0;
+            }
+            if act.has_user_handler() {
+                return handle_sys_kill(rt, regs, rt.pid as i32, sig as u32);
+            }
+        }
+    }
+    let exit_sig = -(sig as i64);
+    if crate::user::r3sched::is_active() {
+        crate::user::r3sched::on_active_task_exit(exit_sig);
+    }
+    unsafe { syscall_return_to_kernel(exit_sig) }
 }
 
 fn handle_sys_win_open(rt: &UserRuntime, title_ptr: u64, w: u64, h: u64) -> i64 {
@@ -7391,7 +7851,10 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
 
     match num {
         SYS_READ => handle_sys_read(rt, a1, a2, a3),
-        SYS_WRITE => handle_sys_write(rt, a1, a2, a3),
+        SYS_WRITE => {
+            let ret = handle_sys_write(rt, a1, a2, a3);
+            maybe_cooperative_thread_yield(rt, regs, ret)
+        }
         SYS_OPEN => handle_sys_open_at(rt, AT_FDCWD, a1, a2, policy.allow_write),
         SYS_OPENAT => handle_sys_open_at(rt, a1 as i32, a2, a3, policy.allow_write),
         SYS_CLOSE => {
@@ -7415,7 +7878,20 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
         SYS_RT_SIGACTION => handle_sys_rt_sigaction(rt, a1, a2, a3, a4),
         SYS_RT_SIGPROCMASK => handle_sys_rt_sigprocmask(rt, regs, a1, a2, a3, a4),
         SYS_RT_SIGRETURN => handle_sys_rt_sigreturn(rt, regs),
-        SYS_SIGALTSTACK | SYS_SET_ROBUST_LIST => 0,
+        SYS_SIGALTSTACK | SYS_SET_ROBUST_LIST | SYS_MEMBARRIER => 0,
+        SYS_GET_ROBUST_LIST => {
+            if a2 != 0 && verify_user_write_range(a2, 8, 8) {
+                unsafe {
+                    *(a2 as *mut u64) = 0;
+                }
+            }
+            if a3 != 0 && verify_user_write_range(a3, 8, 8) {
+                unsafe {
+                    *(a3 as *mut u64) = 0;
+                }
+            }
+            0
+        }
         SYS_IOCTL => ENOTTY,
         SYS_PREAD64 => handle_sys_pread64(rt, a1, a2, a3, a4 as i64),
         SYS_PWRITE64 => handle_sys_pwrite64(rt, a1, a2, a3, a4 as i64),
@@ -7424,7 +7900,8 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
             // Backwards compatibility: legacy user/hello.S calls syscall 20 with (0,0,0) for getpid,
             // while Linux musl libc calls syscall 20 with (fd, iov_ptr!=0, iovcnt>0) for writev.
             if (a1 >= 1 || rt.stdio_redir[0].is_some()) && a2 != 0 && a3 > 0 {
-                handle_sys_writev(rt, a1, a2, a3)
+                let ret = handle_sys_writev(rt, a1, a2, a3);
+                maybe_cooperative_thread_yield(rt, regs, ret)
             } else {
                 rt.pid as i64
             }
@@ -7478,14 +7955,37 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
         SYS_PIPE => handle_sys_pipe2(rt, a1, 0),
         SYS_PIPE2 => handle_sys_pipe2(rt, a1, a2),
         SYS_SCHED_YIELD => {
+            if rt.threads.len() > 1 {
+                if let Some(next_rax) =
+                    switch_to_next_runnable_thread(rt, regs, 0, UserThreadState::Runnable)
+                {
+                    return next_rax;
+                }
+            }
             task::yield_now();
             0
         }
+        SYS_NANOSLEEP => handle_sys_nanosleep(rt, regs, a1, a2),
+        SYS_CLOCK_NANOSLEEP => handle_sys_nanosleep(rt, regs, a3, a4),
         SYS_DUP => handle_sys_dup(rt, a1),
         SYS_DUP2 => handle_sys_dup2(rt, a1, a2),
         SYS_DUP3 => handle_sys_dup3(rt, a1, a2, a3),
-        SYS_GETPID | SYS_SET_TID_ADDRESS => rt.pid as i64,
-        SYS_GETTID => rt.active_tid as i64,
+        SYS_GETPID => rt.pid as i64,
+        SYS_SET_TID_ADDRESS => {
+            let clear_tid = if a1 != 0 && verify_user_write_range(a1, 4, 4) {
+                a1
+            } else {
+                0
+            };
+            if let Some(slot) = rt.threads.get_mut(rt.active_thread_idx) {
+                slot.clear_child_tid = clear_tid;
+            }
+            rt.active_tid as i64
+        }
+        SYS_GETTID => {
+            let ret = rt.active_tid as i64;
+            maybe_cooperative_thread_yield(rt, regs, ret)
+        }
         SYS_SOCKET => handle_sys_socket(rt, a1, a2, a3),
         SYS_CONNECT => handle_sys_connect(rt, a1, a2, a3),
         SYS_ACCEPT => handle_sys_accept(rt, a1, 0),
@@ -7607,7 +8107,13 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
         }
         SYS_ARCH_PRCTL => match a1 {
             ARCH_SET_FS => {
+                if a2 >= USER_ADDR_LIMIT {
+                    return EINVAL;
+                }
                 rt.fs_base = a2;
+                if let Some(slot) = rt.threads.get_mut(rt.active_thread_idx) {
+                    slot.fs_base = a2;
+                }
                 unsafe { wrmsr(IA32_FS_BASE, a2) };
                 0
             }
@@ -7620,7 +8126,7 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
             }
             _ => EINVAL,
         },
-        SYS_FUTEX => handle_sys_futex(rt, a1, a2, a3 as u32),
+        SYS_FUTEX => handle_sys_futex(rt, regs, a1, a2, a3 as u32, a4, a5, a6),
         SYS_SCHED_GETAFFINITY => {
             if a2 < 8 || !verify_user_write_range(a3, 8, 4096) {
                 return EINVAL;
@@ -7631,7 +8137,11 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
             }
             8
         }
-        SYS_CLOCK_GETTIME => handle_sys_clock_gettime(a1, a2),
+        SYS_CLOCK_GETTIME => {
+            let ret = handle_sys_clock_gettime(a1, a2);
+            maybe_cooperative_thread_yield(rt, regs, ret)
+        }
+        SYS_CLOCK_GETRES => handle_sys_clock_getres(a2),
         SYS_PRLIMIT64 => {
             if a3 != 0 && !verify_user_range(a3, 16, 16) {
                 return EFAULT;
@@ -7663,18 +8173,15 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
             }
             n as i64
         }
-        SYS_EXIT | SYS_EXIT_GROUP => {
+        SYS_EXIT => handle_sys_exit_thread(rt, regs, a1 as i64),
+        SYS_EXIT_GROUP => {
             if crate::user::r3sched::is_active() {
                 crate::user::r3sched::on_active_task_exit(a1 as i64);
             }
             unsafe { syscall_return_to_kernel(a1 as i64) }
         }
-        SYS_TKILL | SYS_TGKILL => {
-            if crate::user::r3sched::is_active() {
-                crate::user::r3sched::on_active_task_exit(-6);
-            }
-            unsafe { syscall_return_to_kernel(-6) }
-        }
+        SYS_TKILL => handle_sys_tgkill(rt, regs, 0, a1 as i32, a2, false),
+        SYS_TGKILL => handle_sys_tgkill(rt, regs, a1 as i32, a2 as i32, a3, true),
         SYS_STATX | SYS_RSEQ => ENOSYS,
         other => {
             serial_println!("[wmos] user unhandled syscall={}", other);
@@ -7882,7 +8389,7 @@ pub fn abort_user_from_fault(code: i64) -> ! {
 }
 
 // ============================================================================
-// Wave 3 (v88.0.0) End-to-End Linux ABI Expansion Self-Test
+// Wave 3 (v89.0.0) End-to-End Linux ABI Expansion Self-Test
 // ============================================================================
 
 #[allow(dead_code)]
@@ -7947,7 +8454,7 @@ fn write_u_cstr(addr: u64, s: &[u8]) {
     }
 }
 
-/// Runs the Wave 3 (`v88.0.0`) Linux ABI expansion verification across `io_uring`,
+/// Runs the Wave 3 (`v89.0.0`) Linux ABI expansion verification across `io_uring`,
 /// `inotify`, `memfd_create` + file sealing + `AF_UNIX` `SCM_RIGHTS`, `AF_NETLINK`
 /// (`RTM_GETLINK` / `RTM_GETADDR`), `eventfd2` / `signalfd4` / `timerfd`, and `/proc/sys`.
 #[allow(dead_code)]
@@ -9025,7 +9532,7 @@ pub fn linux_abi_v80_selftest() -> bool {
     all_ok
 }
 
-/// Runs the WMOS `v88.0.0` GNU GCC Ring-3 Linux/POSIX ABI self-test verifying:
+/// Runs the WMOS `v89.0.0` GNU GCC Ring-3 Linux/POSIX ABI self-test verifying:
 /// unique FNV-1a `st_ino` hashing & `O_EXCL`, per-process `cwd` + `dirfd` path resolution,
 /// shared `Arc<PipeLock>` `O_CLOEXEC` EOF & `dup2`/`dup3` `stdio_redir`, `umask`,
 /// `/proc/self/exe` `readlink`/`readlinkat`, `statfs`, `getrusage`, `times`, and `prlimit64`.
@@ -9360,6 +9867,572 @@ pub fn posix_execve_gcc_abi_v87_selftest() -> bool {
             arc_pipe_cloexec_ok,
             umask_ok,
             proc_self_exe_ok
+        );
+    }
+    all_ok
+}
+
+// ============================================================================
+// Wave 5 (v89.0.0) Ring-3 POSIX Threads & Futex Cooperative Context Self-Test
+// ============================================================================
+
+#[allow(dead_code)]
+fn dispatch_with_regs(
+    regs: &mut SyscallRegs,
+    num: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+    a5: u64,
+    a6: u64,
+) -> i64 {
+    regs.rax = num;
+    regs.rdi = a1;
+    regs.rsi = a2;
+    regs.rdx = a3;
+    regs.r10 = a4;
+    regs.r8 = a5;
+    regs.r9 = a6;
+    syscall_dispatch(regs)
+}
+
+#[allow(dead_code)]
+struct ThreadSelftestCpuGuard {
+    prev_fs_base: u64,
+    saved_fx: Box<crate::arch::cpu::Ring3FxSaveArea>,
+}
+
+impl Drop for ThreadSelftestCpuGuard {
+    fn drop(&mut self) {
+        unsafe {
+            wrmsr(IA32_FS_BASE, self.prev_fs_base);
+        }
+        cpu::fxrstor64_from(&self.saved_fx);
+    }
+}
+
+/// Deterministic kernel boot self-test verifying Ring-3 POSIX threads (`CLONE_THREAD`),
+/// per-thread `SyscallRegs`/`FS_BASE`/`FXSAVE` round-robin switching, `FUTEX_WAIT`/`WAKE`/
+/// `CMP_REQUEUE` state transitions, `CLONE_CHILD_CLEARTID` exit wakeup, and `Exited` slot
+/// reclamation across `> MAX_PROCESS_THREADS` thread lifecycles.
+#[allow(dead_code)]
+pub fn posix_pthreads_futex_v89_selftest() -> bool {
+    use crate::user::futex::{
+        FUTEX_CLOCK_REALTIME, FUTEX_CMP_REQUEUE, FUTEX_PRIVATE_FLAG, FUTEX_WAIT,
+        FUTEX_WAIT_BITSET, FUTEX_WAKE, FUTEX_WAKE_BITSET,
+    };
+
+    let Ok(mut user_space) = UserAddressSpace::create_user_space() else {
+        return false;
+    };
+    const SCRATCH_BASE: u64 = 0x0000_0000_1000_0000;
+    for p in 0..6u64 {
+        if user_space
+            .ensure_user_page(SCRATCH_BASE + p * PAGE_SIZE, true)
+            .is_err()
+        {
+            return false;
+        }
+    }
+
+    const MAIN_CTID: u64 = SCRATCH_BASE + 0x080;
+    const T1_TID: u64 = SCRATCH_BASE + 0x084;
+    const T2_TID: u64 = SCRATCH_BASE + 0x088;
+    const T3_TID: u64 = SCRATCH_BASE + 0x08C;
+    const TLS_0: u64 = SCRATCH_BASE + 0x100;
+    const TLS_1: u64 = SCRATCH_BASE + 0x200;
+    const TLS_2: u64 = SCRATCH_BASE + 0x300;
+    const TLS_3: u64 = SCRATCH_BASE + 0x400;
+    const FUTEX_A: u64 = SCRATCH_BASE + 0x500;
+    const FUTEX_B: u64 = SCRATCH_BASE + 0x504;
+    const TIMESPEC_VA: u64 = SCRATCH_BASE + 0x520;
+    const ROBUST_HEAD_VA: u64 = SCRATCH_BASE + 0x540;
+    const ROBUST_LEN_VA: u64 = SCRATCH_BASE + 0x548;
+    const CYCLE_TID_VA: u64 = SCRATCH_BASE + 0x560;
+    const STACK_0: u64 = SCRATCH_BASE + 0x0F00;
+    const STACK_1: u64 = SCRATCH_BASE + 0x1F00;
+    const STACK_2: u64 = SCRATCH_BASE + 0x2F00;
+    const STACK_3: u64 = SCRATCH_BASE + 0x3F00;
+    const CYCLE_STACK: u64 = SCRATCH_BASE + 0x4F00;
+    const CYCLE_TLS: u64 = SCRATCH_BASE + 0x5100;
+
+    let cur_user = auth::current_user();
+    let mut rt = Box::new(UserRuntime::new_for_process(
+        8900,
+        1,
+        cur_user.uid,
+        cur_user.gid,
+        &mut user_space as *mut UserAddressSpace,
+        0x0000_0000_1200_0000,
+        &[],
+        false,
+    ));
+
+    let rflags: u64;
+    unsafe {
+        asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+    }
+    let saved_if = (rflags & 0x200) != 0;
+    cpu::cli();
+    let caller_cr3 = vmm::kernel_cr3();
+
+    let mut saved_fx = Box::new(crate::arch::cpu::Ring3FxSaveArea::default_user_state());
+    cpu::fxsave64_to(&mut saved_fx);
+    let prev_fs_base = unsafe { rdmsr(IA32_FS_BASE) };
+
+    let cr3_guard = unsafe {
+        let g = SelftestCr3Guard {
+            caller_cr3,
+            prev_runtime_ptr: USER_RUNTIME_PTR.load(Ordering::Acquire),
+            prev_policy: *ACTIVE_POLICY.0.get(),
+            prev_syscall_count: SYSCALL_COUNT.load(Ordering::Acquire),
+            saved_if,
+        };
+        *ACTIVE_POLICY.0.get() = SandboxPolicy::default_unrestricted();
+        SYSCALL_COUNT.store(0, Ordering::Release);
+        vmm::write_cr3(user_space.pml4_phys());
+        USER_RUNTIME_PTR.store(&mut *rt as *mut UserRuntime as usize, Ordering::Release);
+        g
+    };
+    let cpu_guard = ThreadSelftestCpuGuard {
+        prev_fs_base,
+        saved_fx,
+    };
+
+    let mut regs = SyscallRegs::zeroed();
+    regs.rcx = 0x0040_1000;
+    regs.user_rsp = STACK_0;
+    regs.rbx = 0xAAAA_0000;
+    regs.r12 = 0x1000;
+
+    // 1. Multi-thread CLONE_THREAD creation + ARCH_SET_FS + SET_TID_ADDRESS + distinct TLS/stacks
+    let fs0_rc = dispatch_with_regs(&mut regs, SYS_ARCH_PRCTL, ARCH_SET_FS, TLS_0, 0, 0, 0, 0);
+    let stid_rc = dispatch_with_regs(&mut regs, SYS_SET_TID_ADDRESS, MAIN_CTID, 0, 0, 0, 0, 0);
+    let bad_vm_rc = dispatch_with_regs(&mut regs, SYS_CLONE, CLONE_THREAD, STACK_1, 0, 0, 0, 0);
+    let bad_sp_rc = dispatch_with_regs(
+        &mut regs,
+        SYS_CLONE,
+        CLONE_VM | CLONE_THREAD,
+        0,
+        0,
+        0,
+        0,
+        0,
+    );
+
+    let thread_flags = CLONE_VM
+        | CLONE_THREAD
+        | CLONE_SETTLS
+        | CLONE_PARENT_SETTID
+        | CLONE_CHILD_SETTID
+        | CLONE_CHILD_CLEARTID;
+    let tid1 = dispatch_with_regs(
+        &mut regs,
+        SYS_CLONE,
+        thread_flags,
+        STACK_1,
+        T1_TID,
+        T1_TID,
+        TLS_1,
+        0x0040_A001,
+    );
+    let tid2 = dispatch_with_regs(
+        &mut regs,
+        SYS_CLONE,
+        thread_flags,
+        STACK_2,
+        T2_TID,
+        T2_TID,
+        TLS_2,
+        0x0040_A002,
+    );
+    let tid3 = dispatch_with_regs(
+        &mut regs,
+        SYS_CLONE,
+        thread_flags,
+        STACK_3,
+        T3_TID,
+        T3_TID,
+        TLS_3,
+        0x0040_A003,
+    );
+
+    let clone_thread_ok = fs0_rc == 0
+        && stid_rc == 8900
+        && bad_vm_rc == EINVAL
+        && bad_sp_rc == EINVAL
+        && tid1 == 8901
+        && tid2 == 8902
+        && tid3 == 8903
+        && unsafe { *(T1_TID as *const i32) } == 8901
+        && unsafe { *(T2_TID as *const i32) } == 8902
+        && unsafe { *(T3_TID as *const i32) } == 8903
+        && rt.threads.len() == 4
+        && rt.active_tid == 8900
+        && rt.threads[0].fs_base == TLS_0
+        && rt.threads[0].clear_child_tid == MAIN_CTID
+        && rt.threads[1].state == UserThreadState::Runnable
+        && rt.threads[1].regs.rax == 0
+        && rt.threads[1].regs.user_rsp == STACK_1
+        && rt.threads[1].regs.r9 == 0x0040_A001
+        && rt.threads[1].fs_base == TLS_1
+        && rt.threads[1].clear_child_tid == T1_TID
+        && rt.threads[2].regs.rax == 0
+        && rt.threads[2].regs.user_rsp == STACK_2
+        && rt.threads[2].regs.r9 == 0x0040_A002
+        && rt.threads[2].fs_base == TLS_2
+        && rt.threads[2].clear_child_tid == T2_TID
+        && rt.threads[3].regs.rax == 0
+        && rt.threads[3].regs.user_rsp == STACK_3
+        && rt.threads[3].regs.r9 == 0x0040_A003
+        && rt.threads[3].fs_base == TLS_3
+        && rt.threads[3].clear_child_tid == T3_TID;
+
+    // 2. Round-robin runnable selection & SyscallRegs + FS_BASE swap preservation across 4 threads
+    unsafe {
+        *(TIMESPEC_VA as *mut i64) = 0;
+        *((TIMESPEC_VA + 8) as *mut i64) = 1000;
+    }
+    regs.rbx = 0xAAAA_0000;
+    regs.r12 = 0x1000;
+    regs.user_rsp = STACK_0;
+
+    let y0 = dispatch_with_regs(&mut regs, SYS_SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+    let t1_ok = y0 == 0
+        && rt.active_tid == 8901
+        && rt.in_thread
+        && regs.user_rsp == STACK_1
+        && regs.r9 == 0x0040_A001
+        && unsafe { rdmsr(IA32_FS_BASE) } == TLS_1
+        && dispatch_with_regs(&mut regs, SYS_GETPID, 0, 0, 0, 0, 0, 0) == 8900
+        && dispatch_with_regs(&mut regs, SYS_GETTID, 0, 0, 0, 0, 0, 0) == 8901;
+    regs.rbx = 0xBBBB_1111;
+    regs.r13 = 0x2222;
+
+    let y1 = dispatch_with_regs(&mut regs, SYS_SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+    let t2_ok = y1 == 0
+        && rt.active_tid == 8902
+        && regs.user_rsp == STACK_2
+        && regs.r9 == 0x0040_A002
+        && unsafe { rdmsr(IA32_FS_BASE) } == TLS_2;
+    regs.rbx = 0xCCCC_2222;
+    regs.r14 = 0x3333;
+
+    let y2 = dispatch_with_regs(&mut regs, SYS_NANOSLEEP, TIMESPEC_VA, 0, 0, 0, 0, 0);
+    let t3_ok = y2 == 0
+        && rt.active_tid == 8903
+        && regs.user_rsp == STACK_3
+        && regs.r9 == 0x0040_A003
+        && unsafe { rdmsr(IA32_FS_BASE) } == TLS_3;
+    regs.rbx = 0xDDDD_3333;
+    regs.r15 = 0x4444;
+
+    let y3 = dispatch_with_regs(&mut regs, SYS_SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+    let back_t0_ok = y3 == 0
+        && rt.active_tid == 8900
+        && !rt.in_thread
+        && regs.user_rsp == STACK_0
+        && regs.rbx == 0xAAAA_0000
+        && regs.r12 == 0x1000
+        && unsafe { rdmsr(IA32_FS_BASE) } == TLS_0;
+
+    // Cooperative fairness budget check: 8th SYS_GETTID on T0 yields to T1 with T0's rax=8900 saved
+    let mut coop_pre_ok = true;
+    for _ in 0..(THREAD_COOP_YIELD_BUDGET - 1) {
+        if dispatch_with_regs(&mut regs, SYS_GETTID, 0, 0, 0, 0, 0, 0) != 8900
+            || rt.active_tid != 8900
+        {
+            coop_pre_ok = false;
+        }
+    }
+    let coop_sw = dispatch_with_regs(&mut regs, SYS_GETTID, 0, 0, 0, 0, 0, 0);
+    let coop_t1_ok = coop_pre_ok
+        && coop_sw == 0
+        && rt.active_tid == 8901
+        && regs.rbx == 0xBBBB_1111
+        && regs.r13 == 0x2222
+        && rt.threads[0].regs.rax == 8900;
+    let cy1 = dispatch_with_regs(&mut regs, SYS_SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+    let coop_t2_ok = cy1 == 0 && rt.active_tid == 8902 && regs.rbx == 0xCCCC_2222 && regs.r14 == 0x3333;
+    let cy2 = dispatch_with_regs(&mut regs, SYS_SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+    let coop_t3_ok = cy2 == 0 && rt.active_tid == 8903 && regs.rbx == 0xDDDD_3333 && regs.r15 == 0x4444;
+    let cy3 = dispatch_with_regs(&mut regs, SYS_SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+    let coop_back_ok = cy3 == 8900 && rt.active_tid == 8900 && regs.rbx == 0xAAAA_0000;
+
+    let rr_regs_ok =
+        t1_ok && t2_ok && t3_ok && back_t0_ok && coop_t1_ok && coop_t2_ok && coop_t3_ok && coop_back_ok;
+
+    // 3. BlockedFutex(uaddr) wait / wake / requeue exact state transitions
+    unsafe {
+        write_volatile(FUTEX_A as *mut u32, 7u32);
+        write_volatile(FUTEX_B as *mut u32, 0u32);
+    }
+    let fw_mismatch = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_A,
+        FUTEX_WAIT | FUTEX_PRIVATE_FLAG,
+        99,
+        0,
+        0,
+        0,
+    );
+    let _fw0 = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_A,
+        FUTEX_WAIT | FUTEX_PRIVATE_FLAG,
+        7,
+        0,
+        0,
+        0,
+    );
+    let after_fw0_t1 = rt.active_tid == 8901;
+    let _fw1 = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_A,
+        FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME,
+        7,
+        0,
+        0,
+        0xFFFF_FFFF,
+    );
+    let after_fw1_t2 = rt.active_tid == 8902;
+    let _fw2 = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_A,
+        FUTEX_WAIT | FUTEX_PRIVATE_FLAG,
+        7,
+        0,
+        0,
+        0,
+    );
+    let all_three_blocked = rt.active_tid == 8903
+        && rt.threads[0].state == UserThreadState::BlockedFutex(FUTEX_A)
+        && rt.threads[1].state == UserThreadState::BlockedFutex(FUTEX_A)
+        && rt.threads[2].state == UserThreadState::BlockedFutex(FUTEX_A);
+
+    let cmp_bad = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_A,
+        FUTEX_CMP_REQUEUE | FUTEX_PRIVATE_FLAG,
+        1,
+        2,
+        FUTEX_B,
+        99,
+    );
+    let cmp_ok = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_A,
+        FUTEX_CMP_REQUEUE | FUTEX_PRIVATE_FLAG,
+        1,
+        2,
+        FUTEX_B,
+        7,
+    );
+    let post_requeue_ok = cmp_bad == EAGAIN
+        && cmp_ok == 3
+        && rt.threads[0].state == UserThreadState::Runnable
+        && rt.threads[0].regs.rax == 0
+        && rt.threads[1].state == UserThreadState::BlockedFutex(FUTEX_B)
+        && rt.threads[2].state == UserThreadState::BlockedFutex(FUTEX_B);
+
+    let wake_b1 = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_B,
+        FUTEX_WAKE_BITSET | FUTEX_PRIVATE_FLAG,
+        1,
+        0,
+        0,
+        0xFFFF_FFFF,
+    );
+    let mid_wake_ok = wake_b1 == 1
+        && rt.threads[1].state == UserThreadState::Runnable
+        && rt.threads[2].state == UserThreadState::BlockedFutex(FUTEX_B);
+    let wake_b2 = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_B,
+        FUTEX_WAKE | FUTEX_PRIVATE_FLAG,
+        10,
+        0,
+        0,
+        0,
+    );
+    let aux_syscalls_ok = dispatch_with_regs(&mut regs, SYS_MEMBARRIER, 0, 0, 0, 0, 0, 0) == 0
+        && dispatch_with_regs(
+            &mut regs,
+            SYS_GET_ROBUST_LIST,
+            0,
+            ROBUST_HEAD_VA,
+            ROBUST_LEN_VA,
+            0,
+            0,
+            0,
+        ) == 0
+        && dispatch_with_regs(&mut regs, SYS_TGKILL, 8900, 8901, 0, 0, 0, 0) == 0
+        && dispatch_with_regs(&mut regs, SYS_TGKILL, 8900, 8901, 33, 0, 0, 0) == 0
+        && dispatch_with_regs(&mut regs, SYS_RT_SIGACTION, 33, 0, 0, 8, 0, 0) == 0;
+
+    let futex_requeue_ok = fw_mismatch == EAGAIN
+        && after_fw0_t1
+        && after_fw1_t2
+        && all_three_blocked
+        && post_requeue_ok
+        && mid_wake_ok
+        && wake_b2 == 1
+        && rt.threads[2].state == UserThreadState::Runnable
+        && aux_syscalls_ok;
+
+    // 4. Thread SYS_EXIT clear_child_tid wakeup & Exited slot reclamation (> MAX_PROCESS_THREADS)
+    // Switch T3 -> T0, block T0 on T3_TID (simulating pthread_join), then exit T1, T2, T3.
+    let _ = dispatch_with_regs(&mut regs, SYS_SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+    let on_t0 = rt.active_tid == 8900;
+    let _ = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        T3_TID,
+        FUTEX_WAIT | FUTEX_PRIVATE_FLAG,
+        8903,
+        0,
+        0,
+        0,
+    );
+    let join_sw_t1 = rt.active_tid == 8901 && rt.threads[0].state == UserThreadState::BlockedFutex(T3_TID);
+    let _ = dispatch_with_regs(&mut regs, SYS_EXIT, 0, 0, 0, 0, 0, 0);
+    let after_t1_exit = rt.active_tid == 8902
+        && rt.threads[1].state == UserThreadState::Exited
+        && unsafe { read_volatile(T1_TID as *const u32) } == 0;
+    let _ = dispatch_with_regs(&mut regs, SYS_EXIT, 0, 0, 0, 0, 0, 0);
+    let after_t2_exit = rt.active_tid == 8903
+        && rt.threads[2].state == UserThreadState::Exited
+        && unsafe { read_volatile(T2_TID as *const u32) } == 0;
+    let exit_t3_ret = dispatch_with_regs(&mut regs, SYS_EXIT, 0, 0, 0, 0, 0, 0);
+    let cleartid_wake_ok = on_t0
+        && join_sw_t1
+        && after_t1_exit
+        && after_t2_exit
+        && exit_t3_ret == 0
+        && rt.active_tid == 8900
+        && rt.threads[3].state == UserThreadState::Exited
+        && unsafe { read_volatile(T3_TID as *const u32) } == 0;
+
+    // Verify single-runnable FUTEX_WAIT never hangs (EAGAIN without timeout, ETIMEDOUT with timeout)
+    let solo_eagain = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_A,
+        FUTEX_WAIT | FUTEX_PRIVATE_FLAG,
+        7,
+        0,
+        0,
+        0,
+    );
+    let solo_etimedout = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_A,
+        FUTEX_WAIT | FUTEX_PRIVATE_FLAG,
+        7,
+        TIMESPEC_VA,
+        0,
+        0,
+    );
+
+    // Run > MAX_PROCESS_THREADS sequential spawn-switch-exit cycles to verify Exited reclamation
+    let mut cycles_ok = true;
+    for _ in 0..(MAX_PROCESS_THREADS + 8) {
+        let ctid = dispatch_with_regs(
+            &mut regs,
+            SYS_CLONE,
+            thread_flags,
+            CYCLE_STACK,
+            CYCLE_TID_VA,
+            CYCLE_TID_VA,
+            CYCLE_TLS,
+            0x0040_B000,
+        );
+        if ctid <= 0 {
+            cycles_ok = false;
+            break;
+        }
+        let sw = dispatch_with_regs(&mut regs, SYS_SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+        if sw != 0 || rt.active_tid != ctid as u32 {
+            cycles_ok = false;
+            break;
+        }
+        let ex = dispatch_with_regs(&mut regs, SYS_EXIT, 0, 0, 0, 0, 0, 0);
+        if ex != 0
+            || rt.active_tid != 8900
+            || unsafe { read_volatile(CYCLE_TID_VA as *const u32) } != 0
+        {
+            cycles_ok = false;
+            break;
+        }
+    }
+    let within_cap = rt.threads.len() <= MAX_PROCESS_THREADS;
+
+    // Verify live MAX_PROCESS_THREADS cap returns EAGAIN when all slots are active
+    let _ = rt.reclaim_exited_threads();
+    let mut cap_fill_ok = rt.threads.len() == 1;
+    for _ in 1..MAX_PROCESS_THREADS {
+        let ctid = dispatch_with_regs(
+            &mut regs,
+            SYS_CLONE,
+            CLONE_VM | CLONE_THREAD | CLONE_SETTLS,
+            CYCLE_STACK,
+            0,
+            0,
+            CYCLE_TLS,
+            0,
+        );
+        if ctid <= 0 {
+            cap_fill_ok = false;
+            break;
+        }
+    }
+    let cap_overflow_rc = dispatch_with_regs(
+        &mut regs,
+        SYS_CLONE,
+        CLONE_VM | CLONE_THREAD | CLONE_SETTLS,
+        CYCLE_STACK,
+        0,
+        0,
+        CYCLE_TLS,
+        0,
+    );
+    let cleartid_reclaim_ok = cleartid_wake_ok
+        && solo_eagain == EAGAIN
+        && solo_etimedout == ETIMEDOUT
+        && cycles_ok
+        && within_cap
+        && cap_fill_ok
+        && cap_overflow_rc == EAGAIN;
+
+    let _ = rt.finish_and_take_stdout();
+    drop(cpu_guard);
+    drop(cr3_guard);
+    drop(rt);
+    drop(user_space);
+
+    let all_ok = clone_thread_ok && rr_regs_ok && futex_requeue_ok && cleartid_reclaim_ok;
+    if all_ok {
+        serial_println!(
+            "[wmos] posix_pthreads_futex_v89 selftest ok clone_thread=ok rr_regs=ok futex_requeue=ok cleartid_reclaim=ok"
+        );
+    } else {
+        serial_println!(
+            "[wmos] posix_pthreads_futex_v89 selftest fail clone_thread={} rr_regs={} futex_requeue={} cleartid_reclaim={}",
+            clone_thread_ok,
+            rr_regs_ok,
+            futex_requeue_ok,
+            cleartid_reclaim_ok
         );
     }
     all_ok

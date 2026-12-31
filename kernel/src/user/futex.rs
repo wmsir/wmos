@@ -19,9 +19,29 @@ pub const FUTEX_WAIT: u64 = 0;
 #[allow(dead_code)]
 pub const FUTEX_WAKE: u64 = 1;
 
+/// Linux-compatible `futex(2)` requeue operation (wake `val`, requeue up to `val2` to `uaddr2`).
+#[allow(dead_code)]
+pub const FUTEX_REQUEUE: u64 = 3;
+
+/// Linux-compatible `futex(2)` compare-and-requeue operation (`*uaddr == val3` -> wake/requeue).
+#[allow(dead_code)]
+pub const FUTEX_CMP_REQUEUE: u64 = 4;
+
+/// Linux-compatible `futex(2)` bitset wait operation.
+#[allow(dead_code)]
+pub const FUTEX_WAIT_BITSET: u64 = 9;
+
+/// Linux-compatible `futex(2)` bitset wake operation.
+#[allow(dead_code)]
+pub const FUTEX_WAKE_BITSET: u64 = 10;
+
 /// Linux-compatible `FUTEX_PRIVATE_FLAG` bit masked off when decoding the command.
 #[allow(dead_code)]
 pub const FUTEX_PRIVATE_FLAG: u64 = 128;
+
+/// Linux-compatible `FUTEX_CLOCK_REALTIME` flag bit masked off when decoding the command.
+#[allow(dead_code)]
+pub const FUTEX_CLOCK_REALTIME: u64 = 256;
 
 /// Command mask isolating the base futex opcode (`op & 0x7F`).
 #[allow(dead_code)]
@@ -259,6 +279,29 @@ pub fn clear_address_space(cr3: u64) -> usize {
         }
     }
     cleared
+}
+
+/// Records an intra-process Ring-3 thread futex wait event in global telemetry counters.
+#[allow(dead_code)]
+pub fn record_wait(contended: bool) {
+    TOTAL_WAITS.fetch_add(1, Ordering::Relaxed);
+    if contended {
+        TOTAL_CONTENTIONS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Records an intra-process Ring-3 thread futex wakeup count in global telemetry counters.
+#[allow(dead_code)]
+pub fn record_wake(woken: u64) {
+    if woken > 0 {
+        TOTAL_WAKES.fetch_add(woken, Ordering::Relaxed);
+    }
+}
+
+/// Records an intra-process Ring-3 thread futex value-mismatch contention in global telemetry counters.
+#[allow(dead_code)]
+pub fn record_contention() {
+    TOTAL_CONTENTIONS.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Returns a snapshot of cumulative kernel futex wait, wake, and contention statistics.

@@ -492,6 +492,8 @@ fn ensure_parent_dirs(norm: &str) {
                 && !prefix.starts_with("disk/")
                 && prefix != "usb"
                 && !prefix.starts_with("usb/")
+                && prefix != "ext4"
+                && !prefix.starts_with("ext4/")
                 && prefix != "opt/gcc"
                 && !prefix.starts_with("opt/gcc/")
                 && dirs.insert(prefix.clone())
@@ -2107,6 +2109,24 @@ pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
         crate::serial_println!("[wmos] fs usb write {} ok ({} B)", norm, total);
         return Ok(data.len());
     }
+    if let Some(rel) = norm.strip_prefix("ext4/") {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
+        {
+            let mut guard = IrqGuard::acquire(&EXT4FS);
+            let vol = guard.inner_mut().as_mut().ok_or("No ext4 disk mounted")?;
+            let mut combined = vol.read_file(rel).unwrap_or_default();
+            if combined.len().saturating_add(data.len()) > ext4::MAX_EXT4_FILE_BYTES {
+                return Err("ext4 write exceeds 16 MiB limit");
+            }
+            combined.extend_from_slice(data);
+            vol.write_file(rel, &combined)?;
+        }
+        rcu_dentry_invalidate(&norm);
+        return Ok(data.len());
+    }
 
     ensure_parent_dirs(&norm);
     {
@@ -2166,6 +2186,25 @@ pub fn touch(name: &str) -> Result<(), &'static str> {
         if created {
             rcu_dentry_invalidate_all();
             crate::serial_println!("[wmos] fs usb write {} ok (0 B)", norm);
+        }
+        return Ok(());
+    }
+    if let Some(rel) = norm.strip_prefix("ext4/") {
+        if is_disk_readonly() {
+            crate::serial_println!("[wmos] fs write blocked (ro)");
+            return Err("Read-only kiosk mode");
+        }
+        let mut created = false;
+        {
+            let mut guard = IrqGuard::acquire(&EXT4FS);
+            let vol = guard.inner_mut().as_mut().ok_or("No ext4 disk mounted")?;
+            if vol.resolve_path(rel).is_none() {
+                vol.write_file(rel, &[])?;
+                created = true;
+            }
+        }
+        if created {
+            rcu_dentry_invalidate(&norm);
         }
         return Ok(());
     }
@@ -2287,7 +2326,7 @@ pub fn self_test() -> bool {
     read(TEST_FILE).is_none()
 }
 
-/// Self-test for WMOS v88.0.0 multi-port AHCI (`BlockBus::Ahci1..3`), C++20 FAT32 capacity
+/// Self-test for WMOS v89.0.0 multi-port AHCI (`BlockBus::Ahci1..3`), C++20 FAT32 capacity
 /// constants (`4096` files, `16` dir depth, `96 MiB` reads, `128`-sector bursts), and `O(log N)`
 /// case-insensitive `Fat32Volume` binary-search lookup & index rebuild after mutation.
 #[allow(dead_code)]
@@ -2481,4 +2520,11 @@ pub fn storage_fat32_v88_selftest() -> bool {
     }
 
     true
+}
+
+/// Self-test for WMOS v89 multi-block-group `16 MiB` `ext4` driver (Depth-0/1/2 extent trees,
+/// multi-group block/inode mapping, `i_blocks` 512-byte sector accounting, and CRC-16 `GDT_CSUM`).
+#[allow(dead_code)]
+pub fn ext4_large_multigroup_v89_selftest() -> bool {
+    ext4::ext4_large_multigroup_v89_selftest()
 }

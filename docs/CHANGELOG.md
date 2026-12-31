@@ -18,6 +18,24 @@
 
 ---
 
+## [v89.0.0] - 2026-12-31 (True Ring-3 POSIX Threads & Futex Cooperative Switching for Real C11 pthread / C++20 std::thread, Multi-Group 16 MiB Depth-1 Extent ext4, Native C/C++20 Code Studio & 60/60 Desktop/Chrome Visual Polish)
+
+- **变更类型**：`feat` / `arch` / `user` / `fs` / `gfx` / `toolchain` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - `Q1-Ring3-POSIX-Threads-Futex`：`kernel/src/arch/syscall.rs`、`kernel/src/user/futex.rs`
+  - `Q2-MultiGroup-16MiB-Extent-Ext4`：`kernel/src/fs/{ext4,mod}.rs`
+  - `Q3-Code-Studio-60-60-Polish`：`kernel/src/gfx/{apps,desktop}.rs`
+  - `Q4-Pthread-Examples-CLI-Guide`：`scripts/build-gnu-gcc.sh`、`tools/wmos_{gnu_gcc_toolchain,sdk}.py`、`docs/GNU_GCC_GUIDE.md`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/verify-qemu.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `89.0.0` / `26M8900`
+- **变更摘要**：
+  - **真 Ring-3 POSIX 多线程与 `futex` 协作切换（`syscall.rs`、`futex.rs`）**：实现非阻塞 `CLONE_THREAD`（`MAX_PROCESS_THREADS = 32`、独立 `SyscallRegs`/`IA32_FS_BASE`/`FXSAVE64`、`CLONE_PARENT_SETTID`/`CLONE_CHILD_SETTID`/`CLONE_CHILD_CLEARTID`）、`FUTEX_WAIT`/`WAIT_BITSET`/`WAKE`/`WAKE_BITSET`/`REQUEUE`/`CMP_REQUEUE`、每 8 次系统调用协作公平切换、`SYS_EXIT (60)` 单线程退出自动清零并唤醒 `clear_child_tid` 以及 `mprotect`/`munmap` 线程栈保护页 VMA 分裂（新增 `posix_pthreads_futex_v89_selftest()`）。
+  - **多块组 `16 MiB` 大文件 `ext4` 与 Depth-1 Extent 索引树（`ext4.rs`、`fs/mod.rs`）**：单文件上限由 `512 KiB` 提至 `16 MiB`，实现全块组 `0..group_count` 分配回收、`EXT4_BG_INODE_UNINIT`/`BLOCK_UNINIT` 位图合成、超 4 段自动升级为 Depth-1 Extent 索引树（4 KiB 块最高 `1,360` 段，`i_blocks` 计入索引叶块保持 `e2fsck -fn` 零错误）、元数据块回收与满目录扩块（新增 `ext4_large_multigroup_v89_selftest()`）。
+  - **原生 C/C++20 Code Studio、`60/60` 桌面视觉清屏与多线程工具链实测（`apps.rs`、`desktop.rs`、`build-gnu-gcc.sh`、`verify-qemu.sh`、`wmos_{gnu_gcc_toolchain,sdk}.py`）**：内置编辑器支持 C++20 语法高亮、`▶ Run F5` 实时调用 GNU `gcc`/`g++` 编译运行抽屉及报错行号跳转（新增 `code_studio_v89_selftest()` 与 `h38_v89`）；`desktop.rs` 新增 `tidy_wide_macos_stage` 与 `1280×800` Chrome 宽屏净距布局消除底窗微露；CI 第 10 阶段实机编译运行 C11 `pthread` 与 C++20 4 线程 `std::thread` + `std::mutex` + `std::condition_variable` + `thread_local`。
+- **验证结果**：
+  - 本地双架构门禁与安全审计验证中（待云端 10 阶段 CI 与 6 屏商业视觉 QA 回填）。
+
+---
+
 ## [v88.0.0] - 2026-12-31 (Native & Cross GNU G++ 13.3.0 C++20 + libstdc++, Multi-Port SATA AHCI 4-Disk + O(log N) Indexed 64 KiB Burst FAT32, 4-Slot Hot Compiler Driver Cache, Mixed C11+C++20 make & 60/60 Desktop Layout Polish)
 
 - **变更类型**：`feat` / `perf` / `drivers` / `fs` / `user` / `gfx` / `shell` / `toolchain` / `tools` / `ci` / `docs`

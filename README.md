@@ -1,6 +1,6 @@
-# WMOS (`v88.0.0` — Native & Cross GNU GCC/G++ 13.3.0 C11+C++20 + `libstdc++`, Multi-Port SATA AHCI + `O(log N)` Indexed `64 KiB` Burst FAT32, 4-Slot Hot Compiler Driver Cache & 60/60 Desktop Polish) — Dual-Arch Universal Commercial OS
+# WMOS (`v89.0.0` — True Ring-3 POSIX Threads & Futex for Real C11 `pthread` / C++20 `std::thread`, Multi-Group `16 MiB` Extent-Tree `ext4`, Native C/C++20 Code Studio & 60/60 Visual Polish) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v88.0.0` 全面升级为原生 + 跨平台完整 GNU `gcc` + `g++` 13.3.0（C11/GNU11 + C++17/C++20 + `libstdc++` + 异常/RTTI）与存储性能硬化版本**：新增多端口 SATA AHCI 4 盘驱动 `ahci`–`ahci3` 与 `O(log N)` 二分索引 / `64 KiB` 连续簇突发读 FAT32（`4096` 文件 / 深度 `16` / `96 MiB` 单文件）；原生接入 `g++`/`c++`/`x86_64-wmos-g++`、`CPLUS_INCLUDE_PATH`、4 槽 `<= 4 MiB` 热点驱动缓存与混合 C11+C++20 `make`；宿主机同步交付 `x86_64-wmos-g++` / `aarch64-wmos-g++` 与 `tools/wmos_sdk.py --compiler g++`；`1280×800` `Media Player` 与右侧平铺终端实现零重叠 `9 px` 净间距；随 **10 阶段 QEMU CI** 实机编译运行 C11、C++20 STL+异常与混合 C/C++ `make` 工程并发布 **22 项 GitHub Release 资产**；完整继承 `v87.0.0` Ring-3 `vfork`/`execve` ABI、`v86.0.0` ARM64 UEFI `BOOTAA64.EFI` 双镜像、全量 GB2312 6,763 字库与 `WMOS-Launcher.apk v88.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v89.0.0` 正式突破 Ring-3 真实 POSIX 多线程与生产级大文件持久化开发工作流**：内核实现非阻塞 `CLONE_THREAD`、每线程独立 `SyscallRegs`/`IA32_FS_BASE`/`FXSAVE64`、`FUTEX_WAIT`/`WAKE`/`CMP_REQUEUE`、`CLONE_CHILD_CLEARTID` 与单线程 `SYS_EXIT`，在 WMOS 内原生编译并运行真实 C11 `pthread` 与 C++20 4 线程 `std::thread`/`std::mutex`/`std::condition_variable`/`thread_local`；`ext4` 升级为多块组 `16 MiB` 单文件 + Depth-1 Extent 索引树（`e2fsck -fn` 零错误），可直接持久化 `1.1+ MiB` C++20 静态 ELF；内置文本编辑器升级为原生 C/C++20 Code Studio，支持 C++20 语法高亮、`▶ Run F5` 一键调用 GNU `gcc`/`g++` 编译运行与报错行号跳转；同步清理宽屏背景窗口微露并随 **10 阶段 QEMU CI** 发布 **22 项 GitHub Release 资产**；完整继承 `v88.0.0` GNU `gcc`+`g++` 13.3.0、多端口 AHCI、`O(log N)` FAT32、`v86.0.0` ARM64 UEFI `BOOTAA64.EFI` 双镜像与 `WMOS-Launcher.apk v89.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -25,9 +25,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v88.0.0`：原生 GNU `g++` 13.3.0 C++20 + 多端口 AHCI + `O(log N)` 索引 FAT32 + 热点驱动缓存）
+## 核心特性（`v89.0.0`：真 Ring-3 POSIX 多线程 `pthread`/`std::thread` + `16 MiB` 多块组 `ext4` + 原生 C/C++20 Code Studio）
 
-- **多端口 SATA AHCI 4 盘驱动、`O(log N)` 索引 `64 KiB` 突发读 FAT32 与 4 槽热点驱动缓存（`v88.0.0` 新增，`kernel/src/drivers/{ahci,block}.rs`、`kernel/src/fs/{fat32,mod}.rs`、`kernel/src/user/gnu_gcc.rs`）**：
+- **真 Ring-3 POSIX 多线程与 `futex` 调度（`v89.0.0` 新增，`kernel/src/arch/syscall.rs`、`kernel/src/user/futex.rs`、`scripts/build-gnu-gcc.sh`）**：
+  - 实现非阻塞 `CLONE_THREAD`（最多 `32` 线程/进程、独立 `SyscallRegs`/`IA32_FS_BASE`/`FXSAVE64`、`CLONE_PARENT_SETTID`/`CLONE_CHILD_SETTID`/`CLONE_CHILD_CLEARTID`）、`FUTEX_WAIT`/`WAKE`/`REQUEUE`/`CMP_REQUEUE`、协作公平让权及单线程 `SYS_EXIT` 自动唤醒 `pthread_join`；CI 第 10 阶段实机编译并运行 C11 `pthread` 与 C++20 4 线程 `std::thread`/`std::mutex`/`std::condition_variable`/`thread_local`。
+- **多块组 `16 MiB` 大文件 `ext4`、原生 C/C++20 Code Studio 与 `60/60` 桌面视觉清屏（`v89.0.0` 新增，`kernel/src/fs/{ext4,mod}.rs`、`kernel/src/gfx/{apps,desktop}.rs`、`tools/wmos_{gnu_gcc_toolchain,sdk}.py`）**：
+  - `ext4` 支持跨全部块组分配回收、Depth-1 Extent 索引树（最高 `1,360` 段、`16 MiB` 单文件、`e2fsck -fn` 零错误）与满目录扩块；内置编辑器新增 C++20 语法高亮、`▶ Run F5` 实时 GNU `gcc`/`g++` 编译运行控制台及报错行号高亮跳转（新增 `h38_v89` 自检）；宽屏桌面与 Chrome 自动清屏收纳闲置底窗实现零微露净距。
+
+- **多端口 SATA AHCI 4 盘驱动、`O(log N)` 索引 `64 KiB` 突发读 FAT32 与 4 槽热点驱动缓存（`v88.0.0`，`kernel/src/drivers/{ahci,block}.rs`、`kernel/src/fs/{fat32,mod}.rs`、`kernel/src/user/gnu_gcc.rs`）**：
   - AHCI 支持 `ahci`–`ahci3` 最多 4 块 SATA 硬盘（每槽 `64 KiB` PRDT DMA 缓冲）并打通多 SATA 盘自动挂载 `/opt/gcc`；FAT32 升级为深度 `16` / `4096` 文件 / `96 MiB` 单文件 / `128` 扇区（`64 KiB`）连续簇突发读与零堆分配 `O(log N)` 二分索引，大幅提速 C/C++ STL 头文件检索；`gnu_gcc.rs` 新增 4 槽 `<= 4 MiB` `HOT_BIN_CACHE` 缓存 `gcc`/`g++`/`as`/`ld`/`ar` 并自动绕过 `cc1`/`cc1plus`。
 - **原生与跨平台 GNU `g++` 13.3.0（C++17/C++20 + `libstdc++`）、混合 C11+C++20 `make` 与桌面 `60/60` 布局打磨（`v88.0.0` 新增，`kernel/src/user/gnu_gcc.rs`、`kernel/src/shell.rs`、`kernel/src/gfx/desktop.rs`、`scripts/build-gnu-gcc.sh`、`tools/wmos_{gnu_gcc_toolchain,sdk}.py`）**：
   - Shell 原生支持 `g++`/`c++`/`x86_64-wmos-g++`（`--run`、`-std=c++17`/`c++20`、STL + `try`/`catch` 异常）及混合 C11+C++20 `make`（自动将只读 `/opt/gcc` 源文件的 `.o` 重定向至 `/tmp`，新增 `h37_v88` 自检）；`build-gnu-gcc.sh` 与 CI 第 10 阶段实机验证 `cpp20_demo.cpp` 与 `mix_proj`；`desktop.rs` 消除 `1280×800` `Media Player` 与右侧终端重叠。
