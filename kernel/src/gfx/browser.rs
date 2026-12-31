@@ -8738,7 +8738,7 @@ fn decorate_portal_brand_orb(
     }
     let cx_2 = (x * 2 + disp_w) as isize;
     let cy_2 = (y * 2 + disp_h) as isize;
-    let r_px = (min_dim / 2).saturating_sub(2).max(6);
+    let r_px = (min_dim / 2).saturating_sub(3).max(6);
     let r_2 = (r_px * 2) as isize;
     let cx_q4 = (cx_2 as i64) * 8;
     let cy_q4 = (cy_2 as i64) * 8;
@@ -16973,5 +16973,21 @@ pub fn browser_icons_v90_selftest() -> bool {
     app.sync_omnibox_from_active();
     app.render(&mut fb, &win, dark_pal);
 
-    favicons_ok && toolbar_ok && padlock_ok && star_ok && portal_orb_ok
+    let all_ok = favicons_ok && toolbar_ok && padlock_ok && star_ok && portal_orb_ok;
+    if !all_ok {
+        crate::serial_println!(
+            "[wmos] browser_icons_v90 diag fav={} tool={} lock={} star={} orb={} (w36={} b36={} w48={} bl48={} e48={})",
+            favicons_ok,
+            toolbar_ok,
+            padlock_ok,
+            star_ok,
+            portal_orb_ok,
+            orb_white_px,
+            orb_border_clean,
+            orb48_white,
+            orb48_blue,
+            orb48_edges_clean
+        );
+    }
+    all_ok
 }
