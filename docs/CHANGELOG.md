@@ -32,7 +32,9 @@
   - **原生 GNU `g++` 13.3.0（C++17/C++20 + `libstdc++`）、4 槽热点驱动缓存与混合 C11+C++20 `make`（`gnu_gcc.rs`、`shell.rs`）**：完整支持 `g++`/`c++`/`x86_64-wmos-g++`（`--run`、`-std=c++17`/`c++20`、`CPLUS_INCLUDE_PATH`、STL 与 `try`/`catch` 异常）；新增 4 槽 `HOT_BIN_CACHE`（上限 `4 MiB`/槽）缓存 `gcc`/`g++`/`as`/`ld`/`ar` 并自动绕过大体积 `cc1`/`cc1plus`；`make` 支持 `CXX=g++`、`CXXFLAGS`、多轮变量展开与只读 `/opt/gcc/` 源文件的 `/tmp/wmos_mk_*.o` 自动重定向（新增 `gnu_gxx_cpp20_v88_selftest()` 与 `h37_v88`）。
   - **全量 C+C++20 `x86-64-v1` 工具链盘、宿主机 `g++` 交叉工具链与 `1280×800` 桌面布局无重叠精修（`build-gnu-gcc.sh`、`wmos_gnu_gcc_toolchain.py`、`wmos_sdk.py`、`desktop.rs`、`verify-qemu.sh`）**：`build-gnu-gcc.sh` Stage 2 开启 `--enable-languages=c,c++` 并对 `g++`/`cc1plus`/`libstdc++.a` 及 C++20/混合 C+C++ 冒烟程序执行 `objdump` ISA 门禁；`desktop.rs` 精调 `1280×800` `Media Player` 坐标消除与右侧终端的边缘重叠；CI 第 10 阶段升级至 `-m 1024M` 并实机验证 `g++ --version`、`g++ --run -O2 -Wall -std=c++20 /opt/gcc/examples/cpp20_demo.cpp`、`make -C /opt/gcc/examples/mix_proj` 与 `run /tmp/mix_demo.elf`。
 - **验证结果**：
-  - 本地双架构门禁与安全审计验证中（待云端 10 阶段 CI 与 6 屏商业视觉 QA 回填）。
+  - 本地双架构门禁：`x86_64` release（`cargo build --release`）、`wmos-core`（`11/11` 测试）、`kernel-aarch64`（`-D warnings`）全部 **0 errors, 0 warnings**；`WMOS_GNU_GCC_TOOLCHAIN_SELFTEST_PASS` 与 `[wmos_sdk] self-test PASS` 通过；`wmos_redteam_audit.py audit` **`OVERALL VERDICT: PASS`**（`242` Rust 文件 / `447,666` 行、`15/15`、`f32/f64 = 0`）；`bash -n` 与 `CR = 0` 全部通过。
+  - 云端 10 阶段 QEMU CI：[`#52930222673`](https://github.com/wmsir/wmos/actions/runs/52930222673)（`55db161`）一次 **`success`**，Stage `[10/10]` 实机挂载 `WMOSGCC`（`files=2111`），通过 `h37_v88` 自检、`gcc (GCC) 13.3.0` C11、`g++ (GCC) 13.3.0` C++20 STL + `try/catch` 异常（`WMOS_GNU_GXX_CPP20_OK gnuc=13 std=202002 sum=55 caught=wmos-cpp20 sorted=1,2,3,4,5`，`1,129,248 B` 静态 ELF64）以及混合 C11+C++20 `make -C /opt/gcc/examples/mix_proj`（`WMOS_GNU_MIX_MAKE_OK res=42`，`1,128,816 B`）。
+  - 6 屏商业视觉 QA：**`59.0/60`**（`VERDICT: SHIP`，`1280×800` `Media Player` 与右侧 `Terminal` 零重叠净间距已确认修复）。
 
 ---
 
