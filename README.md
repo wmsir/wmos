@@ -1,6 +1,6 @@
-# WMOS (`v89.0.0` — True Ring-3 POSIX Threads & Futex for Real C11 `pthread` / C++20 `std::thread`, Multi-Group `16 MiB` Extent-Tree `ext4`, Native C/C++20 Code Studio & 60/60 Visual Polish) — Dual-Arch Universal Commercial OS
+# WMOS (`v90.0.0` — Apple macOS Sequoia / iOS 18 / iPadOS 18 Flagship Dual-Arch UI Icons & 22 Unified SF Symbols: True G2 Superellipse Squircles, Finder-First HIG Dock + Sequoia Trash & 4x Supersampled ARM64 Parity) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v89.0.0` 正式突破 Ring-3 真实 POSIX 多线程与生产级大文件持久化开发工作流**：内核实现非阻塞 `CLONE_THREAD`、每线程独立 `SyscallRegs`/`IA32_FS_BASE`/`FXSAVE64`、`FUTEX_WAIT`/`WAKE`/`CMP_REQUEUE`、`CLONE_CHILD_CLEARTID` 与单线程 `SYS_EXIT`，在 WMOS 内原生编译并运行真实 C11 `pthread` 与 C++20 4 线程 `std::thread`/`std::mutex`/`std::condition_variable`/`thread_local`；`ext4` 升级为多块组 `16 MiB` 单文件 + Depth-1 Extent 索引树（`e2fsck -fn` 零错误），可直接持久化 `1.1+ MiB` C++20 静态 ELF；内置文本编辑器升级为原生 C/C++20 Code Studio，支持 C++20 语法高亮、`▶ Run F5` 一键调用 GNU `gcc`/`g++` 编译运行与报错行号跳转；同步清理宽屏背景窗口微露并随 **10 阶段 QEMU CI** 发布 **22 项 GitHub Release 资产**；完整继承 `v88.0.0` GNU `gcc`+`g++` 13.3.0、多端口 AHCI、`O(log N)` FAT32、`v86.0.0` ARM64 UEFI `BOOTAA64.EFI` 双镜像与 `WMOS-Launcher.apk v89.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v90.0.0` 全面对标苹果 macOS Sequoia / iOS 18 / iPadOS 18 HIG 完成双架构 UI 图标与 SF Symbols 旗舰级重绘**：全系统升级纯整数 G2 连续超椭圆圆角 + 顶部高光内描边 + 柔和接触阴影，重绘 15 款核心应用与桌面拉丝铝 SSD/磨砂玻璃废纸篓图标；macOS/iPadOS/ARM64 Dock 统一对齐苹果 HIG 布局（访达首位 + 分隔线右侧磨砂废纸篓）；导出 22 枚统一矢量 `SfSymbolKind`，全面替换 Kiosk/ARM64 纯色圆点占位并升级控制中心 `22px` Sequoia 胶囊滑块、Chrome 标签页 Favicon/挂锁/门户徽标、媒体播放器 AirPlay 及球面高光红绿灯；原生 ARM64 同步落地 4×4 超采样抗锯齿 7 槽 Dock（含 Safari 45° 四面指南针）与平滑 ``；随 **10 阶段 QEMU CI** 校验 `h39_v90` 与 `[wmos-arm64] icons_v90` 并发布 **22 项 GitHub Release 资产**；完整继承 `v89.0.0` 真 Ring-3 POSIX 多线程 `pthread`/`std::thread`、`16 MiB` 多块组 `ext4`、原生 C/C++20 Code Studio、GNU `gcc`+`g++` 13.3.0 与 `WMOS-Launcher.apk v90.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -25,9 +25,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v89.0.0`：真 Ring-3 POSIX 多线程 `pthread`/`std::thread` + `16 MiB` 多块组 `ext4` + 原生 C/C++20 Code Studio）
+## 核心特性（`v90.0.0`：对标苹果 macOS Sequoia / iOS 18 旗舰级双架构 UI 图标与 22 枚统一 SF Symbols）
 
-- **真 Ring-3 POSIX 多线程与 `futex` 调度（`v89.0.0` 新增，`kernel/src/arch/syscall.rs`、`kernel/src/user/futex.rs`、`scripts/build-gnu-gcc.sh`）**：
+- **真 G2 连续超椭圆图标、Sequoia 磨砂废纸篓与苹果 HIG Dock / 控制中心（`v90.0.0` 新增，`kernel/src/gfx/{icons,plugin,desktop,player}.rs`）**：
+  - 全系统采用纯整数 G2 超椭圆 SDF + 顶部高光内描边 + 底部接触阴影，重绘全部 15 款核心应用与桌面图标（Finder 柔化 S 曲线、无铅笔 Sequoia Notes、无白框深石墨 Terminal、12 齿双层金属 Settings、3 层琥珀 Home、放大圆键+橙色 `=` 胶囊 Calculator、4×4 SSAA Chrome、正片叠底 Photos、拉丝铝 Macintosh HD、磨砂玻璃废纸篓）；macOS/iPadOS Dock 统一访达居左第 1 位 + 右侧废纸篓，控制中心升级高对比 SF Symbols 与 `22px` Sequoia 胶囊滑块，媒体播放器启用真 `AirPlay` 符号。
+- **Kiosk/Chrome 全量分级 SF Symbols 与 ARM64 4× 超采样图标追平（`v90.0.0` 新增，`kernel/src/gfx/{kiosk,browser}.rs`、`kernel-aarch64/src/{ui,apps_ui,shell_ux}.rs`）**：
+  - 彻底清除 Kiosk 与 ARM64 全部纯色圆点占位并替换为 22 枚统一矢量 `SfSymbolKind`；精修 Chrome 标签页 Favicon、`14px` 挂锁与门户徽标；ARM64 落地 `i128` G2 超椭圆 + 4×4 超采样 7 槽 HIG Dock（含 Safari 45° 四面指南针与磨砂废纸篓）及 16×16 平滑 ``（新增 `h39_v90` 与 `[wmos-arm64] icons_v90` 自检）。
+
+- **真 Ring-3 POSIX 多线程与 `futex` 调度（`v89.0.0`，`kernel/src/arch/syscall.rs`、`kernel/src/user/futex.rs`、`scripts/build-gnu-gcc.sh`）**：
   - 实现非阻塞 `CLONE_THREAD`（最多 `32` 线程/进程、独立 `SyscallRegs`/`IA32_FS_BASE`/`FXSAVE64`、`CLONE_PARENT_SETTID`/`CLONE_CHILD_SETTID`/`CLONE_CHILD_CLEARTID`）、`FUTEX_WAIT`/`WAKE`/`REQUEUE`/`CMP_REQUEUE`、协作公平让权及单线程 `SYS_EXIT` 自动唤醒 `pthread_join`；CI 第 10 阶段实机编译并运行 C11 `pthread` 与 C++20 4 线程 `std::thread`/`std::mutex`/`std::condition_variable`/`thread_local`。
 - **多块组 `16 MiB` 大文件 `ext4`、原生 C/C++20 Code Studio 与 `60/60` 桌面视觉清屏（`v89.0.0` 新增，`kernel/src/fs/{ext4,mod}.rs`、`kernel/src/gfx/{apps,desktop}.rs`、`tools/wmos_{gnu_gcc_toolchain,sdk}.py`）**：
   - `ext4` 支持跨全部块组分配回收、Depth-1 Extent 索引树（最高 `1,360` 段、`16 MiB` 单文件、`e2fsck -fn` 零错误）与满目录扩块；内置编辑器新增 C++20 语法高亮、`▶ Run F5` 实时 GNU `gcc`/`g++` 编译运行控制台及报错行号高亮跳转（新增 `h38_v89` 自检）；宽屏桌面与 Chrome 自动清屏收纳闲置底窗实现零微露净距。

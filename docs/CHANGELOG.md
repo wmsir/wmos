@@ -18,6 +18,24 @@
 
 ---
 
+## [v90.0.0] - 2026-12-31 (Apple macOS Sequoia / iOS 18 / iPadOS 18 Flagship Dual-Arch UI Icon & SF Symbols Master Overhaul: True G2 Superellipse Squircles + Specular Rim + Contact Shadows, Finder-First HIG Dock + Sequoia Frosted-Mesh Trash, 22 Unified SF Symbols across Control Center / Kiosk / Chrome / Media & 4x Supersampled ARM64 Icons)
+
+- **变更类型**：`feat` / `gfx` / `ui` / `arm64` / `ci` / `docs`
+- **改动文件**：
+  - `R1-x86_64-Icons-SF-Symbols`：`kernel/src/gfx/icons.rs`
+  - `R2-Dock-HIG-CC-iOS-Player`：`kernel/src/gfx/{plugin,desktop,player}.rs`
+  - `R3-Chrome-Kiosk-SF-Symbols`：`kernel/src/gfx/{browser,kiosk}.rs`
+  - `R4-ARM64-Supersampled-Icons`：`kernel-aarch64/src/{ui,apps_ui,shell_ux}.rs`
+  - 集成、校验与文档：`kernel/src/main.rs`、`kernel-aarch64/src/main.rs`、`scripts/verify-qemu.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `90.0.0` / `26M9000`
+- **变更摘要**：
+  - **真苹果 G2 连续超椭圆图标引擎与 22 枚统一 SF Symbols（`icons.rs`）**：全面升级纯整数 Q12 G2 超椭圆 SDF、底部接触阴影与顶部高光内描边；全量重绘 15 款核心应用与桌面图标（Finder 柔化 S 形分割、去除 Notes 过时铅笔、无白框深石墨 Terminal、12 齿双层金属 Settings、3 层半透琥珀 Home、放大圆键+橙色 `=` 胶囊 Calculator、珍珠灰底 4×4 SSAA Chrome、正片叠底 Photos、交叉阴影 App Store、拉丝铝 Macintosh HD、Sequoia 磨砂玻璃废纸篓、8 位平滑 `` 与空气留白电池），导出 22 枚 `SfSymbolKind`（`icons_v90_selftest()`）。
+  - **macOS/iPadOS HIG Dock、控制中心胶囊滑块、灵动岛与媒体播放器精修（`plugin.rs`、`desktop.rs`、`player.rs`）**：macOS/iPadOS Dock 对齐苹果 HIG 顺序（访达居左第 1 位 + 分隔线右侧磨砂废纸篓）；升级球面高光暗边红绿灯、纯黑深蓝宝石镜片灵动岛、控制中心高对比 SF Symbols + `22px` Sequoia 胶囊滑块 + 全部底部快捷按钮图标及媒体播放器 `AirPlay`/`SpeakerWave`/精修播控符号（`dock_cc_icons_v90_selftest()`、`desktop_ui_icons_v90_selftest()`）。
+  - **Kiosk/Chrome 全量 SF Symbols 与 ARM64 4× 超采样图标追平（`kiosk.rs`、`browser.rs`、`kernel-aarch64/src/{ui,apps_ui,shell_ux}.rs`）**：彻底替换 Kiosk 全部圆点占位为分级 SF Symbols 徽标，精修 Chrome 标签页 Favicon/`14px` 挂锁/工具栏与门户徽标（`h39_v90`）；ARM64 落地 `i128` G2 超椭圆 + 4×4 超采样 7 槽 HIG Dock（含 Safari 45° 四面指南针与磨砂废纸篓）、平滑 ``、留白电池与 4 枚 SF Symbol 状态胶囊（`[wmos-arm64] icons_v90`）。
+- **验证结果**：
+  - 本地双架构门禁与安全审计验证中（待云端 10 阶段 CI 与苹果 HIG 逐像素视觉复审回填）。
+
+---
+
 ## [v89.0.0] - 2026-12-31 (True Ring-3 POSIX Threads & Futex Cooperative Switching for Real C11 pthread / C++20 std::thread, Multi-Group 16 MiB Depth-1 Extent ext4, Native C/C++20 Code Studio & 60/60 Desktop/Chrome Visual Polish)
 
 - **变更类型**：`feat` / `arch` / `user` / `fs` / `gfx` / `toolchain` / `tools` / `ci` / `docs`

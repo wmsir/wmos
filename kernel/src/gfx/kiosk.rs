@@ -104,7 +104,7 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     );
 
     // Subtle frosted version badge
-    let ver_str = "v89.0.0";
+    let ver_str = "v90.0.0";
     let ver_tw = ttf::text_width_px(ver_str, 11);
     let ver_w = ver_tw + 16;
     let ver_x = 38 + title_w + 12;
@@ -150,13 +150,13 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
         )
     };
     let p_tw = ttf::text_width_px(pill_txt, 12);
-    let p_w = (p_tw + 32).min(w.saturating_sub(180));
+    let p_w = (p_tw + 36).min(w.saturating_sub(180));
     let p_x = w.saturating_sub(p_w + 18);
     fb.fill_rounded_rect_alpha(p_x, 10, p_w, 24, 12, pill_tint, 168);
     fb.draw_rounded_rect_outline_alpha(p_x, 10, p_w, 24, 12, pill_border, 96);
-    fb.draw_circle_aa((p_x + 12) as isize * 2, 22 * 2, 6, dot_col);
+    icons::draw_sf_symbol(fb, p_x + 8, 16, 12, icons::SfSymbolKind::LockShield, dot_col);
     let p_ty = if has_ttf { 15 } else { 18 };
-    ttf::draw_str(fb, p_x + 22, p_ty, pill_txt, 12, pill_fg, p_w.saturating_sub(28));
+    ttf::draw_str(fb, p_x + 24, p_ty, pill_txt, 12, pill_fg, p_w.saturating_sub(30));
 
     // 3. Structured 2-Column Balanced Viewport Layout
     let pad_x = 24usize.min(w / 20).max(10);
@@ -255,14 +255,22 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
         let stack_h = label_gap + clk_h_eff + date_gap + 15 + pill_gap + 22;
         let top_y = content_y + clock_h.saturating_sub(stack_h) / 2;
 
-        ttf::draw_str(
+        icons::draw_sf_symbol(
             fb,
             cx0,
+            top_y.saturating_sub(1),
+            13,
+            icons::SfSymbolKind::ClockDial,
+            Color::rgb(112, 188, 255),
+        );
+        ttf::draw_str(
+            fb,
+            cx0 + 18,
             top_y,
             "LOCAL TIME",
             11,
             Color::rgb(156, 174, 204),
-            c_inner_w,
+            c_inner_w.saturating_sub(18),
         );
 
         let clock_y = top_y + label_gap;
@@ -335,7 +343,7 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
             let sb_sub = format!("SB {}/{}", snap_cnt, aud_cnt);
             let http_sub = format!("HTTP :{}", httpd::HTTP_PORT);
 
-            let tiles: [(&str, &str, &str, Color); 4] = [
+            let tiles: [(&str, &str, &str, Color, icons::SfSymbolKind); 4] = [
                 (
                     "NETWORK",
                     net_str.as_str(),
@@ -345,18 +353,21 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                     } else {
                         Color::rgb(152, 158, 172)
                     },
+                    icons::SfSymbolKind::Globe,
                 ),
                 (
                     "SOFTBUS",
                     peer_val.as_str(),
                     "Continuity Mesh",
                     Color::rgb(56, 189, 248),
+                    icons::SfSymbolKind::NetworkNodes,
                 ),
                 (
                     "IOT FLEET",
                     iot_val.as_str(),
                     "Active Nodes",
                     Color::rgb(45, 212, 191),
+                    icons::SfSymbolKind::AntennaWaves,
                 ),
                 (
                     "WATCHDOG",
@@ -367,15 +378,16 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                     } else {
                         Color::rgb(255, 184, 56)
                     },
+                    icons::SfSymbolKind::HeartEcg,
                 ),
             ];
 
-            for (idx, &(label, val, sub, dot)) in tiles.iter().enumerate() {
+            for (idx, &(label, val, sub, accent_col, sym)) in tiles.iter().enumerate() {
                 let col_i = idx % 2;
                 let row_i = idx / 2;
                 let tx = left_x + col_i * (tile_w + bento_gap);
                 let ty = bento_y + row_i * (tile_h + bento_gap);
-                draw_bento_tile(fb, tx, ty, tile_w, tile_h, label, val, sub, dot, has_ttf);
+                draw_bento_tile(fb, tx, ty, tile_w, tile_h, label, val, sub, accent_col, sym, has_ttf);
             }
         }
 
@@ -409,7 +421,7 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
             let eye_y = hero_y + 22;
             let eye_txt = "FLEET SIGNAGE";
             let eye_tw = ttf::text_width_px(eye_txt, 11);
-            let eye_w = eye_tw + 20;
+            let eye_w = eye_tw + 32;
             fb.fill_rounded_rect_alpha(inner_x, eye_y, eye_w, 22, 11, Color::rgb(10, 132, 255), 48);
             fb.draw_rounded_rect_outline_alpha(
                 inner_x,
@@ -420,14 +432,22 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                 Color::rgb(112, 188, 255),
                 116,
             );
+            icons::draw_sf_symbol(
+                fb,
+                inner_x + 7,
+                eye_y + 5,
+                12,
+                icons::SfSymbolKind::AntennaWaves,
+                Color::rgb(156, 212, 255),
+            );
             ttf::draw_str(
                 fb,
-                inner_x + 10,
+                inner_x + 22,
                 eye_y + if has_ttf { 5 } else { 7 },
                 eye_txt,
                 11,
                 Color::rgb(156, 212, 255),
-                eye_w,
+                eye_w.saturating_sub(24),
             );
 
             let snap = fleet::snapshot();
@@ -535,30 +555,38 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                     );
                     let badge_txt = "COMMERCIAL GA";
                     let b_tw = ttf::text_width_px(badge_txt, 10);
-                    let b_w = b_tw + 16;
+                    let b_w = b_tw + 30;
                     let b_x = inner_x + inner_w.saturating_sub(b_w);
-                    fb.fill_rounded_rect_alpha(b_x, hdr_y, b_w, 18, 9, Color::rgb(52, 199, 89), 34);
+                    fb.fill_rounded_rect_alpha(b_x, hdr_y, b_w, 20, 10, Color::rgb(52, 199, 89), 34);
                     fb.draw_rounded_rect_outline_alpha(
                         b_x,
                         hdr_y,
                         b_w,
-                        18,
-                        9,
+                        20,
+                        10,
                         Color::rgb(82, 224, 128),
                         92,
                     );
+                    icons::draw_sf_symbol(
+                        fb,
+                        b_x + 7,
+                        hdr_y + 4,
+                        12,
+                        icons::SfSymbolKind::Sparkles,
+                        Color::rgb(142, 242, 178),
+                    );
                     ttf::draw_str(
                         fb,
-                        b_x + 8,
-                        hdr_y + if has_ttf { 4 } else { 5 },
+                        b_x + 22,
+                        hdr_y + if has_ttf { 5 } else { 6 },
                         badge_txt,
                         10,
                         Color::rgb(186, 246, 204),
-                        b_w.saturating_sub(8),
+                        b_w.saturating_sub(24),
                     );
 
                     // 2x2 Harmonious Apple Bento Capability Grid (tight vertical rhythm, zero voids)
-                    let grid_y0 = hdr_y + 26;
+                    let grid_y0 = hdr_y + 27;
                     let avail_h = grid_limit_y.saturating_sub(grid_y0);
                     let cap_gap = 12usize;
                     let cap_h = (avail_h.saturating_sub(cap_gap) / 2).clamp(62, 128);
@@ -566,38 +594,42 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                     let grid_y = grid_y0 + avail_h.saturating_sub(used_grid_h).min(18) / 2;
                     let cap_w = inner_w.saturating_sub(cap_gap) / 2;
 
-                    let caps: [(&str, &str, &str, Color); 4] = [
+                    let caps: [(&str, &str, &str, Color, icons::SfSymbolKind); 4] = [
                         (
                             "SECURITY",
                             "Zero-Trust Security",
                             "Ed25519 Signed \u{00B7} TLS 1.3 \u{00B7} TPM2",
                             Color::rgb(52, 199, 89),
+                            icons::SfSymbolKind::LockShield,
                         ),
                         (
                             "ISOLATION",
                             "Offline VT-x MicroVM",
                             "Linux 6.12 \u{00B7} NAT 10.0.20.1",
                             Color::rgb(56, 189, 248),
+                            icons::SfSymbolKind::CubeTransparent,
                         ),
                         (
                             "UPDATES",
                             "Atomic A/B OTA",
                             "Dual-Slot \u{00B7} Auto-Rollback Ready",
                             Color::rgb(168, 132, 255),
+                            icons::SfSymbolKind::ArrowRefresh,
                         ),
                         (
                             "PLATFORM",
                             "Unified Multi-Arch",
                             "x86_64 + ARM64 \u{00B7} Apple HIG UI",
                             Color::rgb(255, 178, 56),
+                            icons::SfSymbolKind::CpuChip,
                         ),
                     ];
-                    for (idx, &(tag, title, detail, accent_col)) in caps.iter().enumerate() {
+                    for (idx, &(tag, title, detail, accent_col, sym)) in caps.iter().enumerate() {
                         let col_i = idx % 2;
                         let row_i = idx / 2;
                         let px = inner_x + col_i * (cap_w + cap_gap);
                         let py = grid_y + row_i * (cap_h + cap_gap);
-                        draw_capability_pill(fb, px, py, cap_w, cap_h, tag, title, detail, accent_col, has_ttf);
+                        draw_capability_pill(fb, px, py, cap_w, cap_h, tag, title, detail, accent_col, sym, has_ttf);
                     }
                 }
 
@@ -622,20 +654,22 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                     "Display {}{}{} {}-bit \u{00B7} Double-Buffered Liquid Glass \u{00B7} {}",
                     summary.fb.width, mul_sym, summary.fb.height, summary.fb.bpp, storage_state
                 );
-                fb.draw_circle_aa(
-                    (inner_x + 14) as isize * 2,
-                    (spec_y + spec_h / 2) as isize * 2,
-                    5,
-                    Color::rgb(64, 168, 255),
+                icons::draw_sf_symbol(
+                    fb,
+                    inner_x + 10,
+                    spec_y + (spec_h.saturating_sub(13)) / 2,
+                    13,
+                    icons::SfSymbolKind::AirPlay,
+                    Color::rgb(96, 184, 255),
                 );
                 ttf::draw_str(
                     fb,
-                    inner_x + 26,
+                    inner_x + 28,
                     spec_y + if has_ttf { 10 } else { 13 },
                     spec_line.as_str(),
                     12,
                     Color::rgb(192, 206, 230),
-                    inner_w.saturating_sub(36),
+                    inner_w.saturating_sub(38),
                 );
             }
 
@@ -662,25 +696,25 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
                 let snap_lbl = if snap_cnt == 1 { "snap" } else { "snaps" };
                 let log_lbl = if aud_cnt == 1 { "log" } else { "logs" };
                 let sb_str = format!("{} {} \u{00B7} {} {}", snap_cnt, snap_lbl, aud_cnt, log_lbl);
-                let items: [(&str, &str, Color); 3] = [
-                    ("APPLIANCE MODE", mode_desc, Color::rgb(64, 168, 255)),
-                    ("HTTP TELEMETRY", req_str.as_str(), Color::rgb(52, 199, 89)),
-                    ("SANDBOX AUDIT", sb_str.as_str(), Color::rgb(168, 132, 255)),
+                let items: [(&str, &str, Color, icons::SfSymbolKind); 3] = [
+                    ("APPLIANCE MODE", mode_desc, Color::rgb(64, 168, 255), icons::SfSymbolKind::Sliders),
+                    ("HTTP TELEMETRY", req_str.as_str(), Color::rgb(52, 199, 89), icons::SfSymbolKind::Globe),
+                    ("SANDBOX AUDIT", sb_str.as_str(), Color::rgb(168, 132, 255), icons::SfSymbolKind::LockShield),
                 ];
-                for (i, &(k, v, dot_col)) in items.iter().enumerate() {
+                for (i, &(k, v, sym_col, sym)) in items.iter().enumerate() {
                     let mx = metric_x0 + i * metric_w;
                     if i > 0 {
                         fb.fill_rect_alpha(mx.saturating_sub(10), sy + 14, 1, strip_h - 28, color::WHITE, 26);
                     }
-                    fb.draw_circle_aa((mx + 3) as isize * 2, (sy + 18) as isize * 2, 4, dot_col);
+                    icons::draw_sf_symbol(fb, mx, sy + 12, 12, sym, sym_col.lighten(32));
                     ttf::draw_str(
                         fb,
-                        mx + 12,
+                        mx + 16,
                         sy + 13,
                         k,
                         10,
                         Color::rgb(156, 174, 204),
-                        metric_w.saturating_sub(22),
+                        metric_w.saturating_sub(26),
                     );
                     ttf::draw_str(
                         fb,
@@ -733,10 +767,17 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     } else {
         Color::rgb(255, 184, 56)
     };
-    fb.draw_circle_aa(
-        (pill_x + 16) as isize * 2,
-        (pill_y + FOOTER_PILL_H / 2) as isize * 2,
-        6,
+    let footer_sym = if net_up && wdt.healthy {
+        icons::SfSymbolKind::Checkmark
+    } else {
+        icons::SfSymbolKind::HeartEcg
+    };
+    icons::draw_sf_symbol(
+        fb,
+        pill_x + 11,
+        pill_y + (FOOTER_PILL_H.saturating_sub(12)) / 2,
+        12,
+        footer_sym,
         status_dot,
     );
 
@@ -778,9 +819,9 @@ fn resolve_signage_copy(snap: &fleet::FleetSignage, has_ttf: bool) -> (String, S
         || snap.body.trim().is_empty();
     if legacy_or_default {
         let title = if has_ttf {
-            String::from("WMOS 89 \u{2014} Commercial Spatial & Edge OS")
+            String::from("WMOS 90 \u{2014} Commercial Spatial & Edge OS")
         } else {
-            String::from("WMOS 89 - Commercial Spatial & Edge OS")
+            String::from("WMOS 90 - Commercial Spatial & Edge OS")
         };
         let body = String::from(
             "Unified macOS Sequoia, iPadOS 18 & iOS 18 continuity with zero-trust edge telemetry.",
@@ -802,6 +843,7 @@ fn draw_capability_pill(
     title: &str,
     detail: &str,
     accent_col: Color,
+    sym: icons::SfSymbolKind,
     has_ttf: bool,
 ) {
     if w < 80 || h < 52 {
@@ -818,33 +860,48 @@ fn draw_capability_pill(
     let title_px: u16 = if w >= 240 { 15 } else { 13 };
     let detail_px: u16 = if w >= 240 { 12 } else { 11 };
 
-    let header_h = 18usize;
-    let gap1 = 5usize;
-    let gap2 = 4usize;
-    let content_h = header_h + gap1 + (title_px as usize) + gap2 + (detail_px as usize);
+    let badge_sz = if h >= 92 { 28usize } else { 26usize };
+    let badge_r = if badge_sz >= 28 { 8usize } else { 7usize };
+    let gap1 = if h >= 92 { 7usize } else { 4usize };
+    let gap2 = if h >= 92 { 5usize } else { 3usize };
+    let content_h = badge_sz + gap1 + (title_px as usize) + gap2 + (detail_px as usize);
     let top_y = y + h.saturating_sub(content_h) / 2;
 
-    // Subtle frosted icon pill + crisp category eyebrow (unified Apple Bento grammar)
-    let badge_sz = 18usize;
-    fb.fill_rounded_rect_alpha(x + pad, top_y, badge_sz, badge_sz, 5, accent_col, 38);
-    fb.draw_rounded_rect_outline_alpha(x + pad, top_y, badge_sz, badge_sz, 5, accent_col, 108);
-    fb.draw_circle_aa(
-        (x + pad + badge_sz / 2) as isize * 2,
-        (top_y + badge_sz / 2) as isize * 2,
-        5,
-        accent_col.lighten(32),
+    // Tinted Apple rounded-square SF Symbol badge with specular top highlight
+    let bx = x + pad;
+    let by = top_y;
+    fb.fill_rounded_rect_alpha(bx, by, badge_sz, badge_sz, badge_r, accent_col, 44);
+    fb.draw_rounded_rect_outline_alpha(
+        bx,
+        by,
+        badge_sz,
+        badge_sz,
+        badge_r,
+        accent_col.lighten(24),
+        126,
     );
+    fb.fill_rect_alpha(bx + 5, by + 1, badge_sz.saturating_sub(10), 1, color::WHITE, 68);
+    let sym_sz = 16usize;
+    icons::draw_sf_symbol(
+        fb,
+        bx + (badge_sz.saturating_sub(sym_sz)) / 2,
+        by + (badge_sz.saturating_sub(sym_sz)) / 2,
+        sym_sz,
+        sym,
+        accent_col.lighten(56),
+    );
+    let tag_h = if has_ttf { 11usize } else { 8usize };
     ttf::draw_str(
         fb,
-        x + pad + badge_sz + 8,
-        top_y + if has_ttf { 3 } else { 5 },
+        bx + badge_sz + 9,
+        by + (badge_sz.saturating_sub(tag_h)) / 2,
         tag,
         10,
         Color::rgb(162, 182, 212),
-        inner_w.saturating_sub(badge_sz + 8),
+        inner_w.saturating_sub(badge_sz + 9),
     );
 
-    let title_y = top_y + header_h + gap1;
+    let title_y = top_y + badge_sz + gap1;
     ttf::draw_str_shadowed(
         fb,
         x + pad,
@@ -880,7 +937,8 @@ fn draw_bento_tile(
     label: &str,
     value: &str,
     sub: &str,
-    dot_col: Color,
+    accent_col: Color,
+    sym: icons::SfSymbolKind,
     has_ttf: bool,
 ) {
     if w < 48 || h < 48 {
@@ -900,20 +958,36 @@ fn draw_bento_tile(
         true,
     );
 
-    let px = 16usize;
+    let px = 14usize;
     let inner_w = w.saturating_sub(px * 2);
-    fb.draw_circle_aa((x + px + 3) as isize * 2, (y + 20) as isize * 2, 5, dot_col);
+    let badge_sz = if w >= 170 { 22usize } else { 20usize };
+    let sym_sz = if badge_sz >= 22 { 14usize } else { 13usize };
+    let bx = x + px;
+    let by = y + 11;
+    fb.fill_rounded_rect_alpha(bx, by, badge_sz, badge_sz, 6, accent_col, 38);
+    fb.draw_rounded_rect_outline_alpha(bx, by, badge_sz, badge_sz, 6, accent_col.lighten(24), 108);
+    fb.fill_rect_alpha(bx + 4, by + 1, badge_sz.saturating_sub(8), 1, color::WHITE, 56);
+    icons::draw_sf_symbol(
+        fb,
+        bx + (badge_sz.saturating_sub(sym_sz)) / 2,
+        by + (badge_sz.saturating_sub(sym_sz)) / 2,
+        sym_sz,
+        sym,
+        accent_col.lighten(52),
+    );
+    let lbl_h = if has_ttf { 11usize } else { 8usize };
     ttf::draw_str(
         fb,
-        x + px + 13,
-        y + if has_ttf { 15 } else { 16 },
+        bx + badge_sz + 8,
+        by + (badge_sz.saturating_sub(lbl_h)) / 2,
         label,
         10,
         Color::rgb(160, 178, 208),
-        inner_w.saturating_sub(14),
+        inner_w.saturating_sub(badge_sz + 8),
     );
+    let div_y = by + badge_sz + 6;
     if h >= 92 {
-        fb.fill_rect_alpha(x + px, y + 34, inner_w, 1, color::WHITE, 20);
+        fb.fill_rect_alpha(x + px, div_y, inner_w, 1, color::WHITE, 20);
     }
 
     // Center primary value + quiet subtitle together as a cohesive optical block
@@ -921,7 +995,7 @@ fn draw_bento_tile(
     let val_h = if has_ttf { val_px as usize } else { 10 };
     let sub_h = if h >= 76 { 14usize } else { 0usize };
     let gap = if sub_h > 0 { 8usize } else { 0usize };
-    let body_top = y + if h >= 92 { 38 } else { 28 };
+    let body_top = if h >= 92 { div_y + 4 } else { y + 32 };
     let body_h = (y + h).saturating_sub(body_top + 10);
     let block_h = val_h + gap + sub_h;
     let val_y = body_top + body_h.saturating_sub(block_h) / 2;
@@ -1034,7 +1108,7 @@ fn wrap_text_px(text: &str, px_size: u16, max_w: usize, max_lines: usize) -> Vec
     lines
 }
 
-/// Self-test verifying `v89.0.0` Kiosk renders cleanly on an offscreen `1280x800` framebuffer
+/// Self-test verifying `v90.0.0` Kiosk renders cleanly on an offscreen `1280x800` framebuffer
 /// with rich visual variance and uniform frosted-glass luminance balance across all 4 left-column tiles.
 #[allow(dead_code)]
 pub fn kiosk_v73_selftest() -> bool {
@@ -1136,4 +1210,253 @@ pub fn kiosk_v73_selftest() -> bool {
     }
 
     tile_max.saturating_sub(tile_min) <= 28
+}
+
+#[allow(dead_code)]
+fn measure_icon_region_signature(
+    fb: &Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+) -> (u64, usize, u32) {
+    let luma = |c: Color| -> u32 {
+        (c.r as u32 * 77 + c.g as u32 * 150 + c.b as u32 * 29) >> 8
+    };
+    let mut hash = 0x9E37_79B9_7F4A_7C15u64;
+    let mut min_l = 255u32;
+    let mut max_l = 0u32;
+    let mut distinct: Vec<u16> = Vec::new();
+    let max_x = x.saturating_add(w).min(fb.width());
+    let max_y = y.saturating_add(h).min(fb.height());
+    for py in y..max_y {
+        for px in x..max_x {
+            let c = fb.get_pixel(px, py);
+            let l = luma(c);
+            min_l = min_l.min(l);
+            max_l = max_l.max(l);
+            let q = ((c.r >> 4) as u16) << 8 | ((c.g >> 4) as u16) << 4 | (c.b >> 4) as u16;
+            if distinct.len() < 64 && !distinct.contains(&q) {
+                distinct.push(q);
+            }
+            // Hash relative luminance shape independent of badge hue so distinct glyphs differ
+            let bucket = (l / 24) as u64;
+            hash = hash.wrapping_mul(0xBF58_476D_1CE4_E5B9).wrapping_add(bucket + 1);
+        }
+    }
+    (hash, distinct.len(), max_l.saturating_sub(min_l))
+}
+
+/// Self-test verifying `v90.0.0` Kiosk hierarchical SF Symbol overhaul:
+/// confirms `kiosk_v73_selftest()` remains green and verifies crisp, distinct antialiased SF
+/// Symbols render in the header protection badge, `LOCAL TIME` card, all 4 left telemetry tiles,
+/// all 4 right capability badges, `COMMERCIAL GA` pill, and bottom 3-stat telemetry strip.
+#[allow(dead_code)]
+pub fn kiosk_icons_v90_selftest() -> bool {
+    use crate::boot_info::FramebufferInfo;
+
+    if !kiosk_v73_selftest() {
+        return false;
+    }
+
+    let w = 1280usize;
+    let h = 800usize;
+    let mut vram = alloc::vec![0u32; w * h];
+    let fb_info = FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: w,
+        height: h,
+        pitch: w * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let summary = BootSummary {
+        limine_revision: 0,
+        hhdm_offset: 0,
+        memmap_entries: 0,
+        total_ram_bytes: 512 * 1024 * 1024,
+        usable_ram_bytes: 512 * 1024 * 1024,
+        fb: fb_info,
+    };
+    let mut fb = Framebuffer::new(fb_info);
+    render(&mut fb, &summary);
+
+    let has_ttf = ttf::info().is_some() || ttf::has_cjk_ttf();
+    let ro = fs::is_disk_readonly();
+
+    // 1. Header status badge SF Symbol (LockShield)
+    let pill_txt = if ro {
+        "Protected \u{00B7} Read-Only"
+    } else {
+        "Live \u{00B7} Read-Write"
+    };
+    let p_w = (ttf::text_width_px(pill_txt, 12) + 36).min(w.saturating_sub(180));
+    let p_x = w.saturating_sub(p_w + 18);
+    let (_, hdr_dist, hdr_span) = measure_icon_region_signature(&fb, p_x + 8, 16, 12, 12);
+    if hdr_dist < 4 || hdr_span < 50 {
+        return false;
+    }
+
+    // 2. Shared 2-column viewport geometry matching `render()`
+    let pad_x = 24usize;
+    let content_y = TOP_BAR_H + 18;
+    let content_h = h.saturating_sub(content_y + BOTTOM_AREA_H);
+    let content_w = w.saturating_sub(pad_x * 2);
+    let col_gap = 18usize;
+    let left_w = (content_w.saturating_sub(col_gap) * 36) / 100;
+    let left_x = pad_x;
+    let right_x = left_x + left_w + col_gap;
+    let right_w = content_w.saturating_sub(left_w + col_gap);
+    let clock_h = (content_h * 38 / 100).clamp(152, 224);
+
+    // 3. Left hero LOCAL TIME ClockDial symbol
+    let clk_px: u16 = if left_w >= 390 { 46 } else { 38 };
+    let clk_h_eff = if has_ttf { clk_px as usize } else { 34 };
+    let label_gap = if clock_h >= 180 { 22usize } else { 18usize };
+    let date_gap = if clock_h >= 180 { 12usize } else { 8usize };
+    let pill_gap = if clock_h >= 180 { 12usize } else { 8usize };
+    let stack_h = label_gap + clk_h_eff + date_gap + 15 + pill_gap + 22;
+    let clock_top_y = content_y + clock_h.saturating_sub(stack_h) / 2;
+    let (_, clk_dist, clk_span) =
+        measure_icon_region_signature(&fb, left_x + 20, clock_top_y.saturating_sub(1), 13, 13);
+    if clk_dist < 4 || clk_span < 50 {
+        return false;
+    }
+
+    // 4. Left 2x2 telemetry tiles (Globe, NetworkNodes, AntennaWaves, HeartEcg)
+    let bento_gap = 12usize;
+    let bento_y = content_y + clock_h + 14;
+    let bento_h = (content_y + content_h).saturating_sub(bento_y);
+    let tile_w = left_w.saturating_sub(bento_gap) / 2;
+    let tile_h = bento_h.saturating_sub(bento_gap) / 2;
+    let tele_badge_sz = if tile_w >= 170 { 22usize } else { 20usize };
+    let tele_sym_sz = if tele_badge_sz >= 22 { 14usize } else { 13usize };
+    let mut tele_hashes = [0u64; 4];
+    for idx in 0..4usize {
+        let col_i = idx % 2;
+        let row_i = idx / 2;
+        let tx = left_x + col_i * (tile_w + bento_gap);
+        let ty = bento_y + row_i * (tile_h + bento_gap);
+        let sx = tx + 14 + (tele_badge_sz.saturating_sub(tele_sym_sz)) / 2;
+        let sy = ty + 11 + (tele_badge_sz.saturating_sub(tele_sym_sz)) / 2;
+        let (h_sig, dist, span) = measure_icon_region_signature(&fb, sx, sy, tele_sym_sz, tele_sym_sz);
+        if dist < 4 || span < 45 {
+            return false;
+        }
+        tele_hashes[idx] = h_sig;
+    }
+    for i in 0..4usize {
+        for j in (i + 1)..4usize {
+            if tele_hashes[i] == tele_hashes[j] {
+                return false;
+            }
+        }
+    }
+
+    // 5. Right 2x2 capability matrix (LockShield, CubeTransparent, ArrowRefresh, CpuChip)
+    let hero_y = content_y;
+    let hero_h = content_h;
+    let pad_h = 26usize.min(right_w / 12).max(20);
+    let inner_x = right_x + pad_h;
+    let inner_w = right_w.saturating_sub(pad_h * 2);
+    let strip_h = 66usize;
+    let sy = hero_y + hero_h.saturating_sub(strip_h + 18);
+    let spec_h = 34usize;
+    let spec_y = sy.saturating_sub(spec_h + 12);
+    let body_max_y = (hero_y + 210).min(spec_y.saturating_sub(180));
+    let snap = fleet::snapshot();
+    let (sign_title, sign_body) = resolve_signage_copy(&snap, has_ttf);
+    let mut cy = hero_y + 22 + 34;
+    let head_px: u16 = if right_w >= 540 { 26 } else { 21 };
+    let head_lines = wrap_text_px(sign_title.as_str(), head_px, inner_w, 2);
+    for _ in &head_lines {
+        if cy + head_px as usize > body_max_y {
+            break;
+        }
+        cy += if has_ttf { head_px as usize + 6 } else { 18 };
+    }
+    cy += 4;
+    if cy + 4 < body_max_y {
+        cy += 12;
+    }
+    let body_px: u16 = if right_w >= 500 { 14 } else { 13 };
+    let line_step = if has_ttf { body_px as usize + 8 } else { 18 };
+    let body_lines = wrap_text_px(sign_body.as_str(), body_px, inner_w, 2);
+    for _ in &body_lines {
+        if cy + (body_px as usize).min(16) > body_max_y {
+            break;
+        }
+        cy += line_step;
+    }
+
+    let sec_top = (cy + 10).max(hero_y + 152);
+    let grid_limit_y = spec_y.saturating_sub(12);
+    let hdr_y = sec_top + 12;
+
+    // COMMERCIAL GA badge Sparkles icon
+    let b_tw = ttf::text_width_px("COMMERCIAL GA", 10);
+    let b_w = b_tw + 30;
+    let b_x = inner_x + inner_w.saturating_sub(b_w);
+    let (_, ga_dist, ga_span) = measure_icon_region_signature(&fb, b_x + 7, hdr_y + 4, 12, 12);
+    if ga_dist < 4 || ga_span < 45 {
+        return false;
+    }
+
+    let grid_y0 = hdr_y + 27;
+    let avail_h = grid_limit_y.saturating_sub(grid_y0);
+    let cap_gap = 12usize;
+    let cap_h = (avail_h.saturating_sub(cap_gap) / 2).clamp(62, 128);
+    let used_grid_h = cap_h * 2 + cap_gap;
+    let grid_y = grid_y0 + avail_h.saturating_sub(used_grid_h).min(18) / 2;
+    let cap_w = inner_w.saturating_sub(cap_gap) / 2;
+    let cap_badge_sz = if cap_h >= 92 { 28usize } else { 26usize };
+    let cap_title_px: u16 = if cap_w >= 240 { 15 } else { 13 };
+    let cap_detail_px: u16 = if cap_w >= 240 { 12 } else { 11 };
+    let cap_gap1 = if cap_h >= 92 { 7usize } else { 4usize };
+    let cap_gap2 = if cap_h >= 92 { 5usize } else { 3usize };
+    let cap_content_h = cap_badge_sz + cap_gap1 + (cap_title_px as usize) + cap_gap2 + (cap_detail_px as usize);
+
+    let mut cap_hashes = [0u64; 4];
+    for idx in 0..4usize {
+        let col_i = idx % 2;
+        let row_i = idx / 2;
+        let px = inner_x + col_i * (cap_w + cap_gap);
+        let py = grid_y + row_i * (cap_h + cap_gap);
+        let top_y = py + cap_h.saturating_sub(cap_content_h) / 2;
+        let sx = px + 13 + (cap_badge_sz.saturating_sub(16)) / 2;
+        let sy_i = top_y + (cap_badge_sz.saturating_sub(16)) / 2;
+        let (h_sig, dist, span) = measure_icon_region_signature(&fb, sx, sy_i, 16, 16);
+        if dist < 4 || span < 45 {
+            return false;
+        }
+        cap_hashes[idx] = h_sig;
+    }
+    for i in 0..4usize {
+        for j in (i + 1)..4usize {
+            if cap_hashes[i] == cap_hashes[j] {
+                return false;
+            }
+        }
+    }
+
+    // 6. Bottom 3-stat strip icons (Sliders, Globe, LockShield)
+    let metric_x0 = inner_x + 18;
+    let metric_w = inner_w.saturating_sub(36) / 3;
+    let mut strip_hashes = [0u64; 3];
+    for i in 0..3usize {
+        let mx = metric_x0 + i * metric_w;
+        let (h_sig, dist, span) = measure_icon_region_signature(&fb, mx, sy + 12, 12, 12);
+        if dist < 4 || span < 45 {
+            return false;
+        }
+        strip_hashes[i] = h_sig;
+    }
+    strip_hashes[0] != strip_hashes[1]
+        && strip_hashes[1] != strip_hashes[2]
+        && strip_hashes[0] != strip_hashes[2]
 }

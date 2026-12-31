@@ -3163,6 +3163,20 @@ impl DesktopState {
                         }
                         need_full_redraw = true;
                     }
+                    ChromeHit::DockTrash => {
+                        self.menu_open = None;
+                        self.dock_pressed = Some(plugin::DOCK_TRASH_SLOT);
+                        self.finder.navigate_to(".Trash");
+                        self.open_and_focus(2);
+                        self.dock_bounce = Some((plugin::DOCK_TRASH_SLOT, 0));
+                        self.dock_bounce_last_tick = pit::ticks();
+                        plugin::set_dock_feedback(
+                            self.dock_pressed,
+                            Some(plugin::DOCK_TRASH_SLOT),
+                            0,
+                        );
+                        need_full_redraw = true;
+                    }
                     _ => {
                         if crate::auth::is_locked() {
                             self.draw_lock_screen_overlay();
@@ -4380,6 +4394,7 @@ impl DesktopState {
                 let ctx = make_chrome_ctx!(self, &np);
                 match plugin::get_plugin(self.ui_plugin).hit_test_chrome(mx, my, &ctx) {
                     ChromeHit::DockOrTab(i) => Some(i),
+                    ChromeHit::DockTrash => Some(200),
                     ChromeHit::StageApp(i) => Some(100 + i),
                     _ => None,
                 }
@@ -5468,6 +5483,14 @@ impl DesktopState {
                         traffic_hover,
                         borderless_ipad,
                     );
+                    if macos_style && !borderless_ipad {
+                        draw_sequoia_window_traffic_lights(
+                            &mut self.fb,
+                            &self.wins[idx],
+                            pal,
+                            traffic_hover,
+                        );
+                    }
                     if !borderless_ipad && self.is_win_merged(idx) {
                         let mut tab_labels: [&str; 8] = [""; 8];
                         let cnt = self.merged_tabs.len().min(8);
@@ -5763,7 +5786,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large TrueType RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v89.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v90.0.0", dt.year, dt.month, dt.day);
         if ttf::info().is_some() {
             let dw = ttf::text_width_px(date_buf.as_str(), 15).min(w.saturating_sub(24));
             let dx = w.saturating_sub(dw) / 2;
@@ -6767,7 +6790,7 @@ impl DesktopState {
     }
 
     fn cc_rect(&self) -> (usize, usize, usize, usize) {
-        let ch = 434usize.min(self.fb.height().saturating_sub(56));
+        let ch = 442usize.min(self.fb.height().saturating_sub(56));
         if self.ui_plugin == UiPluginId::Ios {
             let (vx, vy, vw, _) = plugin::ios_viewport(self.fb.width(), self.fb.height());
             let cw = 308usize.min(vw.saturating_sub(20));
@@ -6782,67 +6805,103 @@ impl DesktopState {
         }
     }
 
-    fn hit_test_cc_hover_zone(&self, mx: usize, my: usize) -> u8 {
+    fn cc_layout(&self) -> CcLayout {
         let (cx, cy, cw, ch) = self.cc_rect();
-        if mx < cx || mx >= cx + cw || my < cy || my >= cy + ch {
-            return 0;
-        }
         let pad = 10usize;
         let gap = 7usize;
         let full_w = cw.saturating_sub(pad * 2);
         let half_w = (full_w.saturating_sub(gap)) / 2;
         let rx_t = cx + pad + half_w + gap;
-
         let y_row1 = cy + 10;
-        if my >= y_row1 && my < y_row1 + 46 {
-            if mx >= cx + pad && mx < cx + pad + half_w {
+        let y_row2 = y_row1 + 46 + gap;
+        let y_row3 = y_row2 + 46 + gap;
+        let y_dev = y_row3 + 44 + gap;
+        let y_vol = y_dev + 30 + gap;
+        let y_lum = y_vol + 32 + 6;
+        let y_wall = y_lum + 32 + gap;
+        let y_tile = y_wall + 66 + gap;
+        let y_util = y_tile + 42 + 6;
+        let pill_x = cx + pad + 42;
+        let pill_w = full_w.saturating_sub(86).max(60);
+        let seg_w = (full_w.saturating_sub(12)) / 4;
+        let lp_x = cx + pad + 3 * (seg_w + 4);
+        let lp_w = full_w.saturating_sub(3 * (seg_w + 4));
+        let u_seg = (full_w.saturating_sub(12)) / 4;
+        CcLayout {
+            cx,
+            cy,
+            cw,
+            ch,
+            pad,
+            full_w,
+            half_w,
+            rx_t,
+            y_row1,
+            y_row2,
+            y_row3,
+            y_dev,
+            y_vol,
+            y_lum,
+            y_wall,
+            y_tile,
+            y_util,
+            pill_x,
+            pill_w,
+            seg_w,
+            lp_x,
+            lp_w,
+            u_seg,
+        }
+    }
+
+    fn hit_test_cc_hover_zone(&self, mx: usize, my: usize) -> u8 {
+        let l = self.cc_layout();
+        if mx < l.cx || mx >= l.cx + l.cw || my < l.cy || my >= l.cy + l.ch {
+            return 0;
+        }
+        if my >= l.y_row1 && my < l.y_row1 + 46 {
+            if mx >= l.cx + l.pad && mx < l.cx + l.pad + l.half_w {
                 return 1;
             }
-            if mx >= rx_t && mx < rx_t + half_w {
+            if mx >= l.rx_t && mx < l.rx_t + l.half_w {
                 return 2;
             }
         }
-        let y_row2 = y_row1 + 46 + gap;
-        if my >= y_row2 && my < y_row2 + 46 {
-            if mx >= cx + pad && mx < cx + pad + half_w {
+        if my >= l.y_row2 && my < l.y_row2 + 46 {
+            if mx >= l.cx + l.pad && mx < l.cx + l.pad + l.half_w {
                 return 3;
             }
-            if mx >= rx_t && mx < rx_t + half_w {
+            if mx >= l.rx_t && mx < l.rx_t + l.half_w {
                 return 4;
             }
         }
-        let y_row3 = y_row2 + 46 + gap;
-        if my >= y_row3 && my < y_row3 + 44 {
-            if mx >= cx + pad && mx < cx + pad + half_w {
+        if my >= l.y_row3 && my < l.y_row3 + 44 {
+            if mx >= l.cx + l.pad && mx < l.cx + l.pad + l.half_w {
                 return 5;
             }
-            if mx >= rx_t && mx < rx_t + half_w {
+            if mx >= l.rx_t && mx < l.rx_t + l.half_w {
                 return 6;
             }
         }
-        let y_dev = y_row3 + 44 + gap;
-        if my >= y_dev && my < y_dev + 30 && mx >= cx + pad && mx < cx + pad + full_w {
-            let d_seg = (full_w.saturating_sub(16)) / 3;
+        if my >= l.y_dev && my < l.y_dev + 30 && mx >= l.cx + l.pad && mx < l.cx + l.pad + l.full_w {
+            let d_seg = (l.full_w.saturating_sub(16)) / 3;
             for i in 0..3usize {
-                let bx = cx + pad + 4 + i * (d_seg + 4);
+                let bx = l.cx + l.pad + 4 + i * (d_seg + 4);
                 if mx >= bx && mx < bx + d_seg {
                     return 10 + i as u8;
                 }
             }
         }
-        let y_vol = y_dev + 30 + gap;
-        if my >= y_vol && my < y_vol + 30 {
+        if my >= l.y_vol && my < l.y_vol + 32 {
             return 15;
         }
-        let y_lum = y_vol + 30 + 6;
-        if my >= y_lum && my < y_lum + 30 {
+        if my >= l.y_lum && my < l.y_lum + 32 {
             return 16;
         }
-        let y_wall = y_lum + 30 + gap;
-        if my >= y_wall + 24 && my < y_wall + 58 {
-            let sw_w = (full_w.saturating_sub(16 + 25)) / 6;
+        if my >= l.y_wall + 24 && my < l.y_wall + 58 {
+            let sw_w = (l.full_w.saturating_sub(16 + 25)) / 6;
             let strip_w = sw_w * 6 + 25;
-            let start_x = cx + pad + full_w.saturating_sub(strip_w) / 2;
+            let start_x = l.cx + l.pad + l.full_w.saturating_sub(strip_w) / 2;
             for i in 0..6usize {
                 let sx = start_x + i * (sw_w + 5);
                 if mx >= sx && mx < sx + sw_w {
@@ -6850,24 +6909,19 @@ impl DesktopState {
                 }
             }
         }
-        let y_tile = y_wall + 66 + gap;
-        if my >= y_tile && my < y_tile + 40 {
-            let seg_w = (full_w.saturating_sub(68)) / 3;
+        if my >= l.y_tile && my < l.y_tile + 42 {
             for i in 0..3usize {
-                let bx = cx + pad + i * (seg_w + 4);
-                if mx >= bx && mx < bx + seg_w {
+                let bx = l.cx + l.pad + i * (l.seg_w + 4);
+                if mx >= bx && mx < bx + l.seg_w {
                     return 30 + i as u8;
                 }
             }
-            let lp_x = cx + pad + full_w.saturating_sub(58);
-            if mx >= lp_x && mx < lp_x + 58 {
+            if mx >= l.lp_x && mx < l.lp_x + l.lp_w {
                 return 33;
             }
         }
-        let y_util = y_tile + 40 + 6;
-        if my >= y_util && my < y_util + 28 && mx >= cx + pad && mx < cx + pad + full_w {
-            let u_seg = (full_w.saturating_sub(12)) / 4;
-            let idx = ((mx - (cx + pad)) / (u_seg + 4)).min(3);
+        if my >= l.y_util && my < l.y_util + 30 && mx >= l.cx + l.pad && mx < l.cx + l.pad + l.full_w {
+            let idx = ((mx - (l.cx + l.pad)) / (l.u_seg + 4)).min(3);
             return 40 + idx as u8;
         }
         0
@@ -6883,7 +6937,12 @@ impl DesktopState {
             "cupertino",
         ];
 
-        let (cx, cy, cw, ch) = self.cc_rect();
+        let l = self.cc_layout();
+        let (cx, cy, cw, ch) = (l.cx, l.cy, l.cw, l.ch);
+        let pad = l.pad;
+        let full_w = l.full_w;
+        let half_w = l.half_w;
+        let rx_t = l.rx_t;
         let pal = self.theme.palette();
         let is_light = pal.dock_bg.r > 180;
         let card_col = color::WHITE;
@@ -6905,6 +6964,14 @@ impl DesktopState {
             }
         };
 
+        // High-contrast circle & SF Symbol colors (ZERO dim gray-on-dark-gray strokes!)
+        let inactive_circle = if is_light {
+            Color::rgb(98, 108, 126)
+        } else {
+            Color::rgb(68, 76, 94)
+        };
+        let inactive_icon = Color::rgb(226, 232, 240);
+
         self.fb.draw_soft_shadow(cx, cy, cw, ch, 15, 14, 7, 132);
         self.fb.draw_glass_panel(
             cx,
@@ -6919,14 +6986,9 @@ impl DesktopState {
             true,
         );
 
-        let pad = 10usize;
-        let gap = 7usize;
-        let full_w = cw.saturating_sub(pad * 2);
-        let half_w = (full_w.saturating_sub(gap)) / 2;
-        let rx_t = cx + pad + half_w + gap;
-        let y_row1 = cy + 10;
-        let y_row2 = y_row1 + 46 + gap;
-        let y_row3 = y_row2 + 46 + gap;
+        let y_row1 = l.y_row1;
+        let y_row2 = l.y_row2;
+        let y_row3 = l.y_row3;
 
         // Row 1 Left (zone 1): Wi-Fi / Network Bento Card
         let net_up = net::is_up();
@@ -6944,7 +7006,7 @@ impl DesktopState {
             (cx + pad + 19) as isize * 2,
             (y_row1 + 23) as isize * 2,
             23,
-            if net_up { pal.accent } else { pal.surface_alt },
+            if net_up { pal.accent } else { inactive_circle },
         );
         self.fb.draw_ring_aa(
             (cx + pad + 19) as isize * 2,
@@ -6952,14 +7014,14 @@ impl DesktopState {
             23,
             21,
             color::WHITE,
-            42,
+            if net_up { 64 } else { 52 },
         );
         icons::draw_wifi_icon(
             &mut self.fb,
             cx + pad + 13,
             y_row1 + 18,
             true,
-            color::WHITE,
+            if net_up { color::WHITE } else { inactive_icon },
         );
         ttf::draw_str(
             &mut self.fb,
@@ -6980,7 +7042,7 @@ impl DesktopState {
             half_w.saturating_sub(42),
         );
 
-        // Row 1 Right (zone 2): HTTP :8080 Sandbox API Toggle
+        // Row 1 Right (zone 2): HTTP :8080 Sandbox API Toggle (`LockShield` SF Symbol)
         let api_on = httpd::is_enabled();
         self.fb
             .fill_rounded_rect_alpha(rx_t, y_row1, half_w, 46, 10, card_col, tile_bg_a(2));
@@ -6990,7 +7052,7 @@ impl DesktopState {
             (rx_t + 19) as isize * 2,
             (y_row1 + 23) as isize * 2,
             23,
-            if api_on { color::DOT_GREEN } else { pal.surface_alt },
+            if api_on { Color::rgb(48, 209, 88) } else { inactive_circle },
         );
         self.fb.draw_ring_aa(
             (rx_t + 19) as isize * 2,
@@ -6998,9 +7060,16 @@ impl DesktopState {
             23,
             21,
             color::WHITE,
-            42,
+            if api_on { 64 } else { 52 },
         );
-        draw_cc_broadcast_glyph(&mut self.fb, rx_t + 19, y_row1 + 23, color::WHITE);
+        icons::draw_sf_symbol(
+            &mut self.fb,
+            rx_t + 12,
+            y_row1 + 16,
+            14,
+            icons::SfSymbolKind::LockShield,
+            if api_on { color::WHITE } else { inactive_icon },
+        );
         ttf::draw_str(
             &mut self.fb,
             rx_t + 37,
@@ -7041,7 +7110,7 @@ impl DesktopState {
             (cx + pad + 19) as isize * 2,
             (y_row2 + 23) as isize * 2,
             23,
-            if self.night_shift_on { ns_amber } else { pal.surface_alt },
+            if self.night_shift_on { ns_amber } else { inactive_circle },
         );
         self.fb.draw_ring_aa(
             (cx + pad + 19) as isize * 2,
@@ -7049,14 +7118,14 @@ impl DesktopState {
             23,
             21,
             color::WHITE,
-            46,
+            if self.night_shift_on { 68 } else { 52 },
         );
         icons::draw_nightshift_icon_aa(
             &mut self.fb,
             cx + pad + 12,
             y_row2 + 16,
             14,
-            color::WHITE,
+            if self.night_shift_on { color::WHITE } else { inactive_icon },
         );
         ttf::draw_str(
             &mut self.fb,
@@ -7098,7 +7167,7 @@ impl DesktopState {
             (rx_t + 19) as isize * 2,
             (y_row2 + 23) as isize * 2,
             23,
-            if self.focus_dnd_on { dnd_indigo } else { pal.surface_alt },
+            if self.focus_dnd_on { dnd_indigo } else { inactive_circle },
         );
         self.fb.draw_ring_aa(
             (rx_t + 19) as isize * 2,
@@ -7106,9 +7175,15 @@ impl DesktopState {
             23,
             21,
             color::WHITE,
-            46,
+            if self.focus_dnd_on { 68 } else { 52 },
         );
-        icons::draw_moon_icon_aa(&mut self.fb, rx_t + 12, y_row2 + 16, 14, color::WHITE);
+        icons::draw_moon_icon_aa(
+            &mut self.fb,
+            rx_t + 12,
+            y_row2 + 16,
+            14,
+            if self.focus_dnd_on { color::WHITE } else { inactive_icon },
+        );
         ttf::draw_str(
             &mut self.fb,
             rx_t + 37,
@@ -7132,7 +7207,7 @@ impl DesktopState {
             half_w.saturating_sub(42),
         );
 
-        // Row 3 Left (zone 5): Language Toggle
+        // Row 3 Left (zone 5): Language Toggle (`Globe` SF Symbol)
         self.fb
             .fill_rounded_rect_alpha(cx + pad, y_row3, half_w, 44, 10, card_col, tile_bg_a(5));
         self.fb
@@ -7141,7 +7216,7 @@ impl DesktopState {
             (cx + pad + 19) as isize * 2,
             (y_row3 + 22) as isize * 2,
             22,
-            Color::rgb(99, 102, 241),
+            Color::rgb(94, 92, 230),
         );
         self.fb.draw_ring_aa(
             (cx + pad + 19) as isize * 2,
@@ -7149,9 +7224,16 @@ impl DesktopState {
             22,
             20,
             color::WHITE,
-            42,
+            64,
         );
-        draw_cc_globe_glyph(&mut self.fb, cx + pad + 19, y_row3 + 22, color::WHITE);
+        icons::draw_sf_symbol(
+            &mut self.fb,
+            cx + pad + 12,
+            y_row3 + 15,
+            14,
+            icons::SfSymbolKind::Globe,
+            color::WHITE,
+        );
         ttf::draw_str(
             &mut self.fb,
             cx + pad + 37,
@@ -7171,7 +7253,7 @@ impl DesktopState {
             half_w.saturating_sub(42),
         );
 
-        // Row 3 Right (zone 6): Appearance Theme Switcher
+        // Row 3 Right (zone 6): Appearance Theme Switcher (`ContrastHalf` SF Symbol)
         self.fb
             .fill_rounded_rect_alpha(rx_t, y_row3, half_w, 44, 10, card_col, tile_bg_a(6));
         self.fb
@@ -7188,14 +7270,14 @@ impl DesktopState {
             22,
             20,
             color::WHITE,
-            42,
+            64,
         );
-        draw_cc_theme_glyph(
+        icons::draw_sf_symbol(
             &mut self.fb,
-            rx_t + 19,
-            y_row3 + 22,
-            is_light,
-            pal.accent,
+            rx_t + 12,
+            y_row3 + 15,
+            14,
+            icons::SfSymbolKind::ContrastHalf,
             color::WHITE,
         );
         ttf::draw_str(
@@ -7218,7 +7300,7 @@ impl DesktopState {
         );
 
         // Row 4: Apple Device Form-Factor Segmented Switcher (Mac | iPad | iPhone)
-        let y_dev = y_row3 + 44 + gap;
+        let y_dev = l.y_dev;
         let dev_h = 30usize;
         self.fb
             .fill_rounded_rect_alpha(cx + pad, y_dev, full_w, dev_h, 10, card_col, card_alpha);
@@ -7258,43 +7340,37 @@ impl DesktopState {
             );
         }
 
-        // Row 5: Live Intel HDA Master Volume Apple Slider
-        let y_vol = y_dev + dev_h + gap;
-        let vol_h = 30usize;
+        // Row 5: Live Intel HDA Master Volume — macOS Sequoia Thick Capsule Pill Slider (22px)
+        let y_vol = l.y_vol;
+        let vol_h = 32usize;
         let (vol_pct, muted, _) = audio::mixer_state();
         let (lmx, lmy) = self.last_mouse_pos;
         self.fb
             .fill_rounded_rect_alpha(cx + pad, y_vol, full_w, vol_h, 10, card_col, tile_bg_a(15));
         self.fb
             .draw_rounded_rect_outline_alpha(cx + pad, y_vol, full_w, vol_h, 10, color::WHITE, tile_rim_a(15));
-        draw_cc_speaker_glyph(
-            &mut self.fb,
-            cx + pad + 13,
-            y_vol + vol_h / 2,
-            muted,
-            pal.text_primary,
-        );
         ttf::draw_str(
             &mut self.fb,
-            cx + pad + 25,
-            y_vol + 8,
+            cx + pad + 9,
+            y_vol + 9,
             i18n::tr("Vol", "音量"),
             11,
             pal.text_primary,
-            34,
+            30,
         );
-        let bar_x = cx + pad + 62;
-        let bar_w = full_w.saturating_sub(110).max(40);
         let vol_hov = self.cc_drag_slider == Some(0)
-            || (lmx >= bar_x && lmx < bar_x + bar_w && lmy >= y_vol && lmy < y_vol + vol_h);
-        self.fb.draw_apple_slider(
-            bar_x,
-            y_vol + 8,
-            bar_w,
-            if muted { 0 } else { vol_pct },
-            pal.accent_bright,
+            || (lmx >= l.pill_x && lmx < l.pill_x + l.pill_w && lmy >= y_vol && lmy < y_vol + vol_h);
+        draw_sequoia_capsule_slider(
+            &mut self.fb,
+            l.pill_x,
+            y_vol + 5,
+            l.pill_w,
+            22,
+            vol_pct,
+            icons::SfSymbolKind::SpeakerWave,
+            muted,
             vol_hov,
-            !is_light,
+            is_light,
         );
         let vol_lbl = if muted {
             String::from("MUTE")
@@ -7303,84 +7379,72 @@ impl DesktopState {
         };
         ttf::draw_str(
             &mut self.fb,
-            bar_x + bar_w + 8,
-            y_vol + 8,
+            l.pill_x + l.pill_w + 6,
+            y_vol + 9,
             &vol_lbl,
             11,
             pal.text_muted,
             38,
         );
 
-        // Row 6: Live Global Display Brightness Apple Slider
-        let y_lum = y_vol + vol_h + 6;
-        let lum_h = 30usize;
+        // Row 6: Live Global Display Brightness — macOS Sequoia Thick Capsule Pill Slider (22px)
+        let y_lum = l.y_lum;
+        let lum_h = 32usize;
         self.fb
             .fill_rounded_rect_alpha(cx + pad, y_lum, full_w, lum_h, 10, card_col, tile_bg_a(16));
         self.fb
             .draw_rounded_rect_outline_alpha(cx + pad, y_lum, full_w, lum_h, 10, color::WHITE, tile_rim_a(16));
-        draw_cc_sun_glyph(
-            &mut self.fb,
-            cx + pad + 13,
-            y_lum + lum_h / 2,
-            if is_light {
-                Color::rgb(217, 138, 12)
-            } else {
-                Color::rgb(250, 198, 24)
-            },
-        );
         ttf::draw_str(
             &mut self.fb,
-            cx + pad + 25,
-            y_lum + 8,
+            cx + pad + 9,
+            y_lum + 9,
             i18n::tr("Lum", "亮度"),
             11,
             pal.text_primary,
-            34,
+            30,
         );
         let lum_norm = (((self.brightness_pct.clamp(40, 100) - 40) as usize * 100) / 60).min(100) as u8;
         let lum_hov = self.cc_drag_slider == Some(1)
-            || (lmx >= bar_x && lmx < bar_x + bar_w && lmy >= y_lum && lmy < y_lum + lum_h);
-        self.fb.draw_apple_slider(
-            bar_x,
-            y_lum + 8,
-            bar_w,
+            || (lmx >= l.pill_x && lmx < l.pill_x + l.pill_w && lmy >= y_lum && lmy < y_lum + lum_h);
+        draw_sequoia_capsule_slider(
+            &mut self.fb,
+            l.pill_x,
+            y_lum + 5,
+            l.pill_w,
+            22,
             lum_norm,
-            Color::rgb(250, 198, 24),
+            icons::SfSymbolKind::SunMax,
+            false,
             lum_hov,
-            !is_light,
+            is_light,
         );
         let lum_lbl = format!("{}%", self.brightness_pct);
         ttf::draw_str(
             &mut self.fb,
-            bar_x + bar_w + 8,
-            y_lum + 8,
+            l.pill_x + l.pill_w + 6,
+            y_lum + 9,
             &lum_lbl,
             11,
             pal.text_muted,
             38,
         );
 
-        // Row 7: Inline 6-Swatch Live Studio Wallpaper Quick-Picker
-        let y_wall = y_lum + lum_h + gap;
+        // Row 7: Inline 6-Swatch Live Studio Wallpaper Quick-Picker (`Sparkles` header + centered `Checkmark`)
+        let y_wall = l.y_wall;
         let wall_h = 66usize;
         self.fb
             .fill_rounded_rect_alpha(cx + pad, y_wall, full_w, wall_h, 10, card_col, card_alpha);
         self.fb
             .draw_rounded_rect_outline_alpha(cx + pad, y_wall, full_w, wall_h, 10, color::WHITE, card_rim);
         let wp = wallpaper::info();
-        if !wallpaper::render_thumbnail(&mut self.fb, cx + pad + 10, y_wall + 6, 22, 13) {
-            self.fb.fill_rounded_gradient_v(
-                cx + pad + 10,
-                y_wall + 6,
-                22,
-                13,
-                3,
-                pal.desktop_top,
-                pal.desktop_bottom,
-            );
-        }
-        self.fb
-            .draw_rounded_rect_outline_alpha(cx + pad + 10, y_wall + 6, 22, 13, 3, color::WHITE, 110);
+        icons::draw_sf_symbol(
+            &mut self.fb,
+            cx + pad + 10,
+            y_wall + 5,
+            14,
+            icons::SfSymbolKind::Sparkles,
+            pal.accent_bright,
+        );
         let wp_title = i18n::tr("Wallpaper", "桌面壁纸");
         let wp_meta = if wp.is_image {
             format!("{} {}×{}", wp.format, wp.src_width, wp.src_height)
@@ -7389,7 +7453,7 @@ impl DesktopState {
         };
         ttf::draw_str(
             &mut self.fb,
-            cx + pad + 38,
+            cx + pad + 28,
             y_wall + 6,
             wp_title,
             11,
@@ -7429,27 +7493,28 @@ impl DesktopState {
                 );
                 self.fb
                     .draw_rounded_rect_outline_alpha(sx, sw_y, sw_w, sw_h, 5, pal.accent, 235);
-                let chk_cx = sx + sw_w.saturating_sub(8);
-                let chk_cy = sw_y + sw_h.saturating_sub(8);
+                let chk_cx = sx + sw_w.saturating_sub(9);
+                let chk_cy = sw_y + sw_h.saturating_sub(9);
                 self.fb.draw_circle_aa(
                     chk_cx as isize * 2,
                     chk_cy as isize * 2,
-                    12,
+                    14,
                     pal.accent,
                 );
                 self.fb.draw_ring_aa(
                     chk_cx as isize * 2,
                     chk_cy as isize * 2,
+                    14,
                     12,
-                    10,
                     color::WHITE,
-                    180,
+                    210,
                 );
-                icons::draw_check_icon_aa(
+                icons::draw_sf_symbol(
                     &mut self.fb,
                     chk_cx.saturating_sub(5),
                     chk_cy.saturating_sub(5),
                     10,
+                    icons::SfSymbolKind::Checkmark,
                     color::WHITE,
                 );
             } else {
@@ -7465,65 +7530,94 @@ impl DesktopState {
             }
         }
 
-        // Row 8: Graphical Window Tiling + Launchpad Pill
-        let y_tile = y_wall + wall_h + gap;
-        let tile_h2 = 40usize;
-        let seg_w = (full_w.saturating_sub(68)) / 3;
+        // Row 8: Graphical Window Tiling (左半 / 右半 / 全屏) + Launchpad F5 (`GridLaunchpad` SF Symbol)
+        let y_tile = l.y_tile;
+        let tile_h2 = 42usize;
         let t_lbls = [
             i18n::tr("Left", "左半"),
             i18n::tr("Right", "右半"),
             i18n::tr("Full", "全屏"),
         ];
         for (i, lbl) in t_lbls.iter().enumerate() {
-            let bx = cx + pad + i * (seg_w + 4);
+            let bx = cx + pad + i * (l.seg_w + 4);
             let tz = 30 + i as u8;
             self.fb
-                .fill_rounded_rect_alpha(bx, y_tile, seg_w, tile_h2, 9, card_col, tile_bg_a(tz));
+                .fill_rounded_rect_alpha(bx, y_tile, l.seg_w, tile_h2, 9, card_col, tile_bg_a(tz));
             self.fb
-                .draw_rounded_rect_outline_alpha(bx, y_tile, seg_w, tile_h2, 9, color::WHITE, tile_rim_a(tz));
+                .draw_rounded_rect_outline_alpha(bx, y_tile, l.seg_w, tile_h2, 9, color::WHITE, tile_rim_a(tz));
             icons::draw_tile_mini_icon(
                 &mut self.fb,
-                bx + seg_w.saturating_sub(14) / 2,
-                y_tile + 6,
+                bx + l.seg_w.saturating_sub(14) / 2,
+                y_tile + 7,
                 i as u8,
                 pal.accent_bright,
             );
-            draw_ttf_centered(&mut self.fb, bx, y_tile + 22, seg_w, lbl, 11, pal.text_primary);
+            draw_ttf_centered(&mut self.fb, bx, y_tile + 23, l.seg_w, lbl, 11, pal.text_primary);
         }
-        let lp_x = cx + pad + full_w.saturating_sub(58);
         let lp_bg = if hov_zone == 33 { pal.accent_bright } else { pal.accent };
-        self.fb.fill_rounded_rect(lp_x, y_tile, 58, tile_h2, 9, lp_bg);
-        draw_ttf_centered(&mut self.fb, lp_x, y_tile + 7, 58, i18n::tr("Apps", "启动台"), 11, color::WHITE);
-        draw_ttf_centered(&mut self.fb, lp_x, y_tile + 23, 58, "F5", 10, Color::rgb(224, 240, 255));
+        self.fb.fill_rounded_rect(l.lp_x, y_tile, l.lp_w, tile_h2, 9, lp_bg);
+        icons::draw_sf_symbol(
+            &mut self.fb,
+            l.lp_x + l.lp_w.saturating_sub(14) / 2,
+            y_tile + 5,
+            14,
+            icons::SfSymbolKind::GridLaunchpad,
+            color::WHITE,
+        );
+        draw_ttf_centered(
+            &mut self.fb,
+            l.lp_x,
+            y_tile + 23,
+            l.lp_w,
+            i18n::tr("Apps F5", "启动台 F5"),
+            10,
+            color::WHITE,
+        );
 
-        // Row 9: Touch & Ecosystem Utilities (Touch KB | Super Device | Notifs | Lock)
-        let y_util = y_tile + tile_h2 + 6;
-        let util_h = 28usize;
-        let u_seg = (full_w.saturating_sub(12)) / 4;
-        let u_lbls = [
-            (if self.vkb.visible { i18n::tr("KB", "键盘") } else { i18n::tr("KB", "软键盘") }, self.vkb.visible),
-            (i18n::tr("Super", "超端"), self.superdev_open),
-            (i18n::tr("Notif", "通知"), self.notif_center_open),
-            (i18n::tr("Lock", "锁屏"), false),
+        // Row 9: Touch & Ecosystem Utilities with crisp SF Symbols on ALL 4 tiles
+        let y_util = l.y_util;
+        let util_h = 30usize;
+        let u_items = [
+            (
+                if self.vkb.visible { i18n::tr("KB", "键盘") } else { i18n::tr("KB", "软键盘") },
+                self.vkb.visible,
+                icons::SfSymbolKind::Keyboard,
+            ),
+            (i18n::tr("Super", "超端"), self.superdev_open, icons::SfSymbolKind::NetworkNodes),
+            (i18n::tr("Notif", "通知"), self.notif_center_open, icons::SfSymbolKind::Bell),
+            (i18n::tr("Lock", "锁屏"), false, icons::SfSymbolKind::Padlock),
         ];
-        for (i, &(lbl, active)) in u_lbls.iter().enumerate() {
-            let bx = cx + pad + i * (u_seg + 4);
+        for (i, &(lbl, active, sym)) in u_items.iter().enumerate() {
+            let bx = cx + pad + i * (l.u_seg + 4);
             let uz = 40 + i as u8;
             if active {
-                self.fb.fill_rounded_rect(bx, y_util, u_seg, util_h, 8, pal.accent);
+                self.fb.fill_rounded_rect(bx, y_util, l.u_seg, util_h, 8, pal.accent);
             } else {
                 self.fb
-                    .fill_rounded_rect_alpha(bx, y_util, u_seg, util_h, 8, card_col, tile_bg_a(uz));
+                    .fill_rounded_rect_alpha(bx, y_util, l.u_seg, util_h, 8, card_col, tile_bg_a(uz));
                 self.fb
-                    .draw_rounded_rect_outline_alpha(bx, y_util, u_seg, util_h, 8, color::WHITE, tile_rim_a(uz));
+                    .draw_rounded_rect_outline_alpha(bx, y_util, l.u_seg, util_h, 8, color::WHITE, tile_rim_a(uz));
             }
-            let fg = if active { color::WHITE } else { pal.text_primary };
-            if i == 3 && u_seg >= 52 {
-                icons::draw_lock_icon_aa(&mut self.fb, bx + 7, y_util + 8, 12, fg);
-                ttf::draw_str(&mut self.fb, bx + 22, y_util + 8, lbl, 11, fg, u_seg.saturating_sub(26));
+            let fg = if active {
+                color::WHITE
+            } else if is_light {
+                pal.text_primary
             } else {
-                draw_ttf_centered(&mut self.fb, bx, y_util + 8, u_seg, lbl, 11, fg);
-            }
+                Color::rgb(232, 238, 248)
+            };
+            let tw = ttf::text_width_px(lbl, 11).min(l.u_seg.saturating_sub(20));
+            let content_w = 12 + 4 + tw;
+            let start_x = bx + l.u_seg.saturating_sub(content_w) / 2;
+            icons::draw_sf_symbol(&mut self.fb, start_x, y_util + 9, 12, sym, fg);
+            ttf::draw_str(
+                &mut self.fb,
+                start_x + 16,
+                y_util + 9,
+                lbl,
+                11,
+                fg,
+                l.u_seg.saturating_sub(20),
+            );
         }
     }
 
@@ -7531,15 +7625,11 @@ impl DesktopState {
         let Some(slider) = self.cc_drag_slider else {
             return false;
         };
-        let (cx, _cy, cw, _ch) = self.cc_rect();
-        let pad = 10usize;
-        let full_w = cw.saturating_sub(pad * 2);
-        let bar_x = cx + pad + 62;
-        let bar_w = full_w.saturating_sub(110).max(40);
-        let rel = mx.saturating_sub(bar_x).min(bar_w);
+        let l = self.cc_layout();
+        let rel = mx.saturating_sub(l.pill_x).min(l.pill_w);
         match slider {
             0 => {
-                let pct = ((rel * 100) / bar_w).min(100) as u8;
+                let pct = ((rel * 100) / l.pill_w).min(100) as u8;
                 let (cur_v, muted, _) = audio::mixer_state();
                 if pct != cur_v || muted {
                     audio::set_muted(false);
@@ -7550,7 +7640,7 @@ impl DesktopState {
                 }
             }
             1 => {
-                let pct = (40 + ((rel * 60) / bar_w)).clamp(40, 100) as u8;
+                let pct = (40 + ((rel * 60) / l.pill_w)).clamp(40, 100) as u8;
                 if pct != self.brightness_pct {
                     self.brightness_pct = pct;
                     return true;
@@ -7571,24 +7661,17 @@ impl DesktopState {
             "cupertino",
         ];
 
-        let (cx, cy, cw, ch) = self.cc_rect();
-        if mx < cx || mx >= cx + cw || my < cy || my >= cy + ch {
+        let l = self.cc_layout();
+        if mx < l.cx || mx >= l.cx + l.cw || my < l.cy || my >= l.cy + l.ch {
             self.control_center_open = false;
             self.cc_drag_slider = None;
             self.cc_hover_zone = 0;
             return true;
         }
-        let pad = 10usize;
-        let gap = 7usize;
-        let full_w = cw.saturating_sub(pad * 2);
-        let half_w = (full_w.saturating_sub(gap)) / 2;
-        let rx_t = cx + pad + half_w + gap;
-        let y_row1 = cy + 10;
-        let y_row2 = y_row1 + 46 + gap;
-        let y_row3 = y_row2 + 46 + gap;
+        let (cx, pad, full_w, half_w, rx_t) = (l.cx, l.pad, l.full_w, l.half_w, l.rx_t);
 
         // Row 1 left: Wi-Fi / Network Bento Card
-        if my >= y_row1 && my < y_row1 + 46 && mx >= cx + pad && mx < cx + pad + half_w {
+        if my >= l.y_row1 && my < l.y_row1 + 46 && mx >= cx + pad && mx < cx + pad + half_w {
             if net::is_up() {
                 let cfg = net::config();
                 let msg = format!(
@@ -7617,12 +7700,12 @@ impl DesktopState {
             return true;
         }
         // Row 1 right: HTTP :8080 toggle
-        if my >= y_row1 && my < y_row1 + 46 && mx >= rx_t && mx < rx_t + half_w {
+        if my >= l.y_row1 && my < l.y_row1 + 46 && mx >= rx_t && mx < rx_t + half_w {
             httpd::set_enabled(!httpd::is_enabled());
             return true;
         }
         // Row 2 left: Night Shift; right: Focus / Do Not Disturb
-        if my >= y_row2 && my < y_row2 + 46 {
+        if my >= l.y_row2 && my < l.y_row2 + 46 {
             if mx >= cx + pad && mx < cx + pad + half_w {
                 let next = !self.night_shift_on;
                 self.set_night_shift(next);
@@ -7635,7 +7718,7 @@ impl DesktopState {
             }
         }
         // Row 3 left: Language toggle; right: Theme cycle
-        if my >= y_row3 && my < y_row3 + 44 {
+        if my >= l.y_row3 && my < l.y_row3 + 44 {
             if mx >= cx + pad && mx < cx + pad + half_w {
                 i18n::toggle();
                 Self::persist_pref("locale", if i18n::is_zh() { "zh-CN" } else { "en-US" });
@@ -7649,9 +7732,7 @@ impl DesktopState {
             }
         }
         // Row 4: Device Form-Factor Switcher (Mac | iPad | iPhone)
-        let y_dev = y_row3 + 44 + gap;
-        let dev_h = 30usize;
-        if my >= y_dev && my < y_dev + dev_h && mx >= cx + pad && mx < cx + pad + full_w {
+        if my >= l.y_dev && my < l.y_dev + 30 && mx >= cx + pad && mx < cx + pad + full_w {
             let d_seg = (full_w.saturating_sub(16)) / 3;
             let targets = [UiPluginId::MacOs, UiPluginId::IpadOs, UiPluginId::Ios];
             for (i, &pid) in targets.iter().enumerate() {
@@ -7663,19 +7744,15 @@ impl DesktopState {
             }
             return true;
         }
-        // Row 5: Intel HDA Volume Slider (click + live drag)
-        let y_vol = y_dev + dev_h + gap;
-        let vol_h = 30usize;
-        if my >= y_vol && my < y_vol + vol_h && mx >= cx + pad && mx < cx + pad + full_w {
-            let bar_x = cx + pad + 62;
-            let bar_w = full_w.saturating_sub(110).max(40);
-            if mx < bar_x {
+        // Row 5: Intel HDA Volume Capsule Slider (click + live drag)
+        if my >= l.y_vol && my < l.y_vol + 32 && mx >= cx + pad && mx < cx + pad + full_w {
+            if mx < l.pill_x {
                 let (_, muted, _) = audio::mixer_state();
                 audio::set_muted(!muted);
             } else {
                 self.cc_drag_slider = Some(0);
-                let rel = mx.saturating_sub(bar_x).min(bar_w);
-                let pct = ((rel * 100) / bar_w).min(100) as u8;
+                let rel = mx.saturating_sub(l.pill_x).min(l.pill_w);
+                let pct = ((rel * 100) / l.pill_w).min(100) as u8;
                 audio::set_muted(false);
                 let actual = audio::set_volume(pct);
                 Self::persist_pref("volume", &format!("{}", actual));
@@ -7683,31 +7760,25 @@ impl DesktopState {
             self.show_volume_hud();
             return true;
         }
-        // Row 6: Display Brightness Slider (click + live drag)
-        let y_lum = y_vol + vol_h + 6;
-        let lum_h = 30usize;
-        if my >= y_lum && my < y_lum + lum_h && mx >= cx + pad && mx < cx + pad + full_w {
-            let bar_x = cx + pad + 62;
-            let bar_w = full_w.saturating_sub(110).max(40);
-            if mx >= bar_x {
+        // Row 6: Display Brightness Capsule Slider (click + live drag)
+        if my >= l.y_lum && my < l.y_lum + 32 && mx >= cx + pad && mx < cx + pad + full_w {
+            if mx >= l.pill_x {
                 self.cc_drag_slider = Some(1);
-                let rel = mx.saturating_sub(bar_x).min(bar_w);
-                let pct = (40 + ((rel * 60) / bar_w)).clamp(40, 100) as u8;
+                let rel = mx.saturating_sub(l.pill_x).min(l.pill_w);
+                let pct = (40 + ((rel * 60) / l.pill_w)).clamp(40, 100) as u8;
                 self.brightness_pct = pct;
                 crate::serial_println!("[wmos] display brightness={}", pct);
             }
             return true;
         }
         // Row 7: Inline 6-Swatch Wallpaper Quick-Picker
-        let y_wall = y_lum + lum_h + gap;
-        let wall_h = 66usize;
-        if my >= y_wall && my < y_wall + wall_h && mx >= cx + pad && mx < cx + pad + full_w {
+        if my >= l.y_wall && my < l.y_wall + 66 && mx >= cx + pad && mx < cx + pad + full_w {
             let sw_w = (full_w.saturating_sub(16 + 25)) / 6;
             let strip_w = sw_w * 6 + 25;
             let start_x = cx + pad + full_w.saturating_sub(strip_w) / 2;
             for (i, &preset) in CC_WALL_SWATCHES.iter().enumerate() {
                 let sx = start_x + i * (sw_w + 5);
-                if mx >= sx && mx < sx + sw_w && my >= y_wall + 20 && my < y_wall + 62 {
+                if mx >= sx && mx < sx + sw_w && my >= l.y_wall + 20 && my < l.y_wall + 62 {
                     let _ = self.set_wallpaper_and_persist(preset);
                     return true;
                 }
@@ -7716,21 +7787,17 @@ impl DesktopState {
             return true;
         }
         // Row 8: Tiling + Launchpad
-        let y_tile = y_wall + wall_h + gap;
-        let tile_h2 = 40usize;
-        if my >= y_tile && my < y_tile + tile_h2 {
-            let seg_w = (full_w.saturating_sub(68)) / 3;
+        if my >= l.y_tile && my < l.y_tile + 42 {
             for i in 0..3usize {
-                let bx = cx + pad + i * (seg_w + 4);
-                if mx >= bx && mx < bx + seg_w {
+                let bx = cx + pad + i * (l.seg_w + 4);
+                if mx >= bx && mx < bx + l.seg_w {
                     self.tile_active_window(i as u8);
                     self.control_center_open = false;
                     self.cc_hover_zone = 0;
                     return true;
                 }
             }
-            let lp_x = cx + pad + full_w.saturating_sub(58);
-            if mx >= lp_x && mx < lp_x + 58 {
+            if mx >= l.lp_x && mx < l.lp_x + l.lp_w {
                 self.control_center_open = false;
                 self.cc_hover_zone = 0;
                 self.launchpad_open = true;
@@ -7739,11 +7806,8 @@ impl DesktopState {
             }
         }
         // Row 9: Touch KB | Super Device | Notification Center | Lock Screen
-        let y_util = y_tile + tile_h2 + 6;
-        let util_h = 28usize;
-        if my >= y_util && my < y_util + util_h && mx >= cx + pad && mx < cx + pad + full_w {
-            let u_seg = (full_w.saturating_sub(12)) / 4;
-            let idx = ((mx - (cx + pad)) / (u_seg + 4)).min(3);
+        if my >= l.y_util && my < l.y_util + 30 && mx >= cx + pad && mx < cx + pad + full_w {
+            let idx = ((mx - (cx + pad)) / (l.u_seg + 4)).min(3);
             match idx {
                 0 => {
                     self.control_center_open = false;
@@ -8856,11 +8920,11 @@ impl DesktopState {
                 if hovered { 210 } else if is_active { 128 } else { 46 },
                 true,
             );
-            // Mini macOS titlebar strip with 3 traffic dots inside the preview card
+            // Mini macOS titlebar strip with 3 Sequoia traffic dots inside the preview card
             self.fb.fill_rounded_rect_alpha(wx + 2, wy + 2, wcard_w.saturating_sub(4), 18, 10, color::WHITE, 20);
-            self.fb.draw_circle_aa((wx + 14) as isize * 2, (wy + 11) as isize * 2, 5, color::DOT_RED);
-            self.fb.draw_circle_aa((wx + 24) as isize * 2, (wy + 11) as isize * 2, 5, color::DOT_YELLOW);
-            self.fb.draw_circle_aa((wx + 34) as isize * 2, (wy + 11) as isize * 2, 5, color::DOT_GREEN);
+            draw_sequoia_traffic_light(&mut self.fb, (wx + 14) as isize * 2, (wy + 11) as isize * 2, 6, Color::rgb(255, 95, 87), true, None);
+            draw_sequoia_traffic_light(&mut self.fb, (wx + 25) as isize * 2, (wy + 11) as isize * 2, 6, Color::rgb(254, 188, 46), true, None);
+            draw_sequoia_traffic_light(&mut self.fb, (wx + 36) as isize * 2, (wy + 11) as isize * 2, 6, Color::rgb(40, 200, 64), true, None);
 
             icons::draw_dock_icon(&mut self.fb, wx + 14, wy + 34, 44, idx);
             ttf::draw_str(
@@ -9580,7 +9644,7 @@ impl DesktopState {
             (
                 SpotlightAction::AboutWmos,
                 i18n::tr("About This WMOS", "关于本机 WMOS"),
-                i18n::tr("WMOS Sequoia v89.0.0 hardware & system specs", "查看 WMOS Sequoia v89.0.0 硬件规格"),
+                i18n::tr("WMOS Sequoia v90.0.0 hardware & system specs", "查看 WMOS Sequoia v90.0.0 硬件规格"),
                 "about this wmos mac version specs hardware guanyu",
             ),
             (
@@ -11454,7 +11518,7 @@ impl DesktopState {
     }
 
     // ========================================================================
-    // Wave 1 (v89.0.0) Tiling Popover, Merged Tabs, Overlays, DND, Capture,
+    // Wave 1 (v90.0.0) Tiling Popover, Merged Tabs, Overlays, DND, Capture,
     // Clipboard History, and Hot Corners
     // ========================================================================
 
@@ -12036,9 +12100,15 @@ impl DesktopState {
         );
 
         let close_x = cx + cw.saturating_sub(30);
-        self.fb
-            .fill_rounded_rect_alpha(close_x, clr_y, 22, 22, 11, Color::rgb(255, 95, 87), 210);
-        draw_ttf_centered(&mut self.fb, close_x, clr_y + 4, 22, "x", 11, color::WHITE);
+        draw_sequoia_traffic_light(
+            &mut self.fb,
+            (close_x + 11) as isize * 2,
+            (clr_y + 11) as isize * 2,
+            12,
+            Color::rgb(255, 95, 87),
+            true,
+            Some(WindowButton::Close),
+        );
 
         let sep_col = if is_light { Color::rgb(130, 138, 152) } else { color::WHITE };
         self.fb.fill_rect_alpha(
@@ -14180,7 +14250,7 @@ impl ActivityMonitorState {
         } else {
             let _ = write!(
                 kpi,
-                "WMOS v89.0.0 {} · {}c · {}sw · {:02}:{:02}",
+                "WMOS v90.0.0 {} · {}c · {}sw · {:02}:{:02}",
                 lic.tier.code(),
                 smp_s.online_cpus,
                 pstat.total_switches,
@@ -15232,7 +15302,7 @@ fn render_terminal_prompt_only(
     draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on, pal);
 }
 
-/// Self-test for v89.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
+/// Self-test for v90.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
 /// Finder file extension associations, and SystemPrefs config round-trip.
 #[allow(dead_code)]
 pub fn desktop_v64_selftest() -> bool {
@@ -15326,7 +15396,7 @@ pub fn desktop_v64_selftest() -> bool {
     }
 }
 
-/// Self-test for v89.0.0 Desktop UX upgrades: Finder `.wapp` classification,
+/// Self-test for v90.0.0 Desktop UX upgrades: Finder `.wapp` classification,
 /// Finder keyboard navigation & live `/` filter, and signed `.wapp` Desktop shortcut pinning.
 #[allow(dead_code)]
 pub fn desktop_v66_ux_selftest() -> bool {
@@ -15551,7 +15621,7 @@ fn cycle_switcher_index(cur: usize, delta: isize, len: usize) -> usize {
     }
 }
 
-/// Self-test for v89.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
+/// Self-test for v90.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
 #[allow(dead_code)]
 pub fn desktop_apple_v67_selftest() -> bool {
     let work = (0usize, 26usize, 1024usize, 674usize);
@@ -15770,7 +15840,7 @@ fn is_ibeam_in_text_pane(win: &Window, idx: usize, mx: usize, my: usize) -> bool
     }
 }
 
-/// Self-test for WMOS v89.0.0 Apple Golden Master polish:
+/// Self-test for WMOS v90.0.0 Apple Golden Master polish:
 /// iPadOS top-center toast placement, global macOS shortcut routing, `CursorStyle::IBeam`
 /// hit detection, and shell-aware Pinyin IME floating bar bounds.
 #[allow(dead_code)]
@@ -15835,7 +15905,7 @@ pub fn desktop_v68_gm_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v89.0.0 Apple Activity Monitor Pro:
+/// Self-test for WMOS v90.0.0 Apple Activity Monitor Pro:
 /// 4-tab switching, rolling 48-sample sparkline ring buffers, merged Ring-3 + Ring-0 process/task
 /// table, and kernel-task Force Quit protection.
 #[allow(dead_code)]
@@ -15945,7 +16015,7 @@ pub fn monitor_v69_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v89.0.0 System Default Text Editor Pro desktop, keyboard, shell,
+/// Self-test for WMOS v90.0.0 System Default Text Editor Pro desktop, keyboard, shell,
 /// and chrome integration.
 #[allow(dead_code)]
 pub fn editor_v70_desktop_selftest() -> bool {
@@ -16022,6 +16092,298 @@ pub fn editor_v70_desktop_selftest() -> bool {
     } else {
         false
     }
+}
+
+/// Shared pixel-locked geometry for Control Center rendering, hover, click, and slider drag.
+#[derive(Clone, Copy)]
+struct CcLayout {
+    cx: usize,
+    cy: usize,
+    cw: usize,
+    ch: usize,
+    pad: usize,
+    full_w: usize,
+    half_w: usize,
+    rx_t: usize,
+    y_row1: usize,
+    y_row2: usize,
+    y_row3: usize,
+    y_dev: usize,
+    y_vol: usize,
+    y_lum: usize,
+    y_wall: usize,
+    y_tile: usize,
+    y_util: usize,
+    pill_x: usize,
+    pill_w: usize,
+    seg_w: usize,
+    lp_x: usize,
+    lp_w: usize,
+    u_seg: usize,
+}
+
+/// Renders a macOS Sequoia thick capsule pill slider (`h = 22..=24px`) with a crisp frosted trough,
+/// bright white rounded capsule fill bar, subtle right-edge tactile cap highlight, and an embedded
+/// SF Symbol (`SpeakerWave` / `SunMax`) cleanly inside the left end (dark gray on white fill, or
+/// crisp white when level is very low / muted).
+#[allow(clippy::too_many_arguments)]
+fn draw_sequoia_capsule_slider(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    pct: u8,
+    icon_kind: icons::SfSymbolKind,
+    muted: bool,
+    hovered: bool,
+    is_light: bool,
+) {
+    if w < h || h < 18 {
+        return;
+    }
+    let r = h / 2;
+    let trough_col = if is_light {
+        Color::rgb(104, 112, 128)
+    } else {
+        Color::rgb(12, 16, 26)
+    };
+    let trough_alpha = if is_light {
+        if hovered { 114u8 } else { 94u8 }
+    } else if hovered {
+        154u8
+    } else {
+        132u8
+    };
+    fb.fill_rounded_rect_alpha(x, y, w, h, r, trough_col, trough_alpha);
+    fb.draw_rounded_rect_outline_alpha(
+        x,
+        y,
+        w,
+        h,
+        r,
+        if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+        if is_light { 36 } else if hovered { 76 } else { 46 },
+    );
+
+    let eff_pct = if muted { 0u8 } else { pct.min(100) };
+    let has_white_pill = eff_pct >= 5;
+    if has_white_pill {
+        let raw_fill = (w.saturating_mul(eff_pct as usize)) / 100;
+        let fill_w = raw_fill.max(h).min(w);
+        fb.fill_rounded_rect_alpha(
+            x,
+            y,
+            fill_w,
+            h,
+            r,
+            Color::rgb(252, 253, 255),
+            if hovered { 255 } else { 248 },
+        );
+        // Subtle tactile circular thumb cap depth at the right tip of the white capsule fill
+        let cap_cx2 = (x + fill_w.saturating_sub(r)) as isize * 2;
+        let cap_cy2 = (y + r) as isize * 2;
+        fb.draw_ring_aa(
+            cap_cx2,
+            cap_cy2,
+            (r as isize * 2).saturating_sub(1),
+            (r as isize * 2).saturating_sub(3),
+            Color::rgb(120, 128, 146),
+            if hovered { 64 } else { 38 },
+        );
+    }
+
+    // Embedded SF Symbol neatly inset inside the left end of the capsule pill
+    let icon_sz = 14usize;
+    let ix = x + 5;
+    let iy = y + (h.saturating_sub(icon_sz)) / 2;
+    let icon_col = if has_white_pill {
+        Color::rgb(42, 48, 60)
+    } else {
+        color::WHITE
+    };
+    icons::draw_sf_symbol(fb, ix, iy, icon_sz, icon_kind, icon_col);
+    if muted {
+        let x0 = ((ix + 2) as i64) * 16 + 8;
+        let y0 = ((iy + 2) as i64) * 16 + 8;
+        let x1 = ((ix + icon_sz - 2) as i64) * 16 + 8;
+        let y1 = ((iy + icon_sz - 2) as i64) * 16 + 8;
+        fb.draw_capsule_seg_aa(x0, y0, x1, y1, 11, Color::rgb(255, 69, 58), 244);
+    }
+}
+
+/// Renders a single macOS Sequoia AA traffic light dot (`r2 = 12` => `r = 6px`) with a `1px` dark
+/// outer rim border (`rgba(0,0,0,0.22)`), soft radial depth shading, and a micro-specular highlight
+/// at top-left.
+fn draw_sequoia_traffic_light(
+    fb: &mut Framebuffer,
+    cx2: isize,
+    cy2: isize,
+    r2: isize,
+    col: Color,
+    lit: bool,
+    glyph: Option<WindowButton>,
+) {
+    // 1px dark outer containment border (`rgba(0,0,0,0.22)` => alpha 56)
+    fb.draw_circle_aa_alpha(
+        cx2,
+        cy2,
+        r2 + 2,
+        Color::rgb(0, 0, 0),
+        if lit { 56 } else { 36 },
+    );
+    // Subtle darker tinted bevel edge
+    fb.draw_circle_aa_alpha(
+        cx2,
+        cy2,
+        r2,
+        col.darken(if lit { 68 } else { 40 }),
+        if lit { 244 } else { 208 },
+    );
+    // Soft radial depth spherical shading
+    let inner_r2 = (r2 - 1).max(2);
+    fb.draw_circle_shaded_aa(
+        cx2,
+        cy2,
+        inner_r2,
+        col.lighten(if lit { 42 } else { 14 }),
+        col,
+        col.darken(if lit { 28 } else { 18 }),
+        255,
+    );
+    // Tiny micro-specular highlight at top-left
+    if lit {
+        let cx_q4 = (cx2 as i64) * 8;
+        let cy_q4 = (cy2 as i64) * 8;
+        if r2 >= 10 {
+            let off = (r2 as i64) * 2 + 4;
+            fb.fill_ellipse_aa(cx_q4 - off, cy_q4 - off, 22, 16, color::WHITE, 128);
+        } else {
+            let off = (r2 as i64) * 2;
+            fb.fill_ellipse_aa(cx_q4 - off, cy_q4 - off, 12, 10, color::WHITE, 112);
+        }
+    }
+    if let Some(btn) = glyph {
+        let cx = (cx2 / 2) as i64;
+        let cy = (cy2 / 2) as i64;
+        match btn {
+            WindowButton::Close => {
+                let ink = Color::rgb(78, 4, 8);
+                fb.draw_line_aa(cx - 2, cy - 2, cx + 2, cy + 2, 10, ink, 236);
+                fb.draw_line_aa(cx + 2, cy - 2, cx - 2, cy + 2, 10, ink, 236);
+            }
+            WindowButton::Minimize => {
+                let ink = Color::rgb(104, 60, 0);
+                fb.draw_line_aa(cx - 3, cy, cx + 3, cy, 10, ink, 236);
+            }
+            WindowButton::Zoom => {
+                let ink = Color::rgb(0, 74, 18);
+                fb.draw_line_aa(cx - 3, cy, cx + 3, cy, 10, ink, 236);
+                fb.draw_line_aa(cx, cy - 3, cx, cy + 3, 10, ink, 236);
+            }
+        }
+    }
+}
+
+/// Overlays macOS Sequoia polished AA traffic lights (`r = 6px`) on a desktop window titlebar.
+fn draw_sequoia_window_traffic_lights(
+    fb: &mut Framebuffer,
+    win: &Window,
+    pal: ThemePalette,
+    traffic_hover: bool,
+) {
+    let is_light = pal.dock_bg.r > 180;
+    let dot_cy2 = (win.y * 2 + TITLE_BAR_H) as isize;
+    let muted_dot = if is_light {
+        Color::rgb(184, 188, 196)
+    } else {
+        Color::rgb(96, 100, 110)
+    };
+    let lit = win.active || traffic_hover;
+    if !lit {
+        draw_sequoia_traffic_light(fb, (win.x + 16) as isize * 2, dot_cy2, 12, muted_dot, false, None);
+        draw_sequoia_traffic_light(fb, (win.x + 36) as isize * 2, dot_cy2, 12, muted_dot, false, None);
+        draw_sequoia_traffic_light(fb, (win.x + 56) as isize * 2, dot_cy2, 12, muted_dot, false, None);
+    } else {
+        let g0 = if traffic_hover { Some(WindowButton::Close) } else { None };
+        let g1 = if traffic_hover { Some(WindowButton::Minimize) } else { None };
+        let g2 = if traffic_hover { Some(WindowButton::Zoom) } else { None };
+        draw_sequoia_traffic_light(fb, (win.x + 16) as isize * 2, dot_cy2, 12, Color::rgb(255, 95, 87), true, g0);
+        draw_sequoia_traffic_light(fb, (win.x + 36) as isize * 2, dot_cy2, 12, Color::rgb(254, 188, 46), true, g1);
+        draw_sequoia_traffic_light(fb, (win.x + 56) as isize * 2, dot_cy2, 12, Color::rgb(40, 200, 64), true, g2);
+    }
+}
+
+/// Self-test verifying WMOS v90 Apple HIG Dock order + Trash, Sequoia Control Center capsule
+/// sliders & high-contrast SF Symbols, and polished Sequoia traffic lights.
+#[allow(dead_code)]
+pub fn desktop_ui_icons_v90_selftest() -> bool {
+    if !plugin::dock_cc_icons_v90_selftest() {
+        return false;
+    }
+
+    let fw = 240usize;
+    let fh = 120usize;
+    let mut vram = alloc::vec![0u32; fw * fh];
+    let info = crate::boot_info::FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: fw,
+        height: fh,
+        pitch: fw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(info);
+    let bg = Color::rgb(20, 26, 38);
+    fb.clear(bg);
+    let bg_raw = bg.pack(&info);
+
+    // 1. Sequoia thick capsule pill sliders (active high level + very low muted level)
+    draw_sequoia_capsule_slider(&mut fb, 12, 10, 196, 22, 72, icons::SfSymbolKind::SpeakerWave, false, false, false);
+    draw_sequoia_capsule_slider(&mut fb, 12, 38, 196, 22, 0, icons::SfSymbolKind::SpeakerWave, true, false, false);
+    draw_sequoia_capsule_slider(&mut fb, 12, 66, 196, 22, 85, icons::SfSymbolKind::SunMax, false, true, false);
+
+    // 2. Sequoia traffic lights + all Control Center SF Symbols
+    draw_sequoia_traffic_light(&mut fb, 24 * 2, 104 * 2, 12, Color::rgb(255, 95, 87), true, None);
+    draw_sequoia_traffic_light(&mut fb, 44 * 2, 104 * 2, 12, Color::rgb(254, 188, 46), true, None);
+    draw_sequoia_traffic_light(&mut fb, 64 * 2, 104 * 2, 12, Color::rgb(40, 200, 64), true, None);
+    let syms = [
+        icons::SfSymbolKind::LockShield,
+        icons::SfSymbolKind::Globe,
+        icons::SfSymbolKind::ContrastHalf,
+        icons::SfSymbolKind::Sparkles,
+        icons::SfSymbolKind::Checkmark,
+        icons::SfSymbolKind::GridLaunchpad,
+        icons::SfSymbolKind::Keyboard,
+        icons::SfSymbolKind::NetworkNodes,
+        icons::SfSymbolKind::Bell,
+        icons::SfSymbolKind::Padlock,
+    ];
+    for (i, &sym) in syms.iter().enumerate() {
+        icons::draw_sf_symbol(&mut fb, 80 + i * 15, 98, 14, sym, Color::rgb(226, 232, 240));
+    }
+
+    let mut painted = 0usize;
+    for py in 0..fh {
+        for px in 0..fw {
+            if fb.get_pixel_raw(px, py) != bg_raw {
+                painted += 1;
+            }
+        }
+    }
+    if painted < 3000 {
+        return false;
+    }
+
+    crate::serial_println!(
+        "[wmos] desktop_ui_icons_v90 selftest ok dock_hig=ok cc_sliders=ok sf_symbols=ok traffic=ok"
+    );
+    true
 }
 
 /// Draws Apple AirDrop / broadcast concentric 270-degree SDF arcs for the HTTP Sandbox tile.
@@ -16128,7 +16490,7 @@ fn draw_cc_sun_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
     }
 }
 
-/// Self-test for WMOS v89.0.0 Apple-Level UI Icon Craft chrome delegations,
+/// Self-test for WMOS v90.0.0 Apple-Level UI Icon Craft chrome delegations,
 /// Trash empty/full states, alias arrow badge, iOS switcher close cross, and Control Center glyphs.
 #[allow(dead_code)]
 pub fn chrome_icons_v71_selftest() -> bool {
@@ -16590,24 +16952,25 @@ fn draw_about_modal_card(
         if is_light { 110 } else { 44 },
     );
 
-    // Top-left macOS red close button with centered analytical SDF close cross
+    // Top-left macOS Sequoia red close traffic light with dark rim + specular + centered SDF close cross
     let close_cx = ax + 18;
     let close_cy = ay + 18;
     let close_hov = hovered_btn == Some(0);
-    fb.draw_circle_radial_aa(
+    draw_sequoia_traffic_light(
+        fb,
         (close_cx as isize) * 2,
         (close_cy as isize) * 2,
-        14,
-        Color::rgb(255, 110, 102),
-        color::DOT_RED,
-        255,
+        12,
+        Color::rgb(255, 95, 87),
+        true,
+        None,
     );
     icons::draw_close_x_aa(
         fb,
         close_cx,
         close_cy,
         3,
-        if close_hov { color::WHITE } else { Color::rgb(98, 14, 12) },
+        if close_hov { color::WHITE } else { Color::rgb(82, 10, 10) },
     );
 
     // Centered 56px WMOS Sequoia Liquid Glass Orb + Emblem
@@ -16646,7 +17009,7 @@ fn draw_about_modal_card(
     );
     icons::draw_wmos_emblem(fb, orb_cx.saturating_sub(7), orb_cy.saturating_sub(8), color::WHITE);
 
-    // Bold "WMOS Sequoia" title + "Version 89.0.0 (26M8900)" subtitle
+    // Bold "WMOS Sequoia" title + "Version 90.0.0 (26M9000)" subtitle
     let title = "WMOS Sequoia";
     let tw = ttf::text_width_px(title, 18).min(aw.saturating_sub(24));
     let tx = ax + aw.saturating_sub(tw) / 2;
@@ -16657,7 +17020,7 @@ fn draw_about_modal_card(
         ax + 12,
         ay + 110,
         aw.saturating_sub(24),
-        "Version 89.0.0 (26M8900)",
+        "Version 90.0.0 (26M9000)",
         11,
         pal.text_muted,
     );
@@ -16779,7 +17142,7 @@ fn draw_about_modal_card(
     }
 }
 
-/// Self-test for WMOS v89.0.0 Desktop UX Interactive Polish:
+/// Self-test for WMOS v90.0.0 Desktop UX Interactive Polish:
 /// pure-integer Spotlight calculator, Night Shift + Focus/DND toggle & warm tint,
 /// rubber-band marquee intersection selection, and offscreen `"About This WMOS"` Liquid Glass modal.
 #[allow(dead_code)]
@@ -16893,7 +17256,7 @@ pub fn desktop_ux_v73_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v89.0.0 Window Tiling, Cross-Window Drag & Drop, Rich 20-Slot Clipboard
+/// Self-test for WMOS v90.0.0 Window Tiling, Cross-Window Drag & Drop, Rich 20-Slot Clipboard
 /// History, Screenshot/Recorder Capture Flow, Configurable Hot Corners, and Dynamic Per-App Menus.
 #[allow(dead_code)]
 pub fn desktop_ux_v74_selftest() -> bool {

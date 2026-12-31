@@ -17,7 +17,7 @@ use crate::gfx::color::{self, Color, ThemePalette};
 use crate::gfx::fb::Framebuffer;
 use crate::gfx::media::{self, DecodedMedia, MediaError, MediaKind, MediaLibraryEntry};
 use crate::gfx::ui::{BORDER_W, Window};
-use crate::gfx::{font, i18n, ttf};
+use crate::gfx::{font, i18n, icons, ttf};
 use crate::serial_println;
 
 const SIDEBAR_W: usize = 206;
@@ -2536,7 +2536,7 @@ impl MediaPlayerApp {
         let is_video = matches!(self.active, Some(DecodedMedia::Video { .. }));
         let mut right_edge = stage_x + stage_w.saturating_sub(12);
 
-        // Per-item Favorites Heart Toggle in Top Toolbar
+        // Per-item Favorites Toggle in Top Toolbar (crisp StarOutline SF Symbol when unset, smooth AA heart when active)
         if !self.selected_path.is_empty() && !self.gallery_mode {
             let fav_w = 24usize;
             right_edge = right_edge.saturating_sub(fav_w);
@@ -2548,7 +2548,7 @@ impl MediaPlayerApp {
                 fav_w,
                 tb_h,
                 7,
-                if is_fav { accent } else if fav_hov { color::WHITE } else { color::WHITE },
+                if is_fav { accent } else { color::WHITE },
                 if is_fav { 58 } else if fav_hov { 46 } else { 20 },
             );
             if fav_hov || is_fav {
@@ -2562,13 +2562,18 @@ impl MediaPlayerApp {
                     96,
                 );
             }
-            draw_heart_glyph(
-                fb,
-                right_edge + fav_w / 2,
-                tb_y + tb_h / 2,
-                is_fav,
-                if is_fav { accent } else { Color::rgb(218, 224, 236) },
-            );
+            if is_fav {
+                draw_heart_glyph(fb, right_edge + fav_w / 2, tb_y + tb_h / 2, true, accent);
+            } else {
+                icons::draw_sf_symbol(
+                    fb,
+                    right_edge + (fav_w.saturating_sub(14)) / 2,
+                    tb_y + (tb_h.saturating_sub(14)) / 2,
+                    14,
+                    icons::SfSymbolKind::StarOutline,
+                    if fav_hov { color::WHITE } else { Color::rgb(218, 224, 236) },
+                );
+            }
             self.clicks.push(ClickRegion {
                 x: right_edge,
                 y: tb_y,
@@ -2579,13 +2584,45 @@ impl MediaPlayerApp {
             right_edge = right_edge.saturating_sub(6);
         }
 
-        // Right-side clean monochrome frosted AirPlay / 投送 pill
+        // Right-side clean frosted AirPlay / 投送 pill with crisp AirPlay SF Symbol
         if !self.selected_path.is_empty() && !self.gallery_mode {
             let drop_lbl = i18n::tr("AirPlay", "投送");
-            let drop_w = (ttf::text_width_px(drop_lbl, 11) + 16).max(46);
+            let drop_tw = ttf::text_width_px(drop_lbl, 11);
+            let drop_w = (14 + 4 + drop_tw + 14).max(60);
             right_edge = right_edge.saturating_sub(drop_w);
             let hov = self.hovered == HoverTarget::ToolbarAirDrop;
-            draw_frosted_pill(fb, right_edge, tb_y, drop_w, tb_h, drop_lbl, false, hov);
+            let fg = if hov { color::WHITE } else { Color::rgb(226, 232, 242) };
+            fb.fill_rounded_rect_alpha(
+                right_edge,
+                tb_y,
+                drop_w,
+                tb_h,
+                7,
+                color::WHITE,
+                if hov { 46 } else { 20 },
+            );
+            if hov {
+                fb.draw_rounded_rect_outline_alpha(right_edge, tb_y, drop_w, tb_h, 7, color::WHITE, 64);
+            }
+            let content_w = 14 + 4 + drop_tw;
+            let sx_air = right_edge + drop_w.saturating_sub(content_w) / 2;
+            icons::draw_sf_symbol(
+                fb,
+                sx_air,
+                tb_y + (tb_h.saturating_sub(14)) / 2,
+                14,
+                icons::SfSymbolKind::AirPlay,
+                fg,
+            );
+            ttf::draw_str(
+                fb,
+                sx_air + 18,
+                tb_y + if use_ttf { 5 } else { 7 },
+                drop_lbl,
+                11,
+                fg,
+                drop_tw + 2,
+            );
             self.clicks.push(ClickRegion {
                 x: right_edge,
                 y: tb_y,
@@ -3444,9 +3481,9 @@ impl MediaPlayerApp {
             } else if mute_hov {
                 color::WHITE
             } else {
-                Color::rgb(206, 214, 230)
+                Color::rgb(220, 226, 238)
             };
-            draw_speaker_glyph(fb, rx + 5, row_cy, muted || self.volume_pct == 0, spk_col);
+            draw_speaker_glyph(fb, rx + 4, row_cy, muted || self.volume_pct == 0, spk_col);
             self.clicks.push(ClickRegion {
                 x: rx,
                 y: pill_y,
@@ -3592,7 +3629,7 @@ impl MediaPlayerApp {
         if self.playing {
             draw_pause_glyph(fb, play_x + play_d / 2, row_cy, 6, glyph_dark);
         } else {
-            draw_play_glyph(fb, play_x + play_d / 2 + 1, row_cy, 6, glyph_dark);
+            draw_play_glyph(fb, play_x + play_d / 2, row_cy, 6, glyph_dark);
         }
         self.clicks.push(ClickRegion {
             x: play_x,
@@ -3806,7 +3843,7 @@ impl MediaPlayerApp {
         if self.playing {
             draw_pause_glyph(fb, play_x + 14, t_cy, 5, dark);
         } else {
-            draw_play_glyph(fb, play_x + 15, t_cy, 5, dark);
+            draw_play_glyph(fb, play_x + 14, t_cy, 5, dark);
         }
         self.clicks.push(ClickRegion {
             x: play_x,
@@ -3833,15 +3870,25 @@ fn draw_heart_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, filled: bool, co
     if filled {
         fb.draw_circle_aa(lx, ty, 5, col);
         fb.draw_circle_aa(rx, ty, 5, col);
-        for dy in 0..=4usize {
-            let half = 4usize.saturating_sub(dy);
-            fb.fill_rect(cx.saturating_sub(half), cy + dy, half * 2 + 1, 1, col);
-        }
+        let cx_q4 = (cx as i64) * 16 + 8;
+        let cy_q4 = (cy as i64) * 16 + 8;
+        fb.fill_rounded_triangle_aa(
+            (cx_q4 - 68, cy_q4 - 6),
+            (cx_q4 + 68, cy_q4 - 6),
+            (cx_q4, cy_q4 + 72),
+            10,
+            col,
+            252,
+        );
     } else {
-        fb.draw_ring_aa(lx, ty, 5, 3, col, 225);
-        fb.draw_ring_aa(rx, ty, 5, 3, col, 225);
-        fb.draw_line_aa((cx.saturating_sub(4)) as i64, cy as i64, cx as i64, (cy + 4) as i64, 10, col, 225);
-        fb.draw_line_aa((cx + 4) as i64, cy as i64, cx as i64, (cy + 4) as i64, 10, col, 225);
+        icons::draw_sf_symbol(
+            fb,
+            cx.saturating_sub(6),
+            cy.saturating_sub(6),
+            12,
+            icons::SfSymbolKind::StarOutline,
+            col,
+        );
     }
 }
 
@@ -3909,59 +3956,43 @@ fn draw_scaled_photo_zoom(
 }
 
 fn draw_play_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, half_h: usize, col: Color) {
-    let w = (half_h * 2 * 4) / 5;
-    let x0 = cx.saturating_sub(w / 2);
-    let h = half_h.max(3);
-    for dx in 0..=w {
-        let span = (h * (w - dx)) / w.max(1);
-        fb.fill_rect(x0 + dx, cy.saturating_sub(span), 1, span * 2 + 1, col);
-    }
+    icons::draw_play_tri_aa(fb, cx, cy, half_h, col);
 }
 
 fn draw_pause_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, half_h: usize, col: Color) {
-    let bh = (half_h * 2).max(8);
-    let top = cy.saturating_sub(bh / 2);
-    fb.fill_rounded_rect(cx.saturating_sub(5), top, 3, bh, 1, col);
-    fb.fill_rounded_rect(cx + 2, top, 3, bh, 1, col);
+    icons::draw_pause_bars_aa(fb, cx, cy, half_h, col);
 }
 
 fn draw_prev_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
-    let h = 5usize;
-    fb.fill_rounded_rect(cx.saturating_sub(6), cy.saturating_sub(h), 2, h * 2 + 1, 1, col);
-    let w = 7usize;
-    let x_tip = cx.saturating_sub(3);
-    for dx in 0..=w {
-        let span = (h * dx) / w;
-        fb.fill_rect(x_tip + dx, cy.saturating_sub(span), 1, span * 2 + 1, col);
+    // Crisp analytical SDF double left-pointing rounded triangles (<<), exact mirror of draw_next_glyph_aa
+    let hh = 5i64;
+    let cx_q4 = (cx as i64) * 16 + 8;
+    let cy_q4 = (cy as i64) * 16 + 8;
+    let cr = ((hh * 16 * 16) / 100).max(6);
+    let tri_w = (hh * 17).max(28);
+    let tri_hh = (hh * 12).max(20);
+    for offset in [-tri_w / 2, tri_w / 2] {
+        let bx = cx_q4 + offset;
+        let p0 = (bx + tri_w / 2 - cr, cy_q4 - tri_hh + cr);
+        let p1 = (bx - tri_w / 2 + cr, cy_q4);
+        let p2 = (bx + tri_w / 2 - cr, cy_q4 + tri_hh - cr);
+        fb.fill_rounded_triangle_aa(p0, p1, p2, cr, col, 252);
     }
 }
 
 fn draw_next_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
-    let h = 5usize;
-    let w = 7usize;
-    let x0 = cx.saturating_sub(4);
-    for dx in 0..=w {
-        let span = (h * (w - dx)) / w;
-        fb.fill_rect(x0 + dx, cy.saturating_sub(span), 1, span * 2 + 1, col);
-    }
-    fb.fill_rounded_rect(cx + 4, cy.saturating_sub(h), 2, h * 2 + 1, 1, col);
+    icons::draw_next_glyph_aa(fb, cx, cy, 5, col);
 }
 
 fn draw_speaker_glyph(fb: &mut Framebuffer, x: usize, cy: usize, muted: bool, col: Color) {
-    // Mini speaker body + cone
-    fb.fill_rect(x, cy.saturating_sub(2), 3, 5, col);
-    for dx in 0..4usize {
-        let span = 2 + dx;
-        fb.fill_rect(x + 3 + dx, cy.saturating_sub(span), 1, span * 2 + 1, col);
-    }
+    let sy = cy.saturating_sub(7);
+    icons::draw_sf_symbol(fb, x, sy, 14, icons::SfSymbolKind::SpeakerWave, col);
     if muted {
-        for d in 0..7usize {
-            fb.put_pixel(x + 8 + d / 2, cy.saturating_sub(3) + d, col);
-            fb.put_pixel(x + 11 - d / 2, cy.saturating_sub(3) + d, col);
-        }
-    } else {
-        fb.fill_rect(x + 9, cy.saturating_sub(2), 1, 5, col);
-        fb.fill_rect(x + 11, cy.saturating_sub(4), 1, 9, col);
+        let x0 = ((x + 2) as i64) * 16 + 8;
+        let y0 = ((sy + 2) as i64) * 16 + 8;
+        let x1 = ((x + 12) as i64) * 16 + 8;
+        let y1 = ((sy + 12) as i64) * 16 + 8;
+        fb.draw_capsule_seg_aa(x0, y0, x1, y1, 10, Color::rgb(255, 69, 58), 244);
     }
 }
 
@@ -4770,7 +4801,7 @@ pub fn player_upgrade_selftest() -> bool {
     true
 }
 
-/// Self-test verifying `v89.0.0` Media Player UI polish: proper Unicode ellipsis truncation,
+/// Self-test verifying `v90.0.0` Media Player UI polish: proper Unicode ellipsis truncation,
 /// concise Split-View audio subtitle formatting, unified 4-segment toolbar control hit-testing,
 /// and single interactive Favorite heart button.
 #[allow(dead_code)]
@@ -4919,7 +4950,7 @@ pub fn player_v73_ui_selftest() -> bool {
     hit_ok
 }
 
-/// Non-blocking pre-PIT self-test verifying `v89.0.0` out-of-the-box RAMFS/disk media library scanning
+/// Non-blocking pre-PIT self-test verifying `v90.0.0` out-of-the-box RAMFS/disk media library scanning
 /// (`/home/wmos/Music/`, `/home/wmos/Videos/`, `/disk/Media/`), MP4 PCM `sowt` & MPEG Layer III audio
 /// track handling, and `MediaPlayerApp` auto-open, filter switching, and play/pause toggling.
 #[allow(dead_code)]
@@ -5229,7 +5260,7 @@ fn build_synthetic_fixed2_lpc_midside_flac(stereo_samples: &[i16]) -> Vec<u8> {
     out
 }
 
-/// Deterministic non-blocking `v89.0.0` self-test verifying:
+/// Deterministic non-blocking `v90.0.0` self-test verifying:
 /// 1. `VideoStreamRing` `1920x1080` 8-slot circular frame reuse, zero heap leak, seek reset, and letterboxed `Framebuffer` blit,
 /// 2. Pure-Rust `#![no_std]` lossless `.flac` encode & Fixed-order-2/LPC Rice + Mid-Side stereo bit-exact decode (`"Sequoia Lossless"`),
 /// 3. Zero-disk native EBML Matroska `.mkv` (`V_MJPEG` + `A_PCM/INT/LIT`) demuxing and in-kernel playback.

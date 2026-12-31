@@ -5,7 +5,7 @@
 //! - Authentic translucent frosted macOS menu bar (`h=24`) with Apple-inspired emblem and spaced status items
 //! - Zero-alloc separable horizontal+vertical box-blurred Liquid Glass panels with curved specular highlights & soft outer shadows
 //! - Apple Inset Grouped translucent telemetry surfaces with subtle hairline row dividers and high-contrast meter tracks
-//! - Floating frosted-glass Dock with 6 `n=4` superellipse squircle icons, vertical divider, and active indicator dots
+//! - Floating frosted-glass HIG Dock with 6 G2 superellipse squircle icons, translucent divider, Sequoia frosted-mesh Trash, and active indicator dots
 
 use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
@@ -1455,7 +1455,9 @@ fn draw_glass_panel_arm64(
     );
 }
 
-/// Renders macOS glossy rimmed traffic lights (`r=5` hero, `r=4` desktop, `r=3` compact).
+/// Renders macOS glossy rimmed traffic lights (`r=5` hero, `r=4` desktop, `r=3` compact)
+/// using smooth 256-level analytical SDF circles, subtle dark 1px outer rims, radial depth,
+/// and top-left specular gloss highlights.
 pub(crate) fn draw_traffic_lights_slice(
     fb: &mut [u32],
     stride: usize,
@@ -1465,31 +1467,99 @@ pub(crate) fn draw_traffic_lights_slice(
     spacing: usize,
     r: usize,
 ) {
-    let lights: [(u32, u32); 3] = [
-        (0xCC3B33, 0xFF5F56), // Red (rim, core)
-        (0xC88F19, 0xFFBD2E), // Yellow
-        (0x189A2C, 0x27C93F), // Green
+    if stride == 0 || fb_h == 0 || r == 0 {
+        return;
+    }
+    let eff_h = fb_h.min(fb.len() / stride);
+    if eff_h == 0 {
+        return;
+    }
+    // (dark_outer_rim, top_highlight, vibrant_core, lower_shade)
+    let lights: [(u32, u32, u32, u32); 3] = [
+        (0xBD3028, 0xFF837B, 0xFF5F56, 0xE03E36), // Red (Close)
+        (0xB8800E, 0xFFD673, 0xFFBD2E, 0xDF9C14), // Yellow (Minimize)
+        (0x148A26, 0x62E876, 0x27C93F, 0x1AAB30), // Green (Zoom)
     ];
     let r_q4 = (r as i64) * 16;
-    let inner_r_q4 = (r_q4 - 11).max(16);
-    for (i, &(rim_col, fill_col)) in lights.iter().enumerate() {
+    let inner_r_q4 = (r_q4 - 14).max(16);
+
+    for (i, &(rim_col, hi_col, core_col, lo_col)) in lights.iter().enumerate() {
         let cx = x + i * spacing;
         let cx_q4 = (cx as i64) * 16 + 8;
         let cy_q4 = (cy as i64) * 16 + 8;
-        // Subtle darker outer rim
-        fill_circle_aa_slice(fb, stride, fb_h, cx_q4, cy_q4, r_q4, rim_col, 255);
-        // Glossy vibrant core
-        fill_circle_aa_slice(fb, stride, fb_h, cx_q4, cy_q4, inner_r_q4, fill_col, 255);
-        // Tiny top-left specular gleam dot
-        let gx_q4 = cx_q4 - (r_q4 * 32) / 100;
-        let gy_q4 = cy_q4 - (r_q4 * 32) / 100;
-        let gr_q4 = (r_q4 * 26 / 100).max(12);
-        fill_circle_aa_slice(fb, stride, fb_h, gx_q4, gy_q4, gr_q4, 0xFFFFFF, 145);
+        let reach = r_q4 + 20;
+        let min_x = ((cx_q4 - reach) / 16).max(0) as usize;
+        let min_y = ((cy_q4 - reach) / 16).max(0) as usize;
+        let max_x = (((cx_q4 + reach + 15) / 16).max(0) as usize).min(stride);
+        let max_y = (((cy_q4 + reach + 15) / 16).max(0) as usize).min(eff_h);
+
+        let hx = cx_q4 - (r_q4 * 30) / 100;
+        let hy = cy_q4 - (r_q4 * 34) / 100;
+        let gloss_r_q4 = ((r_q4 * 34) / 100).max(14);
+        let shade_span = ((r_q4 * 155) / 100).max(1);
+
+        for py in min_y..max_y {
+            let qy = (py as i64) * 16 + 8;
+            let dy = qy - cy_q4;
+            let dy2 = dy * dy;
+            let dhy = qy - hy;
+            let dhy2 = dhy * dhy;
+            let row = py * stride;
+
+            for px in min_x..max_x {
+                let qx = (px as i64) * 16 + 8;
+                let dx = qx - cx_q4;
+                let dist = isqrt_u64((dx * dx + dy2) as u64) as i64;
+                let outer_cov = sdf_smooth_cov_q4(dist - r_q4);
+                if outer_cov == 0 {
+                    continue;
+                }
+                let inner_cov = sdf_smooth_cov_q4(dist - inner_r_q4);
+                let dhx = qx - hx;
+                let d_hl = isqrt_u64((dhx * dhx + dhy2) as u64) as i64;
+                let t = ((d_hl * 255) / shade_span).clamp(0, 255) as usize;
+                let mut core_px = if t <= 110 {
+                    lerp_color(hi_col, core_col, t, 110)
+                } else {
+                    lerp_color(core_col, lo_col, t - 110, 145)
+                };
+                if d_hl < gloss_r_q4 {
+                    let g_rem = (gloss_r_q4 - d_hl) as u64;
+                    let ga = ((g_rem * g_rem * 155) / (gloss_r_q4 * gloss_r_q4) as u64) as u8;
+                    if ga > 0 {
+                        core_px = blend_pixel(core_px, 0xFFFFFF, ga);
+                    }
+                }
+                let col = blend_pixel(rim_col, core_px, inner_cov);
+                let idx = row + px;
+                if idx < fb.len() {
+                    fb[idx] = blend_pixel(fb[idx], col, outer_cov);
+                }
+            }
+        }
     }
 }
 
-/// Compatibility alias forwarding to the unified 12x14 silky-smooth Apple silhouette in `icons.rs`.
-#[allow(dead_code)]
+/// 16x16 supersampled 8-bit smooth anti-aliased `13x14` Apple silhouette alpha mask (`0..=255`),
+/// optically centered in the 24px macOS menu bar with crisp detached leaf and balanced right bite.
+const APPLE_GLYPH_MASK_13X14: [[u8; 13]; 14] = [
+    [0, 0, 0, 0, 0, 0, 0, 70, 77, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 60, 252, 105, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 146, 208, 12, 0, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 36, 6, 0, 0, 0, 0, 0],
+    [0, 10, 159, 246, 231, 116, 37, 144, 241, 238, 128, 1, 0],
+    [0, 148, 255, 255, 255, 255, 255, 255, 255, 254, 140, 13, 0],
+    [0, 220, 255, 255, 255, 255, 255, 255, 255, 140, 0, 0, 0],
+    [0, 199, 255, 255, 255, 255, 255, 255, 255, 57, 0, 0, 0],
+    [0, 70, 253, 255, 255, 255, 255, 255, 255, 85, 0, 0, 0],
+    [0, 0, 188, 255, 255, 255, 255, 255, 255, 215, 24, 0, 0],
+    [0, 0, 175, 255, 255, 255, 255, 255, 255, 255, 128, 0, 0],
+    [0, 0, 128, 255, 255, 255, 255, 255, 255, 255, 80, 0, 0],
+    [0, 0, 10, 155, 222, 176, 126, 194, 219, 126, 0, 0, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+];
+
+/// Renders the supersampled 8-bit smooth anti-aliased Apple silhouette optically centered at `(x, y)`.
 pub(crate) fn draw_apple_glyph_slice(
     fb: &mut [u32],
     stride: usize,
@@ -1498,7 +1568,55 @@ pub(crate) fn draw_apple_glyph_slice(
     y: usize,
     color: u32,
 ) {
-    crate::icons::draw_apple_logo_slice(fb, stride, fb_h, x, y, color);
+    if stride == 0 || fb_h == 0 || x >= stride || y >= fb_h {
+        return;
+    }
+    let eff_h = fb_h.min(fb.len() / stride);
+    if eff_h == 0 || y >= eff_h {
+        return;
+    }
+    let bright = (((color >> 16) & 0xFF) + ((color >> 8) & 0xFF) + (color & 0xFF)) > 380;
+
+    if bright {
+        for (dy, row_mask) in APPLE_GLYPH_MASK_13X14.iter().enumerate() {
+            let py = y + dy + 1;
+            if py >= eff_h {
+                break;
+            }
+            let row = py * stride;
+            for (dx, &a) in row_mask.iter().enumerate() {
+                if a == 0 {
+                    continue;
+                }
+                let px = x + dx;
+                if px < stride {
+                    let sh = ((a as u16 * 72 + 127) / 255) as u8;
+                    if sh > 0 {
+                        let idx = row + px;
+                        fb[idx] = blend_pixel(fb[idx], 0x020610, sh);
+                    }
+                }
+            }
+        }
+    }
+
+    for (dy, row_mask) in APPLE_GLYPH_MASK_13X14.iter().enumerate() {
+        let py = y + dy;
+        if py >= eff_h {
+            break;
+        }
+        let row = py * stride;
+        for (dx, &a) in row_mask.iter().enumerate() {
+            if a == 0 {
+                continue;
+            }
+            let px = x + dx;
+            if px < stride {
+                let idx = row + px;
+                fb[idx] = blend_pixel(fb[idx], color, a);
+            }
+        }
+    }
 }
 
 /// Internal pure-integer 256-level anti-aliased proportional glyph blitter backed by `font_aa`.
@@ -2539,6 +2657,2148 @@ fn draw_glow_orb(
     }
 }
 
+// ============================================================================
+// v90 Pure-Integer Apple-Parity G2 Squircle, 7-Icon Dock, Menu & SF Symbol Engine
+// ============================================================================
+
+/// Exact pure-integer 128-bit floor square root (Newton-Raphson, zero floating point).
+#[inline]
+fn isqrt_u128(n: u128) -> u128 {
+    if n < 2 {
+        return n;
+    }
+    let shift = (128 - n.leading_zeros() + 1) / 2;
+    let mut x = 1u128 << shift;
+    loop {
+        let y = (x + n / x) >> 1;
+        if y >= x {
+            return x;
+        }
+        x = y;
+    }
+}
+
+/// Exact Q14 (`16384 = 1.0`) sine lookup table for `0..=90` integer degrees.
+const V90_SIN_Q14: [i32; 91] = [
+    0, 286, 572, 857, 1143, 1428, 1713, 1997, 2280, 2563, 2845, 3126, 3406, 3686, 3964, 4240,
+    4516, 4790, 5063, 5334, 5604, 5872, 6138, 6402, 6664, 6924, 7182, 7438, 7692, 7943, 8192,
+    8438, 8682, 8923, 9162, 9397, 9630, 9860, 10087, 10311, 10531, 10749, 10963, 11174, 11381,
+    11585, 11786, 11982, 12176, 12365, 12551, 12733, 12911, 13085, 13255, 13421, 13583, 13741,
+    13894, 14044, 14189, 14330, 14466, 14598, 14726, 14849, 14968, 15082, 15191, 15296, 15396,
+    15491, 15582, 15668, 15749, 15826, 15897, 15964, 16026, 16083, 16135, 16182, 16225, 16262,
+    16294, 16322, 16344, 16362, 16374, 16382, 16384,
+];
+
+#[inline]
+fn v90_sin_q14(deg: i32) -> i64 {
+    let mut a = deg % 360;
+    if a < 0 {
+        a += 360;
+    }
+    let v = if a <= 90 {
+        V90_SIN_Q14[a as usize]
+    } else if a <= 180 {
+        V90_SIN_Q14[(180 - a) as usize]
+    } else if a <= 270 {
+        -V90_SIN_Q14[(a - 180) as usize]
+    } else {
+        -V90_SIN_Q14[(360 - a) as usize]
+    };
+    v as i64
+}
+
+#[inline]
+fn v90_cos_q14(deg: i32) -> i64 {
+    v90_sin_q14(deg + 90)
+}
+
+#[inline]
+fn v90_q14_mul(v: i64, trig_q14: i64) -> i64 {
+    let prod = v * trig_q14;
+    if prod >= 0 {
+        (prod + 8_192) / 16_384
+    } else {
+        (prod - 8_192) / 16_384
+    }
+}
+
+/// Pure-integer cubic Hermite smoothstep AA coverage (`0..=255`) over `[-11..+11]` Q4 subpixels.
+#[inline]
+pub(crate) fn sdf_smooth_cov_q4(sd_q4: i64) -> u8 {
+    if sd_q4 <= -11 {
+        255
+    } else if sd_q4 >= 11 {
+        0
+    } else {
+        let t = (11 - sd_q4) as u64;
+        let num = t * t * (66 - 2 * t) * 255 + 5_324;
+        (num / 10_648).min(255) as u8
+    }
+}
+
+#[inline]
+fn v90_eff_h(fb_len: usize, fb_w: usize, fb_h: usize) -> usize {
+    if fb_w == 0 || fb_h == 0 || fb_len == 0 {
+        0
+    } else {
+        fb_h.min(fb_len / fb_w)
+    }
+}
+
+#[inline]
+fn v90_pixel_luma(px: u32) -> u32 {
+    let r = (px >> 16) & 0xFF;
+    let g = (px >> 8) & 0xFF;
+    let b = px & 0xFF;
+    (r * 77 + g * 150 + b * 29) >> 8
+}
+
+#[inline]
+fn v90_point_seg_dist2_q4(px: i64, py: i64, ax: i64, ay: i64, bx: i64, by: i64) -> u64 {
+    let vx = bx - ax;
+    let vy = by - ay;
+    let qx = px - ax;
+    let qy = py - ay;
+    let len2 = vx * vx + vy * vy;
+    let (dx, dy) = if len2 == 0 {
+        (qx, qy)
+    } else {
+        let t_num = (qx * vx + qy * vy).clamp(0, len2);
+        let cx = (vx * t_num) / len2;
+        let cy = (vy * t_num) / len2;
+        (qx - cx, qy - cy)
+    };
+    (dx * dx + dy * dy) as u64
+}
+
+/// Analytical Euclidean signed distance (in Q4 subpixels) to a true Apple G2 continuous
+/// superellipse squircle `|u|^5 + |v|^5 = a^5` centered at `(cx_q4, cy_q4)` with half-size `half_q4`.
+/// Matches Apple's continuous corner diagonal inset (`12.94%` vs `13.1%`) with smooth curvature everywhere.
+#[inline]
+pub(crate) fn g2_squircle_sdf_q4(
+    px_q4: i64,
+    py_q4: i64,
+    cx_q4: i64,
+    cy_q4: i64,
+    half_q4: i64,
+) -> i64 {
+    let a = half_q4.max(16) as i128;
+    let u = (px_q4 - cx_q4).abs() as i128;
+    let v = (py_q4 - cy_q4).abs() as i128;
+    if u > a * 2 || v > a * 2 {
+        return (u.max(v) - a) as i64;
+    }
+    let u2 = u * u;
+    let u4 = u2 * u2;
+    let u5 = u4 * u;
+    let v2 = v * v;
+    let v4 = v2 * v2;
+    let v5 = v4 * v;
+    let a2 = a * a;
+    let a4 = a2 * a2;
+    let a5 = a4 * a;
+    let f = u5 + v5 - a5;
+    let g_sq = (u4 as u128) * (u4 as u128) + (v4 as u128) * (v4 as u128);
+    if g_sq == 0 {
+        return -half_q4;
+    }
+    let grad = (5u128 * isqrt_u128(g_sq)).max(1) as i128;
+    (f / grad).clamp(-a, a * 2) as i64
+}
+
+/// Smooth 256-level analytical G2 continuous superellipse squircle coverage (`0..=255`) for `(lx, ly)` in `size x size`.
+#[inline]
+pub(crate) fn g2_squircle_coverage(lx: usize, ly: usize, size: usize) -> u8 {
+    if size == 0 {
+        return 0;
+    }
+    let cx_q4 = (size as i64) * 8;
+    let half_q4 = cx_q4.saturating_sub(4).max(8);
+    let px_q4 = (lx as i64) * 16 + 8;
+    let py_q4 = (ly as i64) * 16 + 8;
+    sdf_smooth_cov_q4(g2_squircle_sdf_q4(px_q4, py_q4, cx_q4, cx_q4, half_q4))
+}
+
+/// Soft downward ambient contact shadow beneath a G2 superellipse Dock icon (zero interior darkening).
+pub(crate) fn draw_g2_contact_shadow_slice(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || size < 10 || x >= fb_w || y >= eff_h {
+        return;
+    }
+    let spread = (size / 8).clamp(3, 5);
+    let dy_px = (size / 15).clamp(2, 3);
+    let spread_q4 = (spread as i64) * 16;
+    let cx_q4 = (x as i64) * 16 + (size as i64) * 8;
+    let cy_q4 = (y as i64) * 16 + (size as i64) * 8;
+    let half_q4 = ((size as i64) * 8 - 4).max(16);
+    let sh_cy_q4 = cy_q4 + (dy_px as i64) * 16;
+    let sh_half_q4 = (half_q4 * 96) / 100;
+
+    let min_x = x.saturating_sub(spread);
+    let min_y = y.saturating_sub(1);
+    let max_x = x.saturating_add(size).saturating_add(spread).min(fb_w);
+    let max_y = y
+        .saturating_add(size)
+        .saturating_add(dy_px)
+        .saturating_add(spread)
+        .min(eff_h);
+
+    for py in min_y..max_y {
+        let qy = (py as i64) * 16 + 8;
+        let row = py * fb_w;
+        for px in min_x..max_x {
+            let qx = (px as i64) * 16 + 8;
+            let icon_sd = g2_squircle_sdf_q4(qx, qy, cx_q4, cy_q4, half_q4);
+            let icon_cov = sdf_smooth_cov_q4(icon_sd);
+            if icon_cov == 255 {
+                continue;
+            }
+            let sh_sd = g2_squircle_sdf_q4(qx, qy, cx_q4, sh_cy_q4, sh_half_q4);
+            if sh_sd >= spread_q4 {
+                continue;
+            }
+            let rem = (spread_q4 - sh_sd.max(0)) as u64;
+            let frac = (rem * 255) / (spread_q4 as u64);
+            let quad = (frac * frac) / 255;
+            // Tighter contact occlusion right under the lower lip + softer ambient bloom
+            let peak: u64 = if py >= y + size.saturating_sub(2) && py <= y + size + dy_px {
+                92
+            } else {
+                64
+            };
+            let inv_icon = (255 - icon_cov) as u64;
+            let a = ((quad * peak * inv_icon) / (255 * 255)) as u8;
+            if a > 0 {
+                let idx = row + px;
+                fb[idx] = blend_pixel(fb[idx], 0x02050D, a);
+            }
+        }
+    }
+}
+
+/// Crisp 1px top-edge white inner specular highlight rim (~20..26% alpha fading smoothly down
+/// upper shoulders) + subtle dark bottom inner bevel, driven by exact G2 superellipse SDF.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stroke_g2_squircle_rim_slice(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+    top_spec_alpha: u8,
+    bot_bevel_alpha: u8,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || size < 10 || x >= fb_w || y >= eff_h {
+        return;
+    }
+    let cx_q4 = (size as i64) * 8;
+    let half_q4 = cx_q4.saturating_sub(4).max(8);
+    let x1 = x.saturating_add(size).min(fb_w);
+    let y1 = y.saturating_add(size).min(eff_h);
+    let top_fade_end = ((size * 52) / 100).max(1);
+    let bot_start = ((size * 70) / 100).min(size.saturating_sub(1));
+    let bot_span = size.saturating_sub(1).saturating_sub(bot_start).max(1);
+
+    for py in y..y1 {
+        let ly = py - y;
+        let qy = (ly as i64) * 16 + 8;
+        let row = py * fb_w;
+        let spec_v = if ly < top_fade_end {
+            let rem = (top_fade_end - ly) as u32;
+            let t = (rem * 255) / (top_fade_end as u32);
+            let curve = (t * t) / 255;
+            ((top_spec_alpha as u32 * curve) / 255) as u8
+        } else {
+            0
+        };
+        let bev_v = if ly >= bot_start {
+            lerp_u8(0, bot_bevel_alpha, ly - bot_start, bot_span)
+        } else {
+            0
+        };
+        if spec_v == 0 && bev_v == 0 {
+            continue;
+        }
+        for px in x..x1 {
+            let lx = px - x;
+            let qx = (lx as i64) * 16 + 8;
+            let sd = g2_squircle_sdf_q4(qx, qy, cx_q4, cx_q4, half_q4);
+            if sd <= -26 || sd >= 11 {
+                continue;
+            }
+            let out_cov = sdf_smooth_cov_q4(sd);
+            if out_cov == 0 {
+                continue;
+            }
+            let in_cov = sdf_smooth_cov_q4(sd + 16);
+            let rim = out_cov.saturating_sub(in_cov);
+            if rim == 0 {
+                continue;
+            }
+            let idx = row + px;
+            if spec_v > 0 {
+                let eff = ((spec_v as u32 * rim as u32 + 127) / 255) as u8;
+                if eff > 0 {
+                    fb[idx] = blend_pixel(fb[idx], 0xFFFFFF, eff);
+                }
+            }
+            if bev_v > 0 {
+                let eff = ((bev_v as u32 * rim as u32 + 127) / 255) as u8;
+                if eff > 0 {
+                    fb[idx] = blend_pixel(fb[idx], 0x02050D, eff);
+                }
+            }
+        }
+    }
+}
+
+/// Renders a true Apple G2 superellipse squircle icon base with soft downward ambient contact
+/// shadow, smooth vertical gradient, subtle upper glass dome gloss, 1px top specular highlight
+/// rim, and dark bottom inner bevel.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fill_g2_squircle_base_slice(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+    top_color: u32,
+    bot_color: u32,
+    top_spec_alpha: u8,
+    bot_bevel_alpha: u8,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || size < 10 || x >= fb_w || y >= eff_h {
+        return;
+    }
+    draw_g2_contact_shadow_slice(fb, fb_w, eff_h, x, y, size);
+
+    let x1 = x.saturating_add(size).min(fb_w);
+    let y1 = y.saturating_add(size).min(eff_h);
+    let den = size.saturating_sub(1).max(1);
+    let gloss_h = ((size * 44) / 100).max(1);
+    let gloss_h_sq = (gloss_h * gloss_h) as u32;
+    let cx2 = size as i64 - 1;
+    let cx2_sq = (cx2 * cx2).max(1);
+    let avg_luma = (v90_pixel_luma(top_color) + v90_pixel_luma(bot_color)) / 2;
+    let gloss_alpha: u32 = if avg_luma < 120 { 26 } else { 22 };
+
+    for py in y..y1 {
+        let ly = py - y;
+        let grad_col = lerp_color(top_color, bot_color, ly, den);
+        let v_factor = if ly < gloss_h {
+            let v_rem = (gloss_h - ly) as u32;
+            (v_rem * v_rem * 255) / gloss_h_sq
+        } else {
+            0
+        };
+        let row = py * fb_w;
+        for px in x..x1 {
+            let lx = px - x;
+            let cov = g2_squircle_coverage(lx, ly, size);
+            if cov == 0 {
+                continue;
+            }
+            let col = if v_factor > 0 {
+                let dx2 = ((lx as i64) * 2 - cx2).abs();
+                let h_sq = ((dx2 * dx2 * 255) / cx2_sq) as u32;
+                let h_factor = 255u32.saturating_sub((h_sq * 128) / 255);
+                let ga = ((gloss_alpha * v_factor * h_factor + 32_512) / (255 * 255)) as u8;
+                if ga > 0 {
+                    blend_pixel(grad_col, 0xFFFFFF, ga)
+                } else {
+                    grad_col
+                }
+            } else {
+                grad_col
+            };
+            let idx = row + px;
+            fb[idx] = blend_pixel(fb[idx], col, cov);
+        }
+    }
+
+    stroke_g2_squircle_rim_slice(fb, fb_w, eff_h, x, y, size, top_spec_alpha, bot_bevel_alpha);
+}
+
+/// Smooth single-pass min-distance analytical SDF polyline with cubic smoothstep AA (zero vertex knots).
+#[allow(clippy::too_many_arguments)]
+fn draw_v90_polyline_sdf_slice(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    pts: &[(i64, i64)],
+    half_w_q4: i64,
+    color: u32,
+    alpha: u8,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || pts.len() < 2 || half_w_q4 <= 0 || alpha == 0 {
+        return;
+    }
+    let mut min_px = pts[0].0;
+    let mut max_px = pts[0].0;
+    let mut min_py = pts[0].1;
+    let mut max_py = pts[0].1;
+    for &(px, py) in &pts[1..] {
+        min_px = min_px.min(px);
+        max_px = max_px.max(px);
+        min_py = min_py.min(py);
+        max_py = max_py.max(py);
+    }
+    let pad = (half_w_q4 + 24) / 16 + 1;
+    let x0 = ((min_px / 16) - pad).max(0) as usize;
+    let y0 = ((min_py / 16) - pad).max(0) as usize;
+    let x1 = (((max_px / 16) + pad + 1).max(0) as usize).min(fb_w);
+    let y1 = (((max_py / 16) + pad + 1).max(0) as usize).min(eff_h);
+
+    for py in y0..y1 {
+        let qy = (py as i64) * 16 + 8;
+        let row = py * fb_w;
+        for px in x0..x1 {
+            let qx = (px as i64) * 16 + 8;
+            let mut min_d2 = u64::MAX;
+            for seg in pts.windows(2) {
+                let d2 = v90_point_seg_dist2_q4(qx, qy, seg[0].0, seg[0].1, seg[1].0, seg[1].1);
+                if d2 < min_d2 {
+                    min_d2 = d2;
+                }
+            }
+            let dist = isqrt_u64(min_d2) as i64;
+            let cov = sdf_smooth_cov_q4(dist - half_w_q4) as u32;
+            if cov > 0 {
+                let eff = ((alpha as u32 * cov + 127) / 255) as u8;
+                let idx = row + px;
+                fb[idx] = blend_pixel(fb[idx], color, eff);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_v90_capsule_sdf_slice(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x0_q4: i64,
+    y0_q4: i64,
+    x1_q4: i64,
+    y1_q4: i64,
+    half_w_q4: i64,
+    color: u32,
+    alpha: u8,
+) {
+    let pts = [(x0_q4, y0_q4), (x1_q4, y1_q4)];
+    draw_v90_polyline_sdf_slice(fb, fb_w, fb_h, &pts, half_w_q4, color, alpha);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_v90_quad_bezier_slice(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x0_q4: i64,
+    y0_q4: i64,
+    cx_q4: i64,
+    cy_q4: i64,
+    x1_q4: i64,
+    y1_q4: i64,
+    half_w_q4: i64,
+    color: u32,
+    alpha: u8,
+) {
+    const N: i64 = 16;
+    const DEN: i64 = N * N;
+    let mut pts = [(0i64, 0i64); 17];
+    for (i, slot) in pts.iter_mut().enumerate() {
+        let t = i as i64;
+        let u = N - t;
+        let w0 = u * u;
+        let w1 = 2 * u * t;
+        let w2 = t * t;
+        slot.0 = (w0 * x0_q4 + w1 * cx_q4 + w2 * x1_q4 + DEN / 2) / DEN;
+        slot.1 = (w0 * y0_q4 + w1 * cy_q4 + w2 * y1_q4 + DEN / 2) / DEN;
+    }
+    draw_v90_polyline_sdf_slice(fb, fb_w, fb_h, &pts, half_w_q4, color, alpha);
+}
+
+/// Analytical SDF axis-aligned filled ellipse with cubic smoothstep anti-aliasing.
+#[allow(clippy::too_many_arguments)]
+fn fill_v90_ellipse_sdf_slice(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    cx_q4: i64,
+    cy_q4: i64,
+    rx_q4: i64,
+    ry_q4: i64,
+    color: u32,
+    alpha: u8,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || rx_q4 <= 0 || ry_q4 <= 0 || alpha == 0 {
+        return;
+    }
+    let min_x = ((cx_q4 - rx_q4 - 20) / 16).max(0) as usize;
+    let min_y = ((cy_q4 - ry_q4 - 20) / 16).max(0) as usize;
+    let max_x = (((cx_q4 + rx_q4 + 31) / 16).max(0) as usize).min(fb_w);
+    let max_y = (((cy_q4 + ry_q4 + 31) / 16).max(0) as usize).min(eff_h);
+    let a = rx_q4 as i128;
+    let b = ry_q4 as i128;
+    let ab = a * b;
+    let min_r = rx_q4.min(ry_q4);
+
+    for py in min_y..max_y {
+        let dy = ((py as i64) * 16 + 8 - cy_q4).abs() as i128;
+        let ya = dy * a;
+        let yaa = ya * a;
+        let row = py * fb_w;
+        for px in min_x..max_x {
+            let dx = ((px as i64) * 16 + 8 - cx_q4).abs() as i128;
+            let sd_q4 = if dx == 0 && dy == 0 {
+                -min_r
+            } else {
+                let xb = dx * b;
+                let n0 = isqrt_u128((xb * xb + ya * ya) as u128) as i128;
+                let xbb = xb * b;
+                let n1 = (isqrt_u128((xbb * xbb + yaa * yaa) as u128) as i128).max(1);
+                ((n0 * (n0 - ab)) / n1) as i64
+            };
+            let cov = sdf_smooth_cov_q4(sd_q4) as u32;
+            if cov > 0 {
+                let eff = ((alpha as u32 * cov + 127) / 255) as u8;
+                let idx = row + px;
+                fb[idx] = blend_pixel(fb[idx], color, eff);
+            }
+        }
+    }
+}
+
+/// Smooth quadratic-falloff radial glow orb in Q4 precision.
+#[allow(clippy::too_many_arguments)]
+fn fill_v90_radial_glow_slice(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    cx_q4: i64,
+    cy_q4: i64,
+    r_q4: i64,
+    inner_col: u32,
+    outer_col: u32,
+    peak_alpha: u8,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || r_q4 <= 0 || peak_alpha == 0 {
+        return;
+    }
+    let min_x = ((cx_q4 - r_q4 - 16) / 16).max(0) as usize;
+    let min_y = ((cy_q4 - r_q4 - 16) / 16).max(0) as usize;
+    let max_x = (((cx_q4 + r_q4 + 31) / 16).max(0) as usize).min(fb_w);
+    let max_y = (((cy_q4 + r_q4 + 31) / 16).max(0) as usize).min(eff_h);
+    let den = r_q4.max(1);
+
+    for py in min_y..max_y {
+        let dy = (py as i64) * 16 + 8 - cy_q4;
+        let dy2 = dy * dy;
+        let row = py * fb_w;
+        for px in min_x..max_x {
+            let dx = (px as i64) * 16 + 8 - cx_q4;
+            let dist = isqrt_u64((dx * dx + dy2) as u64) as i64;
+            if dist >= r_q4 {
+                continue;
+            }
+            let rem = (r_q4 - dist) as u64;
+            let frac = (rem * 255) / (den as u64);
+            let quad = (frac * frac) / 255;
+            let eff = ((quad * (peak_alpha as u64)) / 255) as u8;
+            if eff > 0 {
+                let col = lerp_color(inner_col, outer_col, dist as usize, den as usize);
+                let idx = row + px;
+                fb[idx] = blend_pixel(fb[idx], col, eff);
+            }
+        }
+    }
+}
+
+/// Smooth analytical SDF rounded-box outline + optional interior wash in Q4 precision.
+#[allow(clippy::too_many_arguments)]
+fn draw_v90_rbox_sdf_slice(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    cx_q4: i64,
+    cy_q4: i64,
+    hx_q4: i64,
+    hy_q4: i64,
+    rad_q4: i64,
+    stroke_hw_q4: i64,
+    fill_col: u32,
+    fill_alpha: u8,
+    stroke_col: u32,
+    stroke_alpha: u8,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || hx_q4 <= 0 || hy_q4 <= 0 {
+        return;
+    }
+    let cr = rad_q4.min(hx_q4).min(hy_q4).max(0);
+    let bx = hx_q4 - cr;
+    let by = hy_q4 - cr;
+    let reach_x = hx_q4 + stroke_hw_q4 + 20;
+    let reach_y = hy_q4 + stroke_hw_q4 + 20;
+    let min_x = ((cx_q4 - reach_x) / 16).max(0) as usize;
+    let min_y = ((cy_q4 - reach_y) / 16).max(0) as usize;
+    let max_x = (((cx_q4 + reach_x + 15) / 16).max(0) as usize).min(fb_w);
+    let max_y = (((cy_q4 + reach_y + 15) / 16).max(0) as usize).min(eff_h);
+
+    for py in min_y..max_y {
+        let qy = ((py as i64) * 16 + 8 - cy_q4).abs() - by;
+        let row = py * fb_w;
+        for px in min_x..max_x {
+            let qx = ((px as i64) * 16 + 8 - cx_q4).abs() - bx;
+            let sd = if qx > 0 && qy > 0 {
+                isqrt_u64((qx * qx + qy * qy) as u64) as i64 - cr
+            } else {
+                qx.max(qy) - cr
+            };
+            let idx = row + px;
+            if fill_alpha > 0 {
+                let fcov = sdf_smooth_cov_q4(sd) as u32;
+                if fcov > 0 {
+                    let eff = ((fill_alpha as u32 * fcov + 127) / 255) as u8;
+                    fb[idx] = blend_pixel(fb[idx], fill_col, eff);
+                }
+            }
+            if stroke_alpha > 0 && stroke_hw_q4 > 0 {
+                let scov = sdf_smooth_cov_q4(sd.abs() - stroke_hw_q4) as u32;
+                if scov > 0 {
+                    let eff = ((stroke_alpha as u32 * scov + 127) / 255) as u8;
+                    fb[idx] = blend_pixel(fb[idx], stroke_col, eff);
+                }
+            }
+        }
+    }
+}
+
+/// Smooth analytical SDF circular arc (`start_deg..end_deg`, `0 deg = +X`, `90 deg = +Y`).
+#[allow(clippy::too_many_arguments)]
+fn draw_v90_arc_sdf_slice(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    cx_q4: i64,
+    cy_q4: i64,
+    radius_q4: i64,
+    start_deg: i32,
+    end_deg: i32,
+    half_w_q4: i64,
+    color: u32,
+    alpha: u8,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || radius_q4 <= 0 || half_w_q4 <= 0 || alpha == 0 {
+        return;
+    }
+    let span = (end_deg - start_deg).abs().min(360);
+    let mid_deg = (start_deg + end_deg) / 2;
+    let half_span = (span / 2).clamp(0, 180);
+    let ux = v90_cos_q14(mid_deg);
+    let uy = v90_sin_q14(mid_deg);
+    let cos_a = v90_cos_q14(half_span);
+    let sin_a = v90_sin_q14(half_span);
+    let end_x = v90_q14_mul(radius_q4, cos_a);
+    let end_y = v90_q14_mul(radius_q4, sin_a);
+
+    let reach = radius_q4 + half_w_q4 + 20;
+    let min_x = ((cx_q4 - reach) / 16).max(0) as usize;
+    let min_y = ((cy_q4 - reach) / 16).max(0) as usize;
+    let max_x = (((cx_q4 + reach + 15) / 16).max(0) as usize).min(fb_w);
+    let max_y = (((cy_q4 + reach + 15) / 16).max(0) as usize).min(eff_h);
+
+    for py in min_y..max_y {
+        let dy = (py as i64) * 16 + 8 - cy_q4;
+        let row = py * fb_w;
+        for px in min_x..max_x {
+            let dx = (px as i64) * 16 + 8 - cx_q4;
+            let lx = (dx * ux + dy * uy) >> 14;
+            let ly = (dy * ux - dx * uy).abs() >> 14;
+            let rp = isqrt_u64((dx * dx + dy * dy) as u64) as i64;
+            let dist = if lx * 16_384 >= rp * cos_a {
+                (rp - radius_q4).abs()
+            } else {
+                let ex = lx - end_x;
+                let ey = ly - end_y;
+                isqrt_u64((ex * ex + ey * ey) as u64) as i64
+            };
+            let cov = sdf_smooth_cov_q4(dist - half_w_q4) as u32;
+            if cov > 0 {
+                let eff = ((alpha as u32 * cov + 127) / 255) as u8;
+                let idx = row + px;
+                fb[idx] = blend_pixel(fb[idx], color, eff);
+            }
+        }
+    }
+}
+
+/// Smooth 4x4 cubic Hermite S-curve split x-coordinate (in Q4) for Apple Finder face division.
+/// Zero zig-zag: continuous C1 smooth inflection across a full 4-pixel nose transition zone.
+#[inline]
+fn finder_s_curve_split_q4(yn_permille: i64, s_q4: i64) -> i64 {
+    const NOSE_PEAK: i64 = 545;
+    const NOSE_RETURN: i64 = 655;
+    let split_norm = if yn_permille <= NOSE_PEAK {
+        let t = (yn_permille.clamp(0, NOSE_PEAK) * 1000) / NOSE_PEAK;
+        let h = (t * t * (3000 - 2 * t)) / 1_000_000;
+        562 - (118 * h) / 1000
+    } else if yn_permille <= NOSE_RETURN {
+        let t = ((yn_permille - NOSE_PEAK) * 1000) / (NOSE_RETURN - NOSE_PEAK);
+        let h = (t * t * (3000 - 2 * t)) / 1_000_000;
+        444 + (92 * h) / 1000
+    } else {
+        let t = ((yn_permille - NOSE_RETURN).clamp(0, 1000 - NOSE_RETURN) * 1000)
+            / (1000 - NOSE_RETURN);
+        let h = (t * t * (3000 - 2 * t)) / 1_000_000;
+        536 - (44 * h) / 1000
+    };
+    (s_q4 * split_norm) / 1000
+}
+
+/// Dock Icon 1 — macOS Sequoia Finder: G2 superellipse squircle, 4x4 supersampled continuous
+/// cubic S-curve divide (zero zig-zag), pillowed sky-to-royal blue (`#38B6FF -> #0066E6`) left
+/// half vs luminous pearl (`#FFFFFF -> #DEE6F0`) right half, soft nose shadow, refined oval eyes,
+/// and smooth round-capped smiling arc.
+pub(crate) fn draw_arm64_icon_finder(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || size < 14 || x >= fb_w || y >= eff_h {
+        return;
+    }
+    draw_g2_contact_shadow_slice(fb, fb_w, eff_h, x, y, size);
+
+    let s_q4 = (size as i64) * 16;
+    let ox_q4 = (x as i64) * 16;
+    let oy_q4 = (y as i64) * 16;
+    let x1 = x.saturating_add(size).min(fb_w);
+    let y1 = y.saturating_add(size).min(eff_h);
+    let den = size.saturating_sub(1).max(1);
+    let sh_w_q4 = ((s_q4 * 82) / 1000).max(28);
+    let gloss_h = ((size * 44) / 100).max(1);
+    let gloss_h_sq = (gloss_h * gloss_h) as u32;
+    let cx2 = size as i64 - 1;
+    let cx2_sq = (cx2 * cx2).max(1);
+
+    for py in y..y1 {
+        let ly = py - y;
+        let left_grad = lerp_color(0x38B6FF, 0x0066E6, ly, den);
+        let right_grad = lerp_color(0xFFFFFF, 0xDEE6F0, ly, den);
+        let v_factor = if ly < gloss_h {
+            let v_rem = (gloss_h - ly) as u32;
+            (v_rem * v_rem * 255) / gloss_h_sq
+        } else {
+            0
+        };
+        let row = py * fb_w;
+
+        for px in x..x1 {
+            let lx = px - x;
+            let cov = g2_squircle_coverage(lx, ly, size);
+            if cov == 0 {
+                continue;
+            }
+            // Subtle pillowed 3D cushion highlight on left blue face + gentle lower-left depth
+            let left_col = if lx < size / 2 && ly < (size * 55) / 100 {
+                let lift_y = ((size * 55) / 100).saturating_sub(ly);
+                let lift_x = (size / 2).saturating_sub(lx.abs_diff(size / 4));
+                let cushion = ((lift_y * lift_x * 36) / ((size * size) / 4).max(1)).min(36) as u8;
+                blend_pixel(left_grad, 0xA8E2FF, cushion)
+            } else {
+                left_grad
+            };
+
+            // 4x4 subpixel supersampling across the continuous cubic S-curve divide
+            let base_x = (lx as i64) * 16;
+            let base_y = (ly as i64) * 16;
+            let mut right_hits = 0u32;
+            let mut sh_accum = 0u32;
+            for sy in 0..4i64 {
+                let qy = base_y + sy * 4 + 2;
+                let yn = (qy * 1000) / s_q4;
+                let split_q4 = finder_s_curve_split_q4(yn, s_q4);
+                for sx in 0..4i64 {
+                    let qx = base_x + sx * 4 + 2;
+                    let diff = qx - split_q4;
+                    if diff >= 0 {
+                        right_hits += 1;
+                        if diff < sh_w_q4 {
+                            let rem = (sh_w_q4 - diff) as u64;
+                            let sq = (rem * rem * 68) / (sh_w_q4 * sh_w_q4) as u64;
+                            sh_accum += sq as u32;
+                        }
+                    }
+                }
+            }
+            let right_a = ((right_hits * 255 + 8) / 16) as u8;
+            let mut col = blend_pixel(left_col, right_grad, right_a);
+            let nose_sh = ((sh_accum + 8) / 16).min(72) as u8;
+            if nose_sh > 0 {
+                col = blend_pixel(col, 0x265698, nose_sh);
+            }
+
+            // Soft upper dome specular gloss
+            if v_factor > 0 {
+                let dx2 = ((lx as i64) * 2 - cx2).abs();
+                let h_sq = ((dx2 * dx2 * 255) / cx2_sq) as u32;
+                let h_factor = 255u32.saturating_sub((h_sq * 128) / 255);
+                let ga = ((22u32 * v_factor * h_factor + 32_512) / (255 * 255)) as u8;
+                if ga > 0 {
+                    col = blend_pixel(col, 0xFFFFFF, ga);
+                }
+            }
+
+            let idx = row + px;
+            fb[idx] = blend_pixel(fb[idx], col, cov);
+        }
+    }
+
+    // Refined soft oval eyes (proportional slim vertical ovals, deep Apple navy #142640)
+    let eye_rx = ((s_q4 * 36) / 1000).max(11);
+    let eye_ry = ((s_q4 * 78) / 1000).max(18);
+    let eye_cy = oy_q4 + (s_q4 * 368) / 1000;
+    let eye_lx = ox_q4 + (s_q4 * 296) / 1000;
+    let eye_rx_pos = ox_q4 + (s_q4 * 704) / 1000;
+    fill_v90_ellipse_sdf_slice(fb, fb_w, eff_h, eye_lx, eye_cy, eye_rx, eye_ry, 0x142640, 248);
+    fill_v90_ellipse_sdf_slice(fb, fb_w, eff_h, eye_rx_pos, eye_cy, eye_rx, eye_ry, 0x142640, 248);
+
+    // Wide graceful round-capped smile Bezier curve (zero blunt U-corners)
+    let smile_hw = ((s_q4 * 22) / 1000).max(7);
+    draw_v90_quad_bezier_slice(
+        fb,
+        fb_w,
+        eff_h,
+        ox_q4 + (s_q4 * 218) / 1000,
+        oy_q4 + (s_q4 * 672) / 1000,
+        ox_q4 + (s_q4 * 500) / 1000,
+        oy_q4 + (s_q4 * 874) / 1000,
+        ox_q4 + (s_q4 * 782) / 1000,
+        oy_q4 + (s_q4 * 672) / 1000,
+        smile_hw,
+        0x142640,
+        246,
+    );
+
+    stroke_g2_squircle_rim_slice(fb, fb_w, eff_h, x, y, size, 58, 34);
+}
+
+/// Dock Icon 2 — macOS Sequoia Safari: pearlescent G2 squircle, brushed anodized silver bezel
+/// (`#F0F2F5 -> #B4BCC8`), deep ocean-blue radial compass dial (`#2CC5FF -> #0066E6`), delicate
+/// perimeter ticks, single-pass 4x4 supersampled 45-degree red/white diamond compass needle
+/// (zero internal seam bleed, zero stair-stepping), and 3D metallic pivot pin.
+pub(crate) fn draw_arm64_icon_safari(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || size < 14 || x >= fb_w || y >= eff_h {
+        return;
+    }
+    fill_g2_squircle_base_slice(fb, fb_w, eff_h, x, y, size, 0xFFFFFF, 0xE6ECF4, 56, 30);
+
+    let s_q4 = (size as i64) * 16;
+    let cx_q4 = (x as i64) * 16 + s_q4 / 2;
+    let cy_q4 = (y as i64) * 16 + s_q4 / 2;
+
+    let r_bezel_out = (s_q4 * 434) / 1000;
+    let r_dial = (s_q4 * 392) / 1000;
+    let min_x = ((cx_q4 - r_bezel_out - 20) / 16).max(0) as usize;
+    let min_y = ((cy_q4 - r_bezel_out - 20) / 16).max(0) as usize;
+    let max_x = (((cx_q4 + r_bezel_out + 31) / 16).max(0) as usize).min(fb_w);
+    let max_y = (((cy_q4 + r_bezel_out + 31) / 16).max(0) as usize).min(eff_h);
+
+    let hl_x = cx_q4 - (r_dial * 28) / 100;
+    let hl_y = cy_q4 - (r_dial * 38) / 100;
+    let dial_span = ((r_dial * 158) / 100).max(1);
+    let bezel_span = (r_bezel_out * 2).max(1);
+
+    // Single smooth analytical SDF pass for brushed silver bezel + recessed rim + deep ocean dial
+    for py in min_y..max_y {
+        let qy = (py as i64) * 16 + 8;
+        let dy = qy - cy_q4;
+        let dy2 = dy * dy;
+        let dhy = qy - hl_y;
+        let dhy2 = dhy * dhy;
+        let row = py * fb_w;
+        for px in min_x..max_x {
+            let qx = (px as i64) * 16 + 8;
+            let dx = qx - cx_q4;
+            let dist = isqrt_u64((dx * dx + dy2) as u64) as i64;
+            let outer_cov = sdf_smooth_cov_q4(dist - r_bezel_out);
+            if outer_cov == 0 {
+                continue;
+            }
+            // Diagonal brushed anodized silver bezel gradient (`#E8EDF4 -> #9CA6B8`)
+            let diag_t = (((dx + dy) / 2 + r_bezel_out).clamp(0, bezel_span) * 255 / bezel_span)
+                as usize;
+            let mut bezel_col = lerp_color(0xE8EDF4, 0x9CA6B8, diag_t, 255);
+            // Subtle outer metallic edge bevel against the pearl squircle tile
+            if (dist - r_bezel_out).abs() < 10 {
+                let b_a = (((10 - (dist - r_bezel_out).abs()) * 76) / 10) as u8;
+                bezel_col = blend_pixel(bezel_col, 0x64748B, b_a);
+            }
+
+            // Deep ocean-blue radial compass dial (`#2CC5FF -> #0066E6 -> #0044B8`)
+            let dial_cov = sdf_smooth_cov_q4(dist - r_dial);
+            let col = if dial_cov == 0 {
+                bezel_col
+            } else {
+                let dhx = qx - hl_x;
+                let d_hl = isqrt_u64((dhx * dhx + dhy2) as u64) as i64;
+                let dt = ((d_hl * 255) / dial_span).clamp(0, 255) as usize;
+                let mut dial_col = if dt <= 120 {
+                    lerp_color(0x2CC5FF, 0x0066E6, dt, 120)
+                } else {
+                    lerp_color(0x0066E6, 0x0044B8, dt - 120, 135)
+                };
+                // Subtle dark machined groove separating metallic bezel from ocean dial
+                if (dist - r_dial).abs() < 12 {
+                    let g_a = (((12 - (dist - r_dial).abs()) * 98) / 12) as u8;
+                    dial_col = blend_pixel(dial_col, 0x06204E, g_a);
+                }
+                blend_pixel(bezel_col, dial_col, dial_cov)
+            };
+            let idx = row + px;
+            fb[idx] = blend_pixel(fb[idx], col, outer_cov);
+        }
+    }
+
+    // Subtle upper-left convex crystal gloss over the compass dial
+    fill_v90_radial_glow_slice(
+        fb,
+        fb_w,
+        eff_h,
+        cx_q4 - (s_q4 * 58) / 1000,
+        cy_q4 - (s_q4 * 124) / 1000,
+        (s_q4 * 240) / 1000,
+        0xC0F2FF,
+        0x2CC5FF,
+        38,
+    );
+
+    // 24 crisp delicate Swiss-bezel perimeter tick marks (fine subtle strokes, never chunky)
+    let r_tick_out = (s_q4 * 364) / 1000;
+    let r_major_in = (s_q4 * 308) / 1000;
+    let r_minor_in = (s_q4 * 332) / 1000;
+    let major_hw = ((s_q4 * 11) / 1000).max(5);
+    let minor_hw = ((s_q4 * 8) / 1000).max(4);
+    for i in 0..24i32 {
+        let deg = i * 15;
+        let is_major = i % 3 == 0;
+        let r_in = if is_major { r_major_in } else { r_minor_in };
+        let ca = v90_cos_q14(deg);
+        let sa = v90_sin_q14(deg);
+        draw_v90_capsule_sdf_slice(
+            fb,
+            fb_w,
+            eff_h,
+            cx_q4 + v90_q14_mul(r_in, ca),
+            cy_q4 + v90_q14_mul(r_in, sa),
+            cx_q4 + v90_q14_mul(r_tick_out, ca),
+            cy_q4 + v90_q14_mul(r_tick_out, sa),
+            if is_major { major_hw } else { minor_hw },
+            if is_major { 0xF8FCFF } else { 0xBAE6FD },
+            if is_major { 218 } else { 138 },
+        );
+    }
+
+    // Razor-smooth single-pass 4x4 supersampled 45-degree diamond compass needle + cast shadow
+    // Exact rotated-45 coordinates: u = dx - dy (NE), v = dx + dy (SE); |u|/u_max + |v|/v_max <= 1
+    let r_tip = (s_q4 * 316) / 1000;
+    let r_waist = ((s_q4 * 68) / 1000).max(16);
+    let u_max = (r_tip * 1414) / 1000;
+    let v_max = (r_waist * 1414) / 1000;
+    let limit = u_max * v_max;
+    let sh_dx = ((s_q4 * 20) / 1000).max(8);
+    let sh_dy = ((s_q4 * 34) / 1000).max(12);
+
+    let reach = r_tip + sh_dy + 20;
+    let nx0 = ((cx_q4 - reach) / 16).max(0) as usize;
+    let ny0 = ((cy_q4 - reach) / 16).max(0) as usize;
+    let nx1 = (((cx_q4 + reach + 15) / 16).max(0) as usize).min(fb_w);
+    let ny1 = (((cy_q4 + reach + 15) / 16).max(0) as usize).min(eff_h);
+
+    for py in ny0..ny1 {
+        let base_y = (py as i64) * 16;
+        let row = py * fb_w;
+        for px in nx0..nx1 {
+            let base_x = (px as i64) * 16;
+            let mut sh_hits = 0u32;
+            let mut hits = 0u32;
+            let mut sum_r = 0u32;
+            let mut sum_g = 0u32;
+            let mut sum_b = 0u32;
+
+            for sy in 0..4i64 {
+                let qy = base_y + sy * 4 + 2;
+                let dy = qy - cy_q4;
+                let sdy = dy - sh_dy;
+                for sx in 0..4i64 {
+                    let qx = base_x + sx * 4 + 2;
+                    let dx = qx - cx_q4;
+                    let sdx = dx - sh_dx;
+
+                    // Soft cast shadow subpixel test
+                    let su = sdx - sdy;
+                    let sv = sdx + sdy;
+                    if su.abs() * v_max + sv.abs() * u_max <= limit {
+                        sh_hits += 1;
+                    }
+
+                    // 4-facet diamond needle subpixel test (zero background seam bleed!)
+                    let u = dx - dy;
+                    let v = dx + dy;
+                    if u.abs() * v_max + v.abs() * u_max <= limit {
+                        let facet = if u >= 0 {
+                            if v <= 0 {
+                                0xFF3B30u32 // Bright Apple Red North-West lit plane
+                            } else {
+                                0xD41B17u32 // Deep Crimson North-East shaded plane
+                            }
+                        } else if v <= 0 {
+                            0xFFFFFFu32 // Pure White South-West lit plane
+                        } else {
+                            0xCBD5E1u32 // Cool Silver-White South-East shaded plane
+                        };
+                        sum_r += (facet >> 16) & 0xFF;
+                        sum_g += (facet >> 8) & 0xFF;
+                        sum_b += facet & 0xFF;
+                        hits += 1;
+                    }
+                }
+            }
+
+            let idx = row + px;
+            if sh_hits > 0 {
+                let sa = ((sh_hits * 88 + 8) / 16) as u8;
+                fb[idx] = blend_pixel(fb[idx], 0x021844, sa);
+            }
+            if hits > 0 {
+                let avg = (((sum_r + hits / 2) / hits) << 16)
+                    | (((sum_g + hits / 2) / hits) << 8)
+                    | ((sum_b + hits / 2) / hits);
+                let cov = ((hits * 255 + 8) / 16) as u8;
+                fb[idx] = blend_pixel(fb[idx], avg, cov);
+            }
+        }
+    }
+
+    // Subtle metallic center pivot pin + soft shadow halo
+    fill_v90_radial_glow_slice(
+        fb,
+        fb_w,
+        eff_h,
+        cx_q4 + 4,
+        cy_q4 + 7,
+        ((s_q4 * 78) / 1000).max(16),
+        0x06204A,
+        0x06204A,
+        74,
+    );
+    let pin_r = ((s_q4 * 52) / 1000).max(12);
+    crate::icons::fill_circle_shaded_slice(
+        fb,
+        fb_w,
+        eff_h,
+        cx_q4,
+        cy_q4,
+        pin_r,
+        0xFFFFFF,
+        0xD4DCE8,
+        0x64748B,
+        255,
+    );
+    fill_v90_ellipse_sdf_slice(
+        fb,
+        fb_w,
+        eff_h,
+        cx_q4,
+        cy_q4,
+        (pin_r * 42) / 100,
+        (pin_r * 42) / 100,
+        0x475569,
+        180,
+    );
+
+    stroke_g2_squircle_rim_slice(fb, fb_w, eff_h, x, y, size, 56, 30);
+}
+
+/// Luminous multiply-style translucent blend for overlapping stained-glass Photos petals.
+#[inline]
+fn blend_photos_multiply(dst: u32, src: u32, alpha: u8) -> u32 {
+    if alpha == 0 {
+        return dst;
+    }
+    let dr = (dst >> 16) & 0xFF;
+    let dg = (dst >> 8) & 0xFF;
+    let db = dst & 0xFF;
+    let sr = (src >> 16) & 0xFF;
+    let sg = (src >> 8) & 0xFF;
+    let sb = src & 0xFF;
+    let mr = (dr * sr + 127) / 255;
+    let mg = (dg * sg + 127) / 255;
+    let mb = (db * sb + 127) / 255;
+    let tr = (mr * 76 + sr * 24 + 50) / 100;
+    let tg = (mg * 76 + sg * 24 + 50) / 100;
+    let tb = (mb * 76 + sb * 24 + 50) / 100;
+    blend_pixel(dst, (tr << 16) | (tg << 8) | tb, alpha)
+}
+
+/// Dock Icon 3 — macOS Sequoia Photos: soft pearlescent G2 squircle (`#FFFFFF -> #F1F5F9`) with
+/// 8 smooth analytical-SDF translucent overlapping capsule petals using multiply-style jewel blending.
+pub(crate) fn draw_arm64_icon_photos(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || size < 14 || x >= fb_w || y >= eff_h {
+        return;
+    }
+    fill_g2_squircle_base_slice(fb, fb_w, eff_h, x, y, size, 0xFFFFFF, 0xF1F5F9, 54, 28);
+
+    let s_q4 = (size as i64) * 16;
+    let cx_q4 = (x as i64) * 16 + s_q4 / 2;
+    let cy_q4 = (y as i64) * 16 + s_q4 / 2;
+    let r_in = (s_q4 * 136) / 1000;
+    let r_out = (s_q4 * 278) / 1000;
+    let pw = ((s_q4 * 98) / 1000).max(11);
+
+    const PETALS: [(i32, u32); 8] = [
+        (270, 0xFF9500), // Top: Apple Orange
+        (315, 0xFFCC00), // NE: Sunburst Yellow
+        (0, 0x34C759),   // East: Apple Green
+        (45, 0x32ADE6),  // SE: Aqua Teal
+        (90, 0x007AFF),  // South: Apple Blue
+        (135, 0x5856D6), // SW: Royal Indigo
+        (180, 0xAF52DE), // West: Vivid Purple
+        (225, 0xFF2D55), // NW: Rose Coral
+    ];
+
+    for &(deg, col) in &PETALS {
+        let ca = v90_cos_q14(deg);
+        let sa = v90_sin_q14(deg);
+        let x0 = cx_q4 + v90_q14_mul(r_in, ca);
+        let y0 = cy_q4 + v90_q14_mul(r_in, sa);
+        let x1 = cx_q4 + v90_q14_mul(r_out, ca);
+        let y1 = cy_q4 + v90_q14_mul(r_out, sa);
+        let pad = (pw + 24) / 16 + 1;
+        let min_x = ((x0.min(x1) / 16) - pad).max(0) as usize;
+        let min_y = ((y0.min(y1) / 16) - pad).max(0) as usize;
+        let max_x = (((x0.max(x1) / 16) + pad + 1).max(0) as usize).min(fb_w);
+        let max_y = (((y0.max(y1) / 16) + pad + 1).max(0) as usize).min(eff_h);
+
+        for py in min_y..max_y {
+            let qy = (py as i64) * 16 + 8;
+            let row = py * fb_w;
+            for px in min_x..max_x {
+                let qx = (px as i64) * 16 + 8;
+                let d2 = v90_point_seg_dist2_q4(qx, qy, x0, y0, x1, y1);
+                let dist = isqrt_u64(d2) as i64;
+                let cov = sdf_smooth_cov_q4(dist - pw) as u32;
+                if cov > 0 {
+                    let eff = ((218u32 * cov + 127) / 255) as u8;
+                    let idx = row + px;
+                    fb[idx] = blend_photos_multiply(fb[idx], col, eff);
+                }
+            }
+        }
+    }
+
+    // Soft luminous pearlescent center eyelet
+    let eye_r = ((s_q4 * 48) / 1000).max(8);
+    fill_v90_ellipse_sdf_slice(fb, fb_w, eff_h, cx_q4, cy_q4, eye_r, eye_r, 0xFFFFFF, 236);
+    stroke_g2_squircle_rim_slice(fb, fb_w, eff_h, x, y, size, 54, 28);
+}
+
+/// Dock Icon 4 — macOS Sequoia Terminal: sleek dark-graphite metallic outer bevel
+/// (`#3C3F47 -> #1E2026`), concentric recessed velvety dark screen (`#0D0F14 -> #181B22`, zero
+/// thick white inner box), subtle top glass sheen, and crisp pure-white monochrome AA `>_`.
+pub(crate) fn draw_arm64_icon_terminal(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || size < 14 || x >= fb_w || y >= eff_h {
+        return;
+    }
+    draw_g2_contact_shadow_slice(fb, fb_w, eff_h, x, y, size);
+
+    let cx_q4 = (size as i64) * 8;
+    let outer_half_q4 = cx_q4.saturating_sub(4).max(16);
+    let bevel_q4 = ((size as i64) * 16 * 58 / 1000).clamp(18, 42);
+    let inner_half_q4 = outer_half_q4.saturating_sub(bevel_q4).max(12);
+    let x1 = x.saturating_add(size).min(fb_w);
+    let y1 = y.saturating_add(size).min(eff_h);
+    let den = size.saturating_sub(1).max(1);
+
+    for py in y..y1 {
+        let ly = py - y;
+        let qy = (ly as i64) * 16 + 8;
+        let bezel_col = lerp_color(0x3C3F47, 0x1E2026, ly, den);
+        let screen_col = lerp_color(0x0D0F14, 0x181B22, ly, den);
+        let row = py * fb_w;
+
+        for px in x..x1 {
+            let lx = px - x;
+            let qx = (lx as i64) * 16 + 8;
+            let sd_out = g2_squircle_sdf_q4(qx, qy, cx_q4, cx_q4, outer_half_q4);
+            let out_cov = sdf_smooth_cov_q4(sd_out);
+            if out_cov == 0 {
+                continue;
+            }
+            let sd_in = g2_squircle_sdf_q4(qx, qy, cx_q4, cx_q4, inner_half_q4);
+            let in_cov = sdf_smooth_cov_q4(sd_in);
+
+            let mut scr = screen_col;
+            // Subtle top-left glass reflection across the dark velvety screen
+            let diag_lim = (size * 66) / 100;
+            if lx + ly < diag_lim {
+                let sheen = (((diag_lim - (lx + ly)) * 18) / size.max(1)) as u8;
+                scr = blend_pixel(scr, 0xFFFFFF, sheen);
+            }
+            // Subtle dark machined inner groove along upper bevel edge + faint bottom catch
+            if sd_in > -16 && sd_in < 10 {
+                let g_w = (16 - (sd_in + 3).abs().min(16)) as u8;
+                if ly < size / 2 {
+                    scr = blend_pixel(scr, 0x040508, g_w.saturating_mul(8));
+                } else {
+                    scr = blend_pixel(scr, 0x5E6472, g_w.saturating_mul(4));
+                }
+            }
+
+            let col = blend_pixel(bezel_col, scr, in_cov);
+            let idx = row + px;
+            fb[idx] = blend_pixel(fb[idx], col, out_cov);
+        }
+    }
+
+    // Crisp monochrome pure-white analytical-SDF `>_` prompt
+    let s_q4 = (size as i64) * 16;
+    let ox_q4 = (x as i64) * 16;
+    let oy_q4 = (y as i64) * 16;
+    let hw = ((s_q4 * 32) / 1000).max(9);
+    let chev: [(i64, i64); 3] = [
+        (ox_q4 + (s_q4 * 245) / 1000, oy_q4 + (s_q4 * 342) / 1000),
+        (ox_q4 + (s_q4 * 426) / 1000, oy_q4 + (s_q4 * 496) / 1000),
+        (ox_q4 + (s_q4 * 245) / 1000, oy_q4 + (s_q4 * 650) / 1000),
+    ];
+    draw_v90_polyline_sdf_slice(fb, fb_w, eff_h, &chev, hw + 7, 0xFFFFFF, 26);
+    draw_v90_polyline_sdf_slice(fb, fb_w, eff_h, &chev, hw, 0xFFFFFF, 255);
+
+    let ux0 = ox_q4 + (s_q4 * 496) / 1000;
+    let ux1 = ox_q4 + (s_q4 * 736) / 1000;
+    let uy = oy_q4 + (s_q4 * 650) / 1000;
+    draw_v90_capsule_sdf_slice(fb, fb_w, eff_h, ux0, uy, ux1, uy, hw + 7, 0xFFFFFF, 26);
+    draw_v90_capsule_sdf_slice(fb, fb_w, eff_h, ux0, uy, ux1, uy, hw, 0xFFFFFF, 255);
+
+    stroke_g2_squircle_rim_slice(fb, fb_w, eff_h, x, y, size, 64, 46);
+}
+
+/// Dock Icon 5 — Activity Monitor: refined obsidian-graphite G2 squircle with subtle clipped
+/// hairline oscilloscope grid and smooth analytical-SDF Apple emerald (`#30D158`) ECG waveform.
+pub(crate) fn draw_arm64_icon_monitor(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || size < 14 || x >= fb_w || y >= eff_h {
+        return;
+    }
+    fill_g2_squircle_base_slice(fb, fb_w, eff_h, x, y, size, 0x1D222B, 0x0B0E14, 64, 46);
+
+    // Subtle hairline 3x3 oscilloscope grid strictly clipped inside G2 squircle
+    let x1 = x.saturating_add(size).min(fb_w);
+    let y1 = y.saturating_add(size).min(eff_h);
+    let g1 = size / 4;
+    let g2 = size / 2;
+    let g3 = (size * 3) / 4;
+    for py in y..y1 {
+        let ly = py - y;
+        let is_h = ly == g1 || ly == g2 || ly == g3;
+        let row = py * fb_w;
+        for px in x..x1 {
+            let lx = px - x;
+            let is_v = lx == g1 || lx == g2 || lx == g3;
+            if (!is_h && !is_v) || lx < 2 || ly < 2 || lx + 2 >= size || ly + 2 >= size {
+                continue;
+            }
+            let cov = g2_squircle_coverage(lx, ly, size);
+            if cov > 0 {
+                let a = ((24u32 * cov as u32) / 255) as u8;
+                let idx = row + px;
+                fb[idx] = blend_pixel(fb[idx], 0x30D158, a);
+            }
+        }
+    }
+
+    let s_q4 = (size as i64) * 16;
+    let ox_q4 = (x as i64) * 16;
+    let oy_q4 = (y as i64) * 16;
+    let wave: [(i64, i64); 9] = [
+        (ox_q4 + (s_q4 * 120) / 1000, oy_q4 + (s_q4 * 565) / 1000),
+        (ox_q4 + (s_q4 * 255) / 1000, oy_q4 + (s_q4 * 565) / 1000),
+        (ox_q4 + (s_q4 * 325) / 1000, oy_q4 + (s_q4 * 455) / 1000),
+        (ox_q4 + (s_q4 * 385) / 1000, oy_q4 + (s_q4 * 600) / 1000),
+        (ox_q4 + (s_q4 * 472) / 1000, oy_q4 + (s_q4 * 240) / 1000),
+        (ox_q4 + (s_q4 * 562) / 1000, oy_q4 + (s_q4 * 752) / 1000),
+        (ox_q4 + (s_q4 * 636) / 1000, oy_q4 + (s_q4 * 472) / 1000),
+        (ox_q4 + (s_q4 * 712) / 1000, oy_q4 + (s_q4 * 565) / 1000),
+        (ox_q4 + (s_q4 * 880) / 1000, oy_q4 + (s_q4 * 565) / 1000),
+    ];
+
+    let (peak_x, peak_y) = wave[4];
+    fill_v90_radial_glow_slice(
+        fb,
+        fb_w,
+        eff_h,
+        peak_x,
+        peak_y + (s_q4 * 68) / 1000,
+        (s_q4 * 265) / 1000,
+        0x30D158,
+        0x0C2E1B,
+        62,
+    );
+
+    let core_hw = ((s_q4 * 30) / 1000).max(9);
+    let glow_hw = ((s_q4 * 60) / 1000).max(16);
+    let hot_hw = ((s_q4 * 12) / 1000).max(5);
+    draw_v90_polyline_sdf_slice(fb, fb_w, eff_h, &wave, glow_hw, 0x30D158, 72);
+    draw_v90_polyline_sdf_slice(fb, fb_w, eff_h, &wave, core_hw, 0x30D158, 255);
+    draw_v90_polyline_sdf_slice(fb, fb_w, eff_h, &wave, hot_hw, 0xD2FFE0, 195);
+
+    fill_v90_radial_glow_slice(
+        fb,
+        fb_w,
+        eff_h,
+        peak_x,
+        peak_y,
+        ((s_q4 * 96) / 1000).max(18),
+        0x68F28A,
+        0x30D158,
+        110,
+    );
+    crate::icons::fill_circle_shaded_slice(
+        fb,
+        fb_w,
+        eff_h,
+        peak_x,
+        peak_y,
+        ((s_q4 * 48) / 1000).max(11),
+        0xFFFFFF,
+        0xD4FFE2,
+        0x30D158,
+        255,
+    );
+
+    stroke_g2_squircle_rim_slice(fb, fb_w, eff_h, x, y, size, 64, 44);
+}
+
+/// Dock Icon 6 — System Settings: brushed anodized silver G2 squircle (`#E4E7EE -> #989FA9`),
+/// CNC-milled dark recessed circular well, and 4x4 supersampled layered machined gunmetal
+/// concentric gear with 12 precision tapered teeth, inner spokes, and brushed chrome hub.
+pub(crate) fn draw_arm64_icon_settings(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || size < 14 || x >= fb_w || y >= eff_h {
+        return;
+    }
+    fill_g2_squircle_base_slice(fb, fb_w, eff_h, x, y, size, 0xE4E7EE, 0x989FA9, 66, 40);
+
+    let s_q4 = (size as i64) * 16;
+    let cx_q4 = (x as i64) * 16 + s_q4 / 2;
+    let cy_q4 = (y as i64) * 16 + s_q4 / 2;
+
+    // CNC-milled recessed dark circular well with lower specular chamfer lip
+    let well_r = (s_q4 * 404) / 1000;
+    fill_v90_ellipse_sdf_slice(fb, fb_w, eff_h, cx_q4, cy_q4 + 9, well_r + 6, well_r + 6, 0xFFFFFF, 78);
+    crate::icons::fill_circle_shaded_slice(
+        fb,
+        fb_w,
+        eff_h,
+        cx_q4,
+        cy_q4,
+        well_r,
+        0x11151E,
+        0x1E2430,
+        0x353E4E,
+        252,
+    );
+
+    // 4x4 supersampled precision 12-tooth machined gunmetal concentric gear + 3 spokes + chrome hub
+    let r_tip = (s_q4 * 362) / 1000;
+    let r_root = (s_q4 * 260) / 1000;
+    let r_body = (s_q4 * 282) / 1000;
+    let r_groove = (s_q4 * 242) / 1000;
+    let r_rim_in = (s_q4 * 208) / 1000;
+    let r_hub_out = (s_q4 * 144) / 1000;
+    let r_hub_collar = (s_q4 * 100) / 1000;
+    let r_bore = (s_q4 * 62) / 1000;
+    let w_root = (s_q4 * 42) / 1000;
+    let w_tip = (s_q4 * 22) / 1000;
+    let spoke_hw = ((s_q4 * 28) / 1000).max(9);
+    let tooth_span = (r_tip - r_root).max(1);
+
+    const TOOTH_AXES: [(i64, i64); 4] = [
+        (16_384, 0),
+        (14_189, 8_192),
+        (8_192, 14_189),
+        (0, 16_384),
+    ];
+    const SPOKE_AXES: [(i64, i64); 3] = [
+        (0, 16_384),
+        (-14_189, -8_192),
+        (14_189, -8_192),
+    ];
+
+    let reach = r_tip + 20;
+    let min_x = ((cx_q4 - reach) / 16).max(0) as usize;
+    let min_y = ((cy_q4 - reach) / 16).max(0) as usize;
+    let max_x = (((cx_q4 + reach + 15) / 16).max(0) as usize).min(fb_w);
+    let max_y = (((cy_q4 + reach + 15) / 16).max(0) as usize).min(eff_h);
+    let shade_den = (r_tip * 2).max(1);
+
+    for py in min_y..max_y {
+        let base_y = (py as i64) * 16;
+        let row = py * fb_w;
+        for px in min_x..max_x {
+            let base_x = (px as i64) * 16;
+            let mut hits = 0u32;
+            let mut sum_r = 0u32;
+            let mut sum_g = 0u32;
+            let mut sum_b = 0u32;
+
+            for sy in 0..4i64 {
+                let dy = base_y + sy * 4 + 2 - cy_q4;
+                let ay = dy.abs();
+                let dy2 = dy * dy;
+                let grad_t = (((dy + r_tip).clamp(0, shade_den) * 255) / shade_den) as usize;
+                let metal_base = if grad_t <= 128 {
+                    lerp_color(0xF4F6FA, 0xBCC5D3, grad_t, 128)
+                } else {
+                    lerp_color(0xBCC5D3, 0x727D90, grad_t - 128, 127)
+                };
+
+                for sx in 0..4i64 {
+                    let dx = base_x + sx * 4 + 2 - cx_q4;
+                    let ax = dx.abs();
+                    let rp = isqrt_u64((dx * dx + dy2) as u64) as i64;
+                    if rp > r_tip || rp < r_bore {
+                        continue;
+                    }
+
+                    // Closest quadrant-folded tooth direction
+                    let mut best_proj = -1i64;
+                    let mut best_u = TOOTH_AXES[0];
+                    for &axis in &TOOTH_AXES {
+                        let p = ax * axis.0 + ay * axis.1;
+                        if p > best_proj {
+                            best_proj = p;
+                            best_u = axis;
+                        }
+                    }
+                    let rx = best_proj >> 14;
+                    let ry = (ax * best_u.1 - ay * best_u.0).abs() >> 14;
+
+                    let in_outer = if rp <= r_body {
+                        true
+                    } else if rx >= r_root && rx <= r_tip {
+                        let t_tooth = (rx - r_root).clamp(0, tooth_span);
+                        let hw = w_root - ((w_root - w_tip) * t_tooth) / tooth_span;
+                        ry <= hw
+                    } else {
+                        false
+                    };
+                    if !in_outer {
+                        continue;
+                    }
+
+                    // Subtract 3-spoke cutout windows inside annulus (r_hub_out..r_rim_in)
+                    if rp > r_hub_out && rp < r_rim_in {
+                        let mut on_spoke = false;
+                        for &(sx_u, sy_u) in &SPOKE_AXES {
+                            let proj = (dx * sx_u + dy * sy_u) >> 14;
+                            let perp = (dx * sy_u - dy * sx_u).abs() >> 14;
+                            if proj >= 0 && perp <= spoke_hw {
+                                on_spoke = true;
+                                break;
+                            }
+                        }
+                        if !on_spoke {
+                            continue;
+                        }
+                    }
+
+                    // Layered gunmetal & chrome radial anisotropic shading
+                    let mut col = metal_base;
+                    if rp > 8 {
+                        let norm_r = ((rp * 142) / 100).max(1);
+                        let d_main = ((dx + dy).abs() * 255) / norm_r;
+                        let sheen = (255 - d_main.clamp(0, 255)) as u8;
+                        col = blend_pixel(col, 0xFFFFFF, sheen / 5);
+                    }
+                    if (rp - r_groove).abs() < 11 {
+                        col = blend_pixel(col, 0x3E495C, 72);
+                    } else if rp > r_hub_collar && rp < r_hub_out - 4 {
+                        col = blend_pixel(col, 0xFFFFFF, 58);
+                    } else if rp > r_bore + 5 && rp <= r_hub_collar {
+                        col = blend_pixel(col, 0x445064, 56);
+                    }
+                    if (rp - r_rim_in).abs() < 10 || (rp - r_hub_out).abs() < 10 {
+                        col = blend_pixel(col, 0x2E384A, 66);
+                    }
+
+                    sum_r += (col >> 16) & 0xFF;
+                    sum_g += (col >> 8) & 0xFF;
+                    sum_b += col & 0xFF;
+                    hits += 1;
+                }
+            }
+
+            if hits > 0 {
+                let avg = (((sum_r + hits / 2) / hits) << 16)
+                    | (((sum_g + hits / 2) / hits) << 8)
+                    | ((sum_b + hits / 2) / hits);
+                let cov = ((hits * 255 + 8) / 16) as u8;
+                let idx = row + px;
+                fb[idx] = blend_pixel(fb[idx], avg, cov);
+            }
+        }
+    }
+
+    // Recessed machined axle bore + specular inner lip
+    crate::icons::fill_circle_shaded_slice(
+        fb,
+        fb_w,
+        eff_h,
+        cx_q4,
+        cy_q4,
+        r_bore,
+        0x070A10,
+        0x111722,
+        0x293242,
+        252,
+    );
+    draw_v90_arc_sdf_slice(fb, fb_w, eff_h, cx_q4, cy_q4, r_bore + 4, 0, 360, 5, 0xBAC8DC, 108);
+
+    stroke_g2_squircle_rim_slice(fb, fb_w, eff_h, x, y, size, 66, 40);
+}
+
+/// Dock Icon 7 — macOS Sequoia Frosted-Mesh Tapered Glass Trash Basket:
+/// translucent tapered cylinder, brushed metallic lip, subtle vertical ribs & curved mesh hoops,
+/// dark recessed interior shadow, and soft elliptical ambient contact shadow.
+pub(crate) fn draw_arm64_icon_trash(
+    fb: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    size: usize,
+) {
+    let eff_h = v90_eff_h(fb.len(), fb_w, fb_h);
+    if eff_h == 0 || size < 14 || x >= fb_w || y >= eff_h {
+        return;
+    }
+    let s_q4 = (size as i64) * 16;
+    let ox_q4 = (x as i64) * 16;
+    let oy_q4 = (y as i64) * 16;
+    let cx_q4 = ox_q4 + s_q4 / 2;
+    let top_y = oy_q4 + (s_q4 * 165) / 1000;
+    let bot_y = oy_q4 + (s_q4 * 935) / 1000;
+    let top_hw = (s_q4 * 342) / 1000;
+    let bot_hw = (s_q4 * 234) / 1000;
+    let rim_ry = ((s_q4 * 78) / 1000).max(16);
+    let base_ry = ((s_q4 * 46) / 1000).max(10);
+
+    // 1. Soft elliptical downward ambient contact shadow aligned on Dock baseline (`oy + size..+4`)
+    fill_v90_ellipse_sdf_slice(
+        fb,
+        fb_w,
+        eff_h,
+        cx_q4,
+        bot_y + (s_q4 * 82) / 1000,
+        (bot_hw * 144) / 100,
+        (s_q4 * 92) / 1000,
+        0x02050D,
+        54,
+    );
+    fill_v90_ellipse_sdf_slice(
+        fb,
+        fb_w,
+        eff_h,
+        cx_q4,
+        bot_y + (s_q4 * 52) / 1000,
+        (bot_hw * 116) / 100,
+        (s_q4 * 58) / 1000,
+        0x02050D,
+        88,
+    );
+
+    // 2. Dark recessed elliptical interior cavity at top opening
+    fill_v90_ellipse_sdf_slice(fb, fb_w, eff_h, cx_q4, top_y, top_hw, rim_ry, 0x3D4658, 224);
+    fill_v90_ellipse_sdf_slice(
+        fb,
+        fb_w,
+        eff_h,
+        cx_q4,
+        top_y + rim_ry / 5,
+        (top_hw * 86) / 100,
+        (rim_ry * 72) / 100,
+        0x1B212E,
+        210,
+    );
+
+    // 3. 4x4 supersampled translucent frosted-glass tapered cylinder body + 3D cylindrical sheen
+    let min_x = ((cx_q4 - top_hw - 20) / 16).max(0) as usize;
+    let max_x = (((cx_q4 + top_hw + 31) / 16).max(0) as usize).min(fb_w);
+    let min_y = ((top_y - 16) / 16).max(0) as usize;
+    let max_y = (((bot_y + base_ry + 24) / 16).max(0) as usize).min(eff_h);
+    let h_span = (bot_y - top_y).max(1);
+
+    for py in min_y..max_y {
+        let base_y = (py as i64) * 16;
+        let row = py * fb_w;
+        for px in min_x..max_x {
+            let base_x = (px as i64) * 16;
+            let mut hits = 0u32;
+            let mut sum_r = 0u32;
+            let mut sum_g = 0u32;
+            let mut sum_b = 0u32;
+            let mut sum_a = 0u32;
+
+            for sy in 0..4i64 {
+                let qy = base_y + sy * 4 + 2;
+                if qy < top_y || qy > bot_y + base_ry {
+                    continue;
+                }
+                let ty = (qy - top_y).clamp(0, h_span);
+                let hw = top_hw - ((top_hw - bot_hw) * ty) / h_span;
+                let v_col = lerp_color(0xDEE6F4, 0x98A6BC, ty as usize, h_span as usize);
+
+                for sx in 0..4i64 {
+                    let qx = base_x + sx * 4 + 2;
+                    let dx = qx - cx_q4;
+                    let inside = if qy <= bot_y {
+                        dx.abs() <= hw
+                    } else {
+                        let ex = dx as i128;
+                        let ey = (qy - bot_y) as i128;
+                        let a = bot_hw.max(1) as i128;
+                        let b = base_ry.max(1) as i128;
+                        ex * ex * b * b + ey * ey * a * a <= a * a * b * b
+                    };
+                    if !inside {
+                        continue;
+                    }
+                    // Cylindrical 3D frosted-glass lighting: left specular strip + right depth
+                    let nx_perm = (dx * 1000) / hw.max(1);
+                    let mut col = v_col;
+                    let mut a_tap: u32 = 152;
+                    if (-740..=-260).contains(&nx_perm) {
+                        let dist_hl = (nx_perm + 500).abs();
+                        let hl = (((240 - dist_hl).max(0) * 86) / 240) as u8;
+                        col = blend_pixel(col, 0xFFFFFF, hl);
+                        a_tap = 172;
+                    } else if nx_perm > 260 {
+                        let sh = (((nx_perm - 260).min(740) * 56) / 740) as u8;
+                        col = blend_pixel(col, 0x1D2534, sh);
+                    }
+                    // Soft interior top shadow directly beneath the metallic lip
+                    if ty < h_span / 5 {
+                        let top_sh = (((h_span / 5 - ty) * 62) / (h_span / 5).max(1)) as u8;
+                        col = blend_pixel(col, 0x1C2332, top_sh);
+                    }
+
+                    sum_r += (col >> 16) & 0xFF;
+                    sum_g += (col >> 8) & 0xFF;
+                    sum_b += col & 0xFF;
+                    sum_a += a_tap;
+                    hits += 1;
+                }
+            }
+
+            if hits > 0 {
+                let avg = (((sum_r + hits / 2) / hits) << 16)
+                    | (((sum_g + hits / 2) / hits) << 8)
+                    | ((sum_b + hits / 2) / hits);
+                let eff_a = ((sum_a + 8) / 16).min(255) as u8;
+                let idx = row + px;
+                fb[idx] = blend_pixel(fb[idx], avg, eff_a);
+            }
+        }
+    }
+
+    // 4. Subtle tapered vertical metallic mesh ribs + curved horizontal perspective hoops
+    let rib_hw = ((s_q4 * 9) / 1000).max(4);
+    for step in [-66i64, -33, 0, 33, 66] {
+        let tx = cx_q4 + (top_hw * step) / 100;
+        let bx = cx_q4 + (bot_hw * step) / 100;
+        let ty = top_y + ((rim_ry * (100 - step.abs())) / 118);
+        let by = bot_y + ((base_ry * (100 - step.abs())) / 135);
+        draw_v90_capsule_sdf_slice(fb, fb_w, eff_h, tx, ty, bx, by, rib_hw, 0x465266, 134);
+        draw_v90_capsule_sdf_slice(
+            fb,
+            fb_w,
+            eff_h,
+            tx + rib_hw,
+            ty,
+            bx + rib_hw,
+            by,
+            (rib_hw * 70) / 100,
+            0xF4F8FF,
+            98,
+        );
+    }
+    for row_frac in [33i64, 57, 79] {
+        let ry_q4 = top_y + ((bot_y - top_y) * row_frac) / 100;
+        let hw_row = top_hw - ((top_hw - bot_hw) * row_frac) / 100;
+        let sag = (rim_ry * 62) / 100;
+        draw_v90_quad_bezier_slice(
+            fb,
+            fb_w,
+            eff_h,
+            cx_q4 - hw_row,
+            ry_q4,
+            cx_q4,
+            ry_q4 + sag,
+            cx_q4 + hw_row,
+            ry_q4,
+            rib_hw,
+            0x525F74,
+            122,
+        );
+        draw_v90_quad_bezier_slice(
+            fb,
+            fb_w,
+            eff_h,
+            cx_q4 - hw_row,
+            ry_q4 - rib_hw / 2,
+            cx_q4,
+            ry_q4 + sag - rib_hw / 2,
+            cx_q4 + hw_row,
+            ry_q4 - rib_hw / 2,
+            (rib_hw * 65) / 100,
+            0xF2F7FF,
+            72,
+        );
+    }
+
+    // 5. Crisp brushed metallic side rails, bottom base ring, and polished elliptical top lip
+    let side_hw = ((s_q4 * 12) / 1000).max(5);
+    let tl = (cx_q4 - top_hw, top_y);
+    let tr = (cx_q4 + top_hw, top_y);
+    let bl = (cx_q4 - bot_hw, bot_y);
+    let br = (cx_q4 + bot_hw, bot_y);
+    draw_v90_capsule_sdf_slice(fb, fb_w, eff_h, tl.0, tl.1, bl.0, bl.1, side_hw, 0xEDF3FC, 212);
+    draw_v90_capsule_sdf_slice(fb, fb_w, eff_h, tr.0, tr.1, br.0, br.1, side_hw, 0x8F9BB0, 208);
+
+    // Metallic base rim arc
+    draw_v90_quad_bezier_slice(
+        fb,
+        fb_w,
+        eff_h,
+        bl.0,
+        bl.1,
+        cx_q4,
+        bot_y + (base_ry * 125) / 100,
+        br.0,
+        br.1,
+        ((s_q4 * 14) / 1000).max(5),
+        0xC8D2E2,
+        228,
+    );
+
+    // Brushed metallic elliptical top lip (back rim + brushed aluminum front lip + under-lip bevel)
+    let rim_hw = ((s_q4 * 16) / 1000).max(6);
+    draw_v90_quad_bezier_slice(
+        fb,
+        fb_w,
+        eff_h,
+        tl.0,
+        tl.1,
+        cx_q4,
+        top_y - (rim_ry * 112) / 100,
+        tr.0,
+        tr.1,
+        (rim_hw * 76) / 100,
+        0xB6C2D4,
+        228,
+    );
+    draw_v90_quad_bezier_slice(
+        fb,
+        fb_w,
+        eff_h,
+        tl.0,
+        tl.1 + rim_hw / 2,
+        cx_q4,
+        top_y + (rim_ry * 120) / 100 + rim_hw / 2,
+        tr.0,
+        tr.1 + rim_hw / 2,
+        (rim_hw * 55) / 100,
+        0x5A687E,
+        152,
+    );
+    draw_v90_quad_bezier_slice(
+        fb,
+        fb_w,
+        eff_h,
+        tl.0,
+        tl.1,
+        cx_q4,
+        top_y + (rim_ry * 116) / 100,
+        tr.0,
+        tr.1,
+        rim_hw,
+        0xE6EEF8,
+        244,
+    );
+    // Subtle top-left anodized specular gleam along front metallic lip
+    draw_v90_quad_bezier_slice(
+        fb,
+        fb_w,
+        eff_h,
+        cx_q4 - (top_hw * 72) / 100,
+        top_y + (rim_ry * 38) / 100,
+        cx_q4 - (top_hw * 14) / 100,
+        top_y + (rim_ry * 82) / 100,
+        cx_q4 + (top_hw * 36) / 100,
+        top_y + (rim_ry * 52) / 100,
+        (rim_hw * 58) / 100,
+        0xFFFFFF,
+        185,
+    );
+}
+
+/// Clean SF-Symbol-inspired Apple Silicon CPU chip micro-glyph (`12x12` footprint):
+/// crisp rounded chip body, subtle centered inner die square, and balanced clean outer pins.
+pub(crate) fn draw_arm64_cpu_glyph_slice(
+    fb: &mut [u32],
+    stride: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    color: u32,
+) {
+    let eff_h = v90_eff_h(fb.len(), stride, fb_h);
+    if eff_h == 0 || x >= stride || y >= eff_h {
+        return;
+    }
+    let ox = (x as i64) * 16;
+    let oy = (y as i64) * 16;
+    let cx = ox + 96; // x + 6.0px
+    let cy = oy + 96; // y + 6.0px
+
+    // 8 crisp balanced outer pins (2 per side, clean 1.1px stroke, zero 1px noise clutter)
+    let pin_hw = 8i64;
+    let p_a = 68i64;
+    let p_b = 124i64;
+    let pins: [(i64, i64, i64, i64); 8] = [
+        (ox + p_a, oy + 12, ox + p_a, oy + 32),
+        (ox + p_b, oy + 12, ox + p_b, oy + 32),
+        (ox + p_a, oy + 160, ox + p_a, oy + 180),
+        (ox + p_b, oy + 160, ox + p_b, oy + 180),
+        (ox + 12, oy + p_a, ox + 32, oy + p_a),
+        (ox + 12, oy + p_b, ox + 32, oy + p_b),
+        (ox + 160, oy + p_a, ox + 180, oy + p_a),
+        (ox + 160, oy + p_b, ox + 180, oy + p_b),
+    ];
+    for &(x0, y0, x1, y1) in &pins {
+        draw_v90_capsule_sdf_slice(fb, stride, eff_h, x0, y0, x1, y1, pin_hw, color, 212);
+    }
+
+    // Crisp rounded chip body (`7.5x7.5px`) + clean subtle inner die square (`3.5x3.5px`)
+    draw_v90_rbox_sdf_slice(fb, stride, eff_h, cx, cy, 58, 58, 22, 9, color, 40, color, 240);
+    draw_v90_rbox_sdf_slice(fb, stride, eff_h, cx, cy, 26, 26, 8, 0, color, 195, color, 0);
+}
+
+/// Crisp SF-style macOS Battery micro-glyph (`21x10` footprint):
+/// smooth SDF rounded outer shell, genuine ~2px inner gap around the rounded charge fill,
+/// and a sleek rounded positive terminal nub separated by a crisp 1px air gap.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_arm64_battery_glyph_slice(
+    fb: &mut [u32],
+    stride: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    pct: u8,
+    is_light: bool,
+) {
+    let eff_h = v90_eff_h(fb.len(), stride, fb_h);
+    if eff_h == 0 || x >= stride || y >= eff_h {
+        return;
+    }
+    let ox = (x as i64) * 16;
+    let oy = (y as i64) * 16;
+
+    let (shell_col, shell_a, nub_col, nub_a) = if is_light {
+        (0x334155u32, 205u8, 0x475569u32, 195u8)
+    } else {
+        (0xE2E8F0u32, 225u8, 0xCBD5E1u32, 212u8)
+    };
+
+    // Outer rounded battery shell (`18x10px`, centered at x+9.0, y+5.0, smooth 1.0px SDF rim)
+    draw_v90_rbox_sdf_slice(
+        fb,
+        stride,
+        eff_h,
+        ox + 144,
+        oy + 80,
+        136,
+        72,
+        36,
+        8,
+        0,
+        0,
+        shell_col,
+        shell_a,
+    );
+
+    // Sleek rounded positive terminal nub separated by clean 1px air gap (`x+19.2..20.8`)
+    draw_v90_capsule_sdf_slice(
+        fb,
+        stride,
+        eff_h,
+        ox + 314,
+        oy + 64,
+        ox + 314,
+        oy + 96,
+        13,
+        nub_col,
+        nub_a,
+    );
+
+    // Rounded proportional charge fill inset with clean ~1.8px gap from inner border wall
+    let clamped = pct.min(100) as i64;
+    if clamped > 0 {
+        let fill_col = if clamped <= 20 {
+            0xFF3B30u32
+        } else if clamped <= 45 {
+            0xFF9F0Au32
+        } else {
+            0x34C759u32
+        };
+        let fill_x0 = ox + 46; // x + 2.875px (leaves crisp empty gap inside border at x+0..1.0)
+        let max_w_q4 = 196i64; // 12.25px full charge -> ends at x + 15.125px (symmetric gap!)
+        let fill_w_q4 = ((max_w_q4 * clamped) / 100).max(28).min(max_w_q4);
+        let fill_cx = fill_x0 + fill_w_q4 / 2;
+        draw_v90_rbox_sdf_slice(
+            fb,
+            stride,
+            eff_h,
+            fill_cx,
+            oy + 80,
+            fill_w_q4 / 2,
+            34,
+            16,
+            0,
+            fill_col,
+            255,
+            0,
+            0,
+        );
+    }
+}
+
+/// Crisp SF Symbol glyphs rendered inside the 4 ARM64 Hero Window telemetry pills.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArmTelemetrySymbol {
+    Display,      // VirtIO-GPU 2D: Display/Monitor glyph
+    MemoryShield, // MMU ON · EL1: CPU/Memory Shield glyph
+    ShieldCheck,  // SHA-256 Verified: Shield-Checkmark glyph
+    Power,        // PSCI Power: Power button glyph
+}
+
+/// Analytical-SDF signed distance to a symmetric Apple SF Shield centered in `10x10` at `(ox, oy)`.
+#[inline]
+fn sf_shield_sdf_q4(qx: i64, qy: i64, ox: i64, oy: i64) -> i64 {
+    let cx = ox + 80;
+    let dx = (qx - cx).abs();
+    let y_top = oy + 18;
+    let y_mid = oy + 80;
+    let y_bot = oy + 146;
+    let half_w = 54i64;
+
+    if qy < y_top {
+        let ex = (dx - half_w).max(0);
+        let ey = y_top - qy;
+        return isqrt_u64((ex * ex + ey * ey) as u64) as i64;
+    }
+    if qy <= y_mid {
+        let d_top = y_top - qy;
+        let d_side = dx - half_w;
+        if d_side > 0 {
+            return d_side;
+        }
+        return d_top.max(d_side);
+    }
+    // Lower tapered chevron from (half_w, y_mid) down to pointed apex (0, y_bot)
+    let ax = half_w;
+    let ay = y_mid;
+    let bx = 0i64;
+    let by = y_bot;
+    let vx = bx - ax;
+    let vy = by - ay;
+    let len = isqrt_u64((vx * vx + vy * vy) as u64).max(1) as i64;
+    // Outward normal of right-hand descending edge is (+vy, -vx) = (+66, +54)
+    let signed_edge = ((dx - ax) * vy - (qy - ay) * vx) / len;
+    if qy <= y_bot && signed_edge <= 0 {
+        signed_edge.max(y_top - qy)
+    } else {
+        let d2 = v90_point_seg_dist2_q4(dx, qy, ax, ay, bx, by);
+        isqrt_u64(d2) as i64
+    }
+}
+
+/// Renders one of the 4 crisp `10x10` analytical-SDF SF Symbols for ARM64 telemetry pills.
+pub(crate) fn draw_telemetry_symbol_slice(
+    fb: &mut [u32],
+    stride: usize,
+    fb_h: usize,
+    x: usize,
+    y: usize,
+    symbol: ArmTelemetrySymbol,
+    color: u32,
+) {
+    let eff_h = v90_eff_h(fb.len(), stride, fb_h);
+    if eff_h == 0 || x >= stride || y >= eff_h {
+        return;
+    }
+    let ox = (x as i64) * 16;
+    let oy = (y as i64) * 16;
+
+    match symbol {
+        ArmTelemetrySymbol::Display => {
+            // SF Symbol `display`: crisp rounded monitor screen + center stand neck + base foot
+            draw_v90_rbox_sdf_slice(
+                fb,
+                stride,
+                eff_h,
+                ox + 80,
+                oy + 58,
+                68,
+                46,
+                16,
+                9,
+                color,
+                38,
+                color,
+                245,
+            );
+            draw_v90_capsule_sdf_slice(fb, stride, eff_h, ox + 80, oy + 106, ox + 80, oy + 138, 9, color, 240);
+            draw_v90_capsule_sdf_slice(fb, stride, eff_h, ox + 46, oy + 142, ox + 114, oy + 142, 9, color, 245);
+        }
+        ArmTelemetrySymbol::MemoryShield => {
+            // SF Symbol CPU/Memory Protection Shield: smooth SDF shield + inner silicon die core
+            let min_x = x.saturating_sub(1);
+            let min_y = y.saturating_sub(1);
+            let max_x = x.saturating_add(11).min(stride);
+            let max_y = y.saturating_add(11).min(eff_h);
+            for py in min_y..max_y {
+                let qy = (py as i64) * 16 + 8;
+                let row = py * stride;
+                for px in min_x..max_x {
+                    let qx = (px as i64) * 16 + 8;
+                    let sd = sf_shield_sdf_q4(qx, qy, ox, oy);
+                    let idx = row + px;
+                    let fcov = sdf_smooth_cov_q4(sd) as u32;
+                    if fcov > 0 {
+                        let fa = ((44u32 * fcov + 127) / 255) as u8;
+                        fb[idx] = blend_pixel(fb[idx], color, fa);
+                    }
+                    let scov = sdf_smooth_cov_q4(sd.abs() - 9) as u32;
+                    if scov > 0 {
+                        let sa = ((242u32 * scov + 127) / 255) as u8;
+                        fb[idx] = blend_pixel(fb[idx], color, sa);
+                    }
+                }
+            }
+            // Centered inner memory die square
+            draw_v90_rbox_sdf_slice(fb, stride, eff_h, ox + 80, oy + 72, 22, 22, 6, 0, color, 235, 0, 0);
+        }
+        ArmTelemetrySymbol::ShieldCheck => {
+            // SF Symbol `checkmark.shield`: smooth SDF shield + razor-sharp checkmark inside
+            let min_x = x.saturating_sub(1);
+            let min_y = y.saturating_sub(1);
+            let max_x = x.saturating_add(11).min(stride);
+            let max_y = y.saturating_add(11).min(eff_h);
+            for py in min_y..max_y {
+                let qy = (py as i64) * 16 + 8;
+                let row = py * stride;
+                for px in min_x..max_x {
+                    let qx = (px as i64) * 16 + 8;
+                    let sd = sf_shield_sdf_q4(qx, qy, ox, oy);
+                    let idx = row + px;
+                    let fcov = sdf_smooth_cov_q4(sd) as u32;
+                    if fcov > 0 {
+                        let fa = ((44u32 * fcov + 127) / 255) as u8;
+                        fb[idx] = blend_pixel(fb[idx], color, fa);
+                    }
+                    let scov = sdf_smooth_cov_q4(sd.abs() - 9) as u32;
+                    if scov > 0 {
+                        let sa = ((242u32 * scov + 127) / 255) as u8;
+                        fb[idx] = blend_pixel(fb[idx], color, sa);
+                    }
+                }
+            }
+            let chk: [(i64, i64); 3] = [
+                (ox + 50, oy + 76),
+                (ox + 72, oy + 98),
+                (ox + 112, oy + 54),
+            ];
+            draw_v90_polyline_sdf_slice(fb, stride, eff_h, &chk, 9, color, 255);
+        }
+        ArmTelemetrySymbol::Power => {
+            // SF Symbol `power`: crisp 284-degree open circular arc + top centered vertical stem
+            draw_v90_arc_sdf_slice(fb, stride, eff_h, ox + 80, oy + 88, 56, -52, 232, 10, color, 245);
+            draw_v90_capsule_sdf_slice(fb, stride, eff_h, ox + 80, oy + 16, ox + 80, oy + 74, 10, color, 255);
+        }
+    }
+}
+
 fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let pal = active_glass_palette();
     // Frosted translucent Apple Liquid Glass menu bar (`h=24`, balanced refraction opacity)
@@ -2561,18 +4821,14 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
 
     let txt_sh = if pal.is_light { 0 } else { 112 };
 
-    // Left: silky-smooth 14x16 Apple logo + bold WMOS ARM64 + quiet macOS menu items
-    crate::icons::draw_apple_logo_slice(fb, FB_W, FB_H, 11, 5, pal.fg_primary);
+    // Left: 16x16 supersampled 8-bit AA Apple logo (optically centered at y=5) + bold WMOS ARM64
+    draw_apple_glyph_slice(fb, FB_W, FB_H, 10, 5, pal.fg_primary);
     draw_text_aa_shadow(fb, FB_W, FB_H, 30, 8, 96, "WMOS ARM64", pal.fg_primary, true, txt_sh);
     draw_text_aa_shadow(fb, FB_W, FB_H, 126, 8, 40, "File", pal.fg_secondary, false, txt_sh);
     draw_text_aa_shadow(fb, FB_W, FB_H, 172, 8, 40, "View", pal.fg_secondary, false, txt_sh);
     draw_text_aa_shadow(fb, FB_W, FB_H, 218, 8, 56, "Window", pal.fg_secondary, false, txt_sh);
 
-    // Right: cleanly spaced translucent status items with icons/dots and breathing room
-    // Mathematical 640px layout check:
-    //   Left ends at "Window" = 218 + 44 = 262px
-    //   Right cluster = [CPU pill] · [MMU pill] · [Battery 100% pill] · [00:06]
-    //   With "Cortex-A72": CPU pill starts at 321px -> 59px free gap (worst-case "Neoverse-N1": 49px >= 16px)
+    // Right: cleanly spaced translucent status items with refined SF-style icons and breathing room
     let total_s = info.uptime_ms / 1000;
     let mins = (total_s / 60).min(99);
     let secs = total_s % 60;
@@ -2587,12 +4843,12 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let sep3_x = clock_x.saturating_sub(9);
     fill_circle_aa_slice(fb, FB_W, FB_H, (sep3_x as i64) * 16 + 8, 12 * 16, 18, pal.fg_muted, 150);
 
-    // Compact Apple battery glyph + percentage capsule (live from `soc::power_telemetry()`)
+    // Padded SF-style Apple battery glyph (`21x10`, clean inner gap + rounded nub) + percentage
     let pwr = crate::soc::power_telemetry();
     let mut batt_s = FixedBuf::<8>::new();
     let _ = write!(batt_s, "{}%", pwr.battery_pct);
     let batt_txt = batt_s.as_str();
-    let batt_item_w = 18 + 4 + text_width(batt_txt);
+    let batt_item_w = 21 + 4 + text_width(batt_txt);
     let batt_pill_w = batt_item_w + 10;
     let batt_pill_x = sep3_x.saturating_sub(8 + batt_pill_w);
     let batt_x = batt_pill_x + 5;
@@ -2606,16 +4862,12 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
         pal.pill_bg,
         pal.pill_bg_alpha,
     );
-    crate::icons::draw_battery_icon_slice(fb, FB_W, FB_H, batt_x, 7, pwr.battery_pct);
-    if pal.is_light {
-        stroke_rounded_rect(fb, batt_x, 7, 16, 9, 2, 0x334155, 165);
-        fill_rounded_rect(fb, batt_x + 16, 9, 2, 5, 1, 0x475569, 165);
-    }
+    draw_arm64_battery_glyph_slice(fb, FB_W, FB_H, batt_x, 7, pwr.battery_pct, pal.is_light);
     draw_text_aa_shadow(
         fb,
         FB_W,
         FB_H,
-        batt_x + 22,
+        batt_x + 25,
         8,
         text_width(batt_txt) + 4,
         batt_txt,
@@ -2665,9 +4917,9 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let sep1_x = mmu_pill_x.saturating_sub(8);
     fill_circle_aa_slice(fb, FB_W, FB_H, (sep1_x as i64) * 16 + 8, 12 * 16, 18, pal.fg_muted, 150);
 
-    // CPU silicon status item (crisp AA chip glyph + full CPU name)
+    // CPU silicon status item (clean SF-style chip glyph + full CPU name)
     let cpu_txt = cpu_full_name(info.midr);
-    let cpu_item_w = 14 + text_width(cpu_txt);
+    let cpu_item_w = 15 + text_width(cpu_txt);
     let cpu_pill_w = cpu_item_w + 10;
     let cpu_pill_x = sep1_x.saturating_sub(8 + cpu_pill_w);
     let cpu_x = cpu_pill_x + 5;
@@ -2681,8 +4933,8 @@ fn draw_status_bar(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
         pal.pill_bg,
         pal.pill_bg_alpha,
     );
-    crate::icons::draw_chip_icon_slice(fb, FB_W, FB_H, cpu_x, 7, pal.accent_cyan);
-    draw_text_aa_shadow(fb, FB_W, FB_H, cpu_x + 14, 8, cpu_item_w, cpu_txt, pal.fg_primary, false, txt_sh);
+    draw_arm64_cpu_glyph_slice(fb, FB_W, FB_H, cpu_x, 6, pal.accent_cyan);
+    draw_text_aa_shadow(fb, FB_W, FB_H, cpu_x + 15, 8, cpu_item_w, cpu_txt, pal.fg_primary, false, txt_sh);
 }
 
 fn draw_inset_grouped_card(
@@ -2872,9 +5124,9 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let title_x = WX + WW.saturating_sub(text_width_bold(WIN_TITLE)) / 2;
     draw_text_semibold(fb, title_x, WY + 12, WIN_TITLE, pal.fg_primary);
 
-    // Refined frosted translucent Apple pill (`640x480 · v89.0.0`, replacing loud electric-blue pill)
+    // Refined frosted translucent Apple pill (`640x480 · v90.0.0`, replacing loud electric-blue pill)
     let mut res_pill = FixedBuf::<28>::new();
-    let _ = write!(res_pill, "{}x{} \u{00B7} v89.0.0", info.gpu_res.0, info.gpu_res.1);
+    let _ = write!(res_pill, "{}x{} \u{00B7} v90.0.0", info.gpu_res.0, info.gpu_res.1);
     let rp_txt = res_pill.as_str();
     let rp_w = 24 + text_width(rp_txt);
     draw_status_pill(
@@ -2947,7 +5199,7 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     draw_inset_grouped_card(fb, INNER_X, WY + 54, 252, 88, &left_rows);
     draw_inset_grouped_card(fb, INNER_X + 268, WY + 54, 252, 88, &right_rows);
 
-    // 4 Clean Status Pill Badges distributed across exact INNER_X..INNER_X+INNER_W span
+    // 4 Clean Telemetry Pill Badges with crisp SF Symbols across exact INNER_X..INNER_X+INNER_W
     let mut mmu_badge = FixedBuf::<16>::new();
     if info.mmu_enabled {
         let _ = write!(mmu_badge, "MMU ON \u{00B7} EL{}", info.el);
@@ -2963,53 +5215,77 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     const PILL_Y: usize = WY + 152;
     const PILL_H: usize = 22;
     const PILL_GAP: usize = 8;
+    const SYM_SLOT_W: usize = 15; // 10px SF Symbol + 5px gap
     let pill_a: u8 = if pal.is_light { 128 } else { 132 };
-    let pills: [(&str, u32, u32, u32); 4] = if pal.is_light {
+    let pills: [(&str, u32, u32, u32, ArmTelemetrySymbol); 4] = if pal.is_light {
         [
-            ("VirtIO-GPU 2D", 0xE0F2FE, 0x0369A1, 0x0284C7),
+            ("VirtIO-GPU 2D", 0xE0F2FE, 0x0369A1, 0x0284C7, ArmTelemetrySymbol::Display),
             (
                 mmu_badge.as_str(),
                 if info.mmu_enabled { 0xCCFBF1 } else { 0xEDE9FE },
                 if info.mmu_enabled { 0x0F766E } else { 0x6D28D9 },
                 if info.mmu_enabled { 0x0D9488 } else { 0x7C3AED },
+                ArmTelemetrySymbol::MemoryShield,
             ),
             (
                 sha_badge,
                 if info.sha256_ok { 0xD1FAE5 } else { 0xFFE4E6 },
                 if info.sha256_ok { 0x047857 } else { 0xBE123C },
                 if info.sha256_ok { 0x059669 } else { 0xE11D48 },
+                ArmTelemetrySymbol::ShieldCheck,
             ),
-            ("PSCI Power", 0xFEF3C7, 0xB45309, 0xD97706),
+            ("PSCI Power", 0xFEF3C7, 0xB45309, 0xD97706, ArmTelemetrySymbol::Power),
         ]
     } else {
         [
-            ("VirtIO-GPU 2D", 0x0C3C5E, 0xBAE6FD, 0x38BDF8),
+            ("VirtIO-GPU 2D", 0x0C3C5E, 0xBAE6FD, 0x38BDF8, ArmTelemetrySymbol::Display),
             (
                 mmu_badge.as_str(),
                 if info.mmu_enabled { 0x114E4A } else { 0x2E1D5B },
                 if info.mmu_enabled { 0x99F6E4 } else { 0xDDD6FE },
                 if info.mmu_enabled { 0x2DD4BF } else { 0xA78BFA },
+                ArmTelemetrySymbol::MemoryShield,
             ),
             (
                 sha_badge,
                 if info.sha256_ok { 0x0B3D2E } else { 0x4C1124 },
                 if info.sha256_ok { 0xA7F3D0 } else { 0xFECDD3 },
                 if info.sha256_ok { 0x34D399 } else { 0xFB7185 },
+                ArmTelemetrySymbol::ShieldCheck,
             ),
-            ("PSCI Power", 0x452A0B, 0xFDE68A, 0xFBBF24),
+            ("PSCI Power", 0x452A0B, 0xFDE68A, 0xFBBF24, ArmTelemetrySymbol::Power),
         ]
     };
 
-    let total_text_w: usize = pills.iter().map(|&(t, _, _, _)| text_width(t)).sum();
+    let total_content_w: usize = pills.iter().map(|&(t, _, _, _, _)| SYM_SLOT_W + text_width(t)).sum();
     let total_gaps = PILL_GAP * (pills.len() - 1);
-    let pad_pool = INNER_W.saturating_sub(total_text_w + total_gaps);
+    let pad_pool = INNER_W.saturating_sub(total_content_w + total_gaps);
     let pad_each = pad_pool / pills.len();
     let pad_rem = pad_pool % pills.len();
     let mut pill_x = INNER_X;
-    for (idx, &(label, bg, fg, dot)) in pills.iter().enumerate() {
+    for (idx, &(label, bg, fg, accent, sym)) in pills.iter().enumerate() {
         let extra = if idx < pad_rem { 1 } else { 0 };
-        let pw = text_width(label) + pad_each + extra;
-        draw_status_pill(fb, pill_x, PILL_Y, pw, PILL_H, label, bg, pill_a, fg, fg, 42, dot);
+        let pw = SYM_SLOT_W + text_width(label) + pad_each + extra;
+        let rad = PILL_H / 2;
+        fill_rounded_rect(fb, pill_x, PILL_Y, pw, PILL_H, rad, bg, pill_a);
+        stroke_rounded_rect(fb, pill_x, PILL_Y, pw, PILL_H, rad, fg, 42);
+        let content_w = SYM_SLOT_W + text_width(label);
+        let left_pad = pw.saturating_sub(content_w) / 2;
+        let sym_x = pill_x + left_pad;
+        let sym_y = PILL_Y + PILL_H.saturating_sub(10) / 2;
+        draw_telemetry_symbol_slice(fb, FB_W, FB_H, sym_x, sym_y, sym, accent);
+        let ty = PILL_Y + PILL_H.saturating_sub(8) / 2;
+        draw_text_aa(
+            fb,
+            FB_W,
+            FB_H,
+            sym_x + SYM_SLOT_W,
+            ty,
+            pw.saturating_sub(left_pad + SYM_SLOT_W - 2),
+            label,
+            fg,
+            false,
+        );
         pill_x += pw + PILL_GAP;
     }
 
@@ -3105,9 +5381,11 @@ const DOCK_ICON_SZ: usize = 36;
 
 fn draw_dock(fb: &mut [u32; FB_W * FB_H]) {
     let pal = active_glass_palette();
-    const DW: usize = 322;
+    // Apple HIG Dock: 6 core apps left of divider + frosted glass divider + Sequoia Trash right
+    // 16 + (6*36 + 5*10 = 266) + 10 + 1 + 10 + 36 + 17 = 356px centered cleanly at 640px
+    const DW: usize = 356;
     const DH: usize = 56;
-    const DX: usize = (FB_W - DW) / 2; // 159
+    const DX: usize = (FB_W - DW) / 2; // 142
     const DY: usize = FB_H - DH - 10;  // 414..470
 
     // Frosted Liquid Glass Dock capsule with lower translucent tint & curved top specular refraction
@@ -3127,53 +5405,57 @@ fn draw_dock(fb: &mut [u32; FB_W * FB_H]) {
         88,
     );
 
-    // 5 primary icons (36x36, 12px gap) + frosted 1px vertical divider + Settings
-    let ix0 = DX + 18;
+    // Main Apple HIG group (left of divider): Finder, Safari, Photos, Terminal, Monitor, Settings
+    let ix0 = DX + 16;
     let iy = DY + 7; // 421..457 -> 13px bottom margin inside Dock
-    let step = DOCK_ICON_SZ + 12; // 48
+    let step = DOCK_ICON_SZ + 10; // 46
 
-    crate::icons::draw_icon_finder(fb, FB_W, FB_H, ix0, iy, DOCK_ICON_SZ);
-    crate::icons::draw_icon_terminal(fb, FB_W, FB_H, ix0 + step, iy, DOCK_ICON_SZ);
-    crate::icons::draw_icon_photos(fb, FB_W, FB_H, ix0 + step * 2, iy, DOCK_ICON_SZ);
-    crate::icons::draw_icon_safari(fb, FB_W, FB_H, ix0 + step * 3, iy, DOCK_ICON_SZ);
-    crate::icons::draw_icon_activity(fb, FB_W, FB_H, ix0 + step * 4, iy, DOCK_ICON_SZ);
+    draw_arm64_icon_finder(fb, FB_W, FB_H, ix0, iy, DOCK_ICON_SZ);
+    draw_arm64_icon_safari(fb, FB_W, FB_H, ix0 + step, iy, DOCK_ICON_SZ);
+    draw_arm64_icon_photos(fb, FB_W, FB_H, ix0 + step * 2, iy, DOCK_ICON_SZ);
+    draw_arm64_icon_terminal(fb, FB_W, FB_H, ix0 + step * 3, iy, DOCK_ICON_SZ);
+    draw_arm64_icon_monitor(fb, FB_W, FB_H, ix0 + step * 4, iy, DOCK_ICON_SZ);
+    draw_arm64_icon_settings(fb, FB_W, FB_H, ix0 + step * 5, iy, DOCK_ICON_SZ);
 
-    // Subtle 1px vertical frosted Dock divider
-    let div_x = ix0 + step * 4 + DOCK_ICON_SZ + 10;
-    blend_rect(fb, div_x, iy + 4, 1, DOCK_ICON_SZ - 8, pal.divider_col, 56);
+    // Crisp translucent vertical glass divider (bright inner highlight + subtle shadow line)
+    let div_x = ix0 + step * 5 + DOCK_ICON_SZ + 10;
+    blend_rect(fb, div_x, iy + 4, 1, DOCK_ICON_SZ - 8, pal.divider_col, 72);
+    blend_rect(fb, div_x + 1, iy + 4, 1, DOCK_ICON_SZ - 8, 0x020612, 42);
 
-    // Settings icon after divider
-    let settings_x = div_x + 11;
-    crate::icons::draw_icon_settings(fb, FB_W, FB_H, settings_x, iy, DOCK_ICON_SZ);
+    // Far right of divider: macOS Sequoia Frosted-Mesh Tapered Glass Trash Basket
+    let trash_x = div_x + 11;
+    draw_arm64_icon_trash(fb, FB_W, FB_H, trash_x, iy, DOCK_ICON_SZ);
 
-    // Soft anti-aliased 4px frosted-white circular running dot cleanly centered beneath Terminal
+    // Soft anti-aliased frosted-white circular running indicator dots under Finder & Terminal
     let dot_cy_q4 = ((DY + DH - 6) as i64) * 16 + 8;
-    let terminal_ix = ix0 + step;
-    let dot_cx_q4 = ((terminal_ix + DOCK_ICON_SZ / 2) as i64) * 16;
-    crate::icons::fill_circle_shaded_slice(
-        fb,
-        FB_W,
-        FB_H,
-        dot_cx_q4,
-        dot_cy_q4,
-        46,
-        pal.dot_col,
-        pal.dot_col,
-        pal.dot_col,
-        54,
-    );
-    crate::icons::fill_circle_shaded_slice(
-        fb,
-        FB_W,
-        FB_H,
-        dot_cx_q4,
-        dot_cy_q4,
-        32,
-        pal.dot_col,
-        pal.dot_col,
-        pal.fg_secondary,
-        238,
-    );
+    for slot_idx in [0usize, 3usize] {
+        let icon_x = ix0 + step * slot_idx;
+        let dot_cx_q4 = ((icon_x + DOCK_ICON_SZ / 2) as i64) * 16;
+        crate::icons::fill_circle_shaded_slice(
+            fb,
+            FB_W,
+            FB_H,
+            dot_cx_q4,
+            dot_cy_q4,
+            44,
+            pal.dot_col,
+            pal.dot_col,
+            pal.dot_col,
+            52,
+        );
+        crate::icons::fill_circle_shaded_slice(
+            fb,
+            FB_W,
+            FB_H,
+            dot_cx_q4,
+            dot_cy_q4,
+            30,
+            pal.dot_col,
+            pal.dot_col,
+            pal.fg_secondary,
+            238,
+        );
+    }
 }
 
 /// Renders the complete Apple Liquid Glass ARM64 graphical desktop into `fb` (`640x480` `B8G8R8X8`).
@@ -3182,4 +5464,273 @@ pub fn render_desktop(fb: &mut [u32; 640 * 480], info: &DesktopTelemetry) {
     draw_status_bar(fb, info);
     draw_hero_window(fb, info);
     draw_dock(fb);
+}
+
+// ============================================================================
+// Deterministic Self-Test (`arm64_icons_v90_selftest`)
+// ============================================================================
+
+const V90_TEST_DIM: usize = 64;
+static V90_ICON_TEST_FB: WallCacheCell<[u32; V90_TEST_DIM * V90_TEST_DIM]> =
+    WallCacheCell::new([0u32; V90_TEST_DIM * V90_TEST_DIM]);
+
+fn v90_region_stats(
+    fb: &[u32],
+    stride: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    bg: u32,
+) -> (u64, usize, usize, u32) {
+    let bg_rgb = bg & 0x00FF_FFFF;
+    let bg_l = v90_pixel_luma(bg_rgb);
+    let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
+    let mut changed = 0usize;
+    let mut min_l = 255u32;
+    let mut max_l = 0u32;
+    let mut buckets = [0u64; 4];
+
+    for py in y..(y + h) {
+        let row = py * stride;
+        for px in x..(x + w) {
+            let c = fb[row + px] & 0x00FF_FFFF;
+            hash ^= c as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+            if c != bg_rgb {
+                changed += 1;
+            }
+            let l = v90_pixel_luma(c);
+            if l < min_l {
+                min_l = l;
+            }
+            if l > max_l {
+                max_l = l;
+            }
+            buckets[(l as usize) >> 6] |= 1u64 << ((l as usize) & 63);
+        }
+    }
+    let distinct = (buckets[0].count_ones()
+        + buckets[1].count_ones()
+        + buckets[2].count_ones()
+        + buckets[3].count_ones()) as usize;
+    let _ = bg_l;
+    (hash, changed, distinct, max_l.saturating_sub(min_l))
+}
+
+fn v90_has_intermediate_aa(
+    fb: &[u32],
+    stride: usize,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    bg: u32,
+    fg: u32,
+) -> bool {
+    let bg_l = v90_pixel_luma(bg);
+    let fg_l = v90_pixel_luma(fg);
+    let (lo, hi) = if bg_l < fg_l { (bg_l, fg_l) } else { (fg_l, bg_l) };
+    if hi <= lo + 12 {
+        return false;
+    }
+    let mut mid_count = 0usize;
+    for py in y..(y + h) {
+        let row = py * stride;
+        for px in x..(x + w) {
+            let l = v90_pixel_luma(fb[row + px]);
+            if l > lo + 4 && l + 4 < hi {
+                mid_count += 1;
+            }
+        }
+    }
+    mid_count >= 4
+}
+
+/// Deterministic zero-alloc self-test verifying the v90 ARM64 Apple-parity icon engine:
+/// - True G2 continuous superellipse squircle AA (`0 < cov < 255` intermediate coverage)
+/// - All 7 HIG Dock icons (`Finder`, `Safari`, `Photos`, `Terminal`, `Monitor`, `Settings`, `Trash`)
+/// - Soft downward ambient contact shadows
+/// - Supersampled 8-bit Apple menu bar glyph, clean CPU chip, padded Battery (verified inner gap)
+/// - Smooth SDF Traffic Lights & all 4 Telemetry SF Symbols (`Display`, `MemoryShield`, `ShieldCheck`, `Power`)
+/// - Panic-free degenerate & truncated slice bounds safety
+#[allow(dead_code)]
+pub fn arm64_icons_v90_selftest() -> bool {
+    // 1. Verify G2 continuous superellipse squircle AA contour properties
+    if g2_squircle_coverage(0, 0, 36) != 0 || g2_squircle_coverage(18, 18, 36) != 255 {
+        return false;
+    }
+    let mut g2_aa_levels = [0u64; 4];
+    let mut g2_aa_pixels = 0usize;
+    for ly in 0..36usize {
+        for lx in 0..36usize {
+            let cov = g2_squircle_coverage(lx, ly, 36);
+            if cov > 0 && cov < 255 {
+                g2_aa_pixels += 1;
+                g2_aa_levels[(cov as usize) >> 6] |= 1u64 << ((cov as usize) & 63);
+            }
+        }
+    }
+    let g2_distinct_aa = g2_aa_levels.iter().map(|b| b.count_ones()).sum::<u32>();
+    if g2_aa_pixels < 32 || g2_distinct_aa < 6 {
+        return false;
+    }
+
+    // SAFETY: Single-threaded bare-metal EL1 selftest buffer in static `.bss`.
+    let fb = unsafe { &mut *V90_ICON_TEST_FB.as_ptr() };
+
+    // 2. Verify all 7 ARM64 Dock icons (36x36 + compact 18x18), AA shades, contact shadow, uniqueness
+    const BG: u32 = 0x141B2D;
+    type IconFn = fn(&mut [u32], usize, usize, usize, usize, usize);
+    let dock_icons: [IconFn; 7] = [
+        draw_arm64_icon_finder,
+        draw_arm64_icon_safari,
+        draw_arm64_icon_photos,
+        draw_arm64_icon_terminal,
+        draw_arm64_icon_monitor,
+        draw_arm64_icon_settings,
+        draw_arm64_icon_trash,
+    ];
+    let mut icon_hashes = [0u64; 7];
+    for (idx, &draw_fn) in dock_icons.iter().enumerate() {
+        fb.fill(BG);
+        let ox = 14usize;
+        let oy = 12usize;
+        draw_fn(fb, V90_TEST_DIM, V90_TEST_DIM, ox, oy, 36);
+        let (h, changed, distinct, span) = v90_region_stats(fb, V90_TEST_DIM, ox, oy, 36, 36, BG);
+        if changed < 500 || distinct < 12 || span < 60 {
+            return false;
+        }
+        // Verify ambient downward contact shadow darkened pixels below icon bottom edge
+        let bg_l = v90_pixel_luma(BG);
+        let mut shadow_px = 0usize;
+        for sy in (oy + 36)..(oy + 40) {
+            for sx in (ox + 6)..(ox + 30) {
+                if v90_pixel_luma(fb[sy * V90_TEST_DIM + sx]) < bg_l {
+                    shadow_px += 1;
+                }
+            }
+        }
+        if shadow_px < 10 {
+            return false;
+        }
+        icon_hashes[idx] = h;
+
+        // Compact 18x18 check
+        fb.fill(BG);
+        draw_fn(fb, V90_TEST_DIM, V90_TEST_DIM, 20, 20, 18);
+        let (_, ch18, d18, sp18) = v90_region_stats(fb, V90_TEST_DIM, 20, 20, 18, 18, BG);
+        if ch18 < 100 || d18 < 6 || sp18 < 45 {
+            return false;
+        }
+    }
+    for i in 0..icon_hashes.len() {
+        for j in (i + 1)..icon_hashes.len() {
+            if icon_hashes[i] == icon_hashes[j] {
+                return false;
+            }
+        }
+    }
+
+    // 3. Verify supersampled 8-bit Apple glyph smooth AA coverage
+    const MENU_BG: u32 = 0x080F1E;
+    fb.fill(MENU_BG);
+    draw_apple_glyph_slice(fb, V90_TEST_DIM, V90_TEST_DIM, 16, 16, 0xF8FAFC);
+    let (_, apple_ch, apple_dist, apple_span) =
+        v90_region_stats(fb, V90_TEST_DIM, 15, 15, 16, 16, MENU_BG);
+    if apple_ch < 40 || apple_dist < 8 || apple_span < 180 {
+        return false;
+    }
+    if !v90_has_intermediate_aa(fb, V90_TEST_DIM, 15, 15, 16, 16, MENU_BG, 0xF8FAFC) {
+        return false;
+    }
+
+    // 4. Verify refined CPU chip glyph & padded Battery glyph (confirming clean inner gap!)
+    fb.fill(MENU_BG);
+    draw_arm64_cpu_glyph_slice(fb, V90_TEST_DIM, V90_TEST_DIM, 16, 16, 0x38BDF8);
+    let (_, cpu_ch, cpu_dist, _) = v90_region_stats(fb, V90_TEST_DIM, 14, 14, 16, 16, MENU_BG);
+    if cpu_ch < 28 || cpu_dist < 6 {
+        return false;
+    }
+    if !v90_has_intermediate_aa(fb, V90_TEST_DIM, 14, 14, 16, 16, MENU_BG, 0x38BDF8) {
+        return false;
+    }
+
+    fb.fill(MENU_BG);
+    draw_arm64_battery_glyph_slice(fb, V90_TEST_DIM, V90_TEST_DIM, 16, 16, 100, false);
+    let (_, bat_ch, bat_dist, _) = v90_region_stats(fb, V90_TEST_DIM, 15, 15, 24, 12, MENU_BG);
+    if bat_ch < 48 || bat_dist < 8 {
+        return false;
+    }
+    // Verify clean inner gap between white outer border (x=16) and green charge fill (x>=19):
+    // pixel `(17, 21)` must stay dark backdrop (not green charge fill) while `(22, 21)` is emerald green.
+    let gap_px = fb[21 * V90_TEST_DIM + 17];
+    let fill_px = fb[21 * V90_TEST_DIM + 22];
+    let gap_g = (gap_px >> 8) & 0xFF;
+    let fill_g = (fill_px >> 8) & 0xFF;
+    if gap_g > 90 || fill_g < 160 {
+        return false;
+    }
+    // Verify positive terminal nub painted cleanly to the right of the shell (`x = 35..37`)
+    let nub_px = fb[21 * V90_TEST_DIM + 35];
+    if (nub_px & 0x00FF_FFFF) == MENU_BG {
+        return false;
+    }
+
+    // 5. Verify smooth SDF Traffic Lights
+    fb.fill(MENU_BG);
+    draw_traffic_lights_slice(fb, V90_TEST_DIM, V90_TEST_DIM, 14, 24, 16, 5);
+    let (_, tl_ch, tl_dist, tl_span) = v90_region_stats(fb, V90_TEST_DIM, 8, 18, 46, 14, MENU_BG);
+    if tl_ch < 120 || tl_dist < 10 || tl_span < 120 {
+        return false;
+    }
+
+    // 6. Verify all 4 Telemetry SF Symbols render smooth AA & pairwise distinct silhouettes
+    const PILL_BG: u32 = 0x0C3C5E;
+    let syms = [
+        (ArmTelemetrySymbol::Display, 0x38BDF8u32),
+        (ArmTelemetrySymbol::MemoryShield, 0x2DD4BFu32),
+        (ArmTelemetrySymbol::ShieldCheck, 0x34D399u32),
+        (ArmTelemetrySymbol::Power, 0xFBBF24u32),
+    ];
+    let mut sym_hashes = [0u64; 4];
+    for (idx, &(sym, col)) in syms.iter().enumerate() {
+        fb.fill(PILL_BG);
+        draw_telemetry_symbol_slice(fb, V90_TEST_DIM, V90_TEST_DIM, 20, 20, sym, col);
+        let (h, ch, dist, _) = v90_region_stats(fb, V90_TEST_DIM, 18, 18, 14, 14, PILL_BG);
+        if ch < 20 || dist < 5 {
+            return false;
+        }
+        if !v90_has_intermediate_aa(fb, V90_TEST_DIM, 18, 18, 14, 14, PILL_BG, col) {
+            return false;
+        }
+        sym_hashes[idx] = h;
+    }
+    for i in 0..sym_hashes.len() {
+        for j in (i + 1)..sym_hashes.len() {
+            if sym_hashes[i] == sym_hashes[j] {
+                return false;
+            }
+        }
+    }
+
+    // 7. Degenerate & truncated slice boundary safety (must never panic)
+    for &draw_fn in &dock_icons {
+        draw_fn(&mut [], 0, 0, 0, 0, 36);
+        draw_fn(&mut [], 640, 480, 10, 10, 36);
+        draw_fn(&mut fb[..64], 640, 480, 0, 0, 36);
+        draw_fn(fb, V90_TEST_DIM, V90_TEST_DIM, 10, 10, 0);
+        draw_fn(fb, V90_TEST_DIM, V90_TEST_DIM, 56, 56, 36);
+    }
+    draw_apple_glyph_slice(&mut [], 640, 480, 0, 0, 0xFFFFFF);
+    draw_apple_glyph_slice(&mut fb[..64], 640, 480, 0, 0, 0xFFFFFF);
+    draw_arm64_cpu_glyph_slice(&mut [], 640, 480, 0, 0, 0x38BDF8);
+    draw_arm64_battery_glyph_slice(&mut [], 640, 480, 0, 0, 80, false);
+    draw_traffic_lights_slice(&mut [], 640, 480, 0, 0, 16, 5);
+    for &(sym, col) in &syms {
+        draw_telemetry_symbol_slice(&mut [], 640, 480, 0, 0, sym, col);
+        draw_telemetry_symbol_slice(&mut fb[..64], 640, 480, 0, 0, sym, col);
+    }
+
+    true
 }

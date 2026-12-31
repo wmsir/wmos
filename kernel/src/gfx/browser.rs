@@ -10,7 +10,7 @@ use crate::fs;
 use crate::gfx::clipboard;
 use crate::gfx::color::{self, Color, ThemePalette};
 use crate::gfx::fb::Framebuffer;
-use crate::gfx::{i18n, png, svg, ttf, webp_gbk};
+use crate::gfx::{i18n, icons, png, svg, ttf, webp_gbk};
 use crate::gfx::ui::{BORDER_W, Window};
 use crate::gfx::wallpaper;
 use crate::gfx::web_engine::{
@@ -2783,7 +2783,7 @@ impl BrowserApp {
                     let has_lock = matches!(badge, UrlBadge::Https | UrlBadge::HttpsCa);
                     let badge_w = ttf::text_width_px(badge.label(), 10)
                         + 12
-                        + if has_lock { 11 } else { 0 };
+                        + if has_lock { 15 } else { 0 };
                     if mx >= omni_x + 4 && mx < omni_x + 4 + badge_w {
                         return Some(ClickTarget::ToggleTlsPopover);
                     }
@@ -3277,42 +3277,41 @@ impl BrowserApp {
                 fb.fill_rect_alpha(div_x, ty + 5, 1, th.saturating_sub(10), hairline, 180);
             }
 
-            let dot_col = if is_pinned {
-                accent
-            } else if is_active {
-                if matches!(self.tabs[idx].badge, UrlBadge::Https | UrlBadge::HttpsCa) {
-                    Color::rgb(52, 211, 153)
-                } else {
-                    accent
-                }
-            } else {
-                chrome_muted
-            };
+            let fav_sym = tab_favicon_symbol(self.tabs[idx].badge, self.tabs[idx].url.as_str());
+            let fav_col = tab_favicon_color(
+                self.tabs[idx].badge,
+                is_active,
+                is_pinned,
+                is_light,
+                accent,
+                chrome_muted,
+            );
+            let fav_y = ty + (th.saturating_sub(12)) / 2;
 
             if is_pinned {
-                // Compact pinned tab: pin dot + single crisp initial, locked from closing
-                fb.draw_circle_aa((tx + 9) as isize * 2, (ty + th / 2) as isize * 2, 5, dot_col);
+                // Compact pinned tab: crisp 12px SF Symbol favicon + single initial, locked from closing
+                icons::draw_sf_symbol(fb, tx + 5, fav_y, 12, fav_sym, fav_col);
                 let init_ch = self.tabs[idx].title.chars().next().unwrap_or('S');
                 let mut init_buf = [0u8; 4];
                 let init_s = init_ch.encode_utf8(&mut init_buf);
                 draw_ttf_centered(
                     fb,
-                    tx + 14,
+                    tx + 18,
                     ty,
-                    this_w.saturating_sub(16),
+                    this_w.saturating_sub(20),
                     th,
                     init_s,
                     11,
                     if is_active { chrome_text } else { chrome_muted },
                 );
             } else {
-                fb.draw_circle_aa((tx + 11) as isize * 2, (ty + th / 2) as isize * 2, 6, dot_col);
+                icons::draw_sf_symbol(fb, tx + 8, fav_y, 12, fav_sym, fav_col);
                 let close_reserve = if self.tabs.len() > 1 { 20 } else { 8 };
-                let title_max = this_w.saturating_sub(20 + close_reserve);
+                let title_max = this_w.saturating_sub(26 + close_reserve);
                 let title_display = truncate_tab_title(self.tabs[idx].title.as_str(), title_max);
                 draw_ttf_vcenter(
                     fb,
-                    tx + 19,
+                    tx + 24,
                     ty,
                     th,
                     title_max,
@@ -3476,34 +3475,29 @@ impl BrowserApp {
             let bg = if hov { nav_btn_hov } else { nav_btn_bg };
             fb.fill_rounded_rect(bx, by, bw, bh, 11, bg);
             let fg = if enabled { chrome_text } else { chrome_muted };
-            let alpha = if enabled { 242u8 } else { 110u8 };
-            let cx = (bx + bw / 2) as i64;
-            let cy = (by + bh / 2) as i64;
+            let alpha = if enabled { 244u8 } else { 112u8 };
+            let cx_q4 = ((bx + bw / 2) as i64) * 16 + 8;
+            let cy_q4 = ((by + bh / 2) as i64) * 16 + 8;
+            let sym_x = bx + (bw.saturating_sub(14)) / 2;
+            let sym_y = by + (bh.saturating_sub(14)) / 2;
             match kind {
                 0 => {
-                    // Crisp AA left chevron (<)
-                    fb.draw_line_aa(cx + 2, cy - 4, cx - 3, cy, 12, fg, alpha);
-                    fb.draw_line_aa(cx - 3, cy, cx + 2, cy + 4, 12, fg, alpha);
+                    // Crisp SDF left chevron (<) harmonized with 14px SF stroke weight
+                    fb.draw_capsule_seg_aa(cx_q4 + 30, cy_q4 - 64, cx_q4 - 38, cy_q4, 11, fg, alpha);
+                    fb.draw_capsule_seg_aa(cx_q4 - 38, cy_q4, cx_q4 + 30, cy_q4 + 64, 11, fg, alpha);
                 }
                 1 => {
-                    // Crisp AA right chevron (>)
-                    fb.draw_line_aa(cx - 2, cy - 4, cx + 3, cy, 12, fg, alpha);
-                    fb.draw_line_aa(cx + 3, cy, cx - 2, cy + 4, 12, fg, alpha);
+                    // Crisp SDF right chevron (>) harmonized with 14px SF stroke weight
+                    fb.draw_capsule_seg_aa(cx_q4 - 30, cy_q4 - 64, cx_q4 + 38, cy_q4, 11, fg, alpha);
+                    fb.draw_capsule_seg_aa(cx_q4 + 38, cy_q4, cx_q4 - 30, cy_q4 + 64, 11, fg, alpha);
                 }
                 2 => {
-                    // Crisp AA circular reload arc + arrowhead
-                    fb.draw_ring_aa((cx as isize) * 2, (cy as isize) * 2, 11, 8, fg, alpha);
-                    fb.fill_rect((cx + 2) as usize, (cy - 6) as usize, 5, 5, bg);
-                    fb.draw_line_aa(cx + 2, cy - 5, cx + 5, cy - 2, 11, fg, alpha);
-                    fb.draw_line_aa(cx + 5, cy - 2, cx + 1, cy - 2, 11, fg, alpha);
+                    // Crisp Apple SF Symbol Reload (`ArrowRefresh`) optically centered in pill
+                    icons::draw_sf_symbol(fb, sym_x, sym_y, 14, icons::SfSymbolKind::ArrowRefresh, fg);
                 }
                 _ => {
-                    // Crisp AA vector home glyph
-                    fb.draw_line_aa(cx - 5, cy, cx, cy - 5, 11, fg, alpha);
-                    fb.draw_line_aa(cx, cy - 5, cx + 5, cy, 11, fg, alpha);
-                    fb.draw_line_aa(cx - 3, cy, cx - 3, cy + 4, 11, fg, alpha);
-                    fb.draw_line_aa(cx + 3, cy, cx + 3, cy + 4, 11, fg, alpha);
-                    fb.draw_line_aa(cx - 3, cy + 4, cx + 3, cy + 4, 11, fg, alpha);
+                    // Crisp Apple SF Symbol Home (`HomeOutline`) optically centered in pill
+                    icons::draw_sf_symbol(fb, sym_x, sym_y, 14, icons::SfSymbolKind::HomeOutline, fg);
                 }
             }
             self.click_regions.push(ClickRegion {
@@ -3561,30 +3555,37 @@ impl BrowserApp {
             };
             let badge_txt = badge.label();
             let has_lock = matches!(badge, UrlBadge::Https | UrlBadge::HttpsCa);
-            let lock_extra = if has_lock { 11usize } else { 0usize };
+            let lock_extra = if has_lock { 15usize } else { 0usize };
             let badge_w = ttf::text_width_px(badge_txt, 10) + 12 + lock_extra;
-            let badge_h = 16usize;
+            let badge_h = 18usize;
             let badge_y = omni_y + (omni_h.saturating_sub(badge_h)) / 2;
-            fb.fill_rounded_rect(omni_x + 4, badge_y, badge_w, badge_h, 8, badge_bg);
+            fb.fill_rounded_rect(omni_x + 4, badge_y, badge_w, badge_h, 9, badge_bg);
             if badge_hov {
                 fb.draw_rounded_rect_outline_alpha(
                     omni_x + 4,
                     badge_y,
                     badge_w,
                     badge_h,
-                    8,
+                    9,
                     badge_fg,
                     150,
                 );
             }
             if has_lock {
-                draw_padlock_glyph(fb, omni_x + 9, badge_y + 4, badge_fg);
+                icons::draw_sf_symbol(
+                    fb,
+                    omni_x + 7,
+                    badge_y + (badge_h.saturating_sub(14)) / 2,
+                    14,
+                    icons::SfSymbolKind::Padlock,
+                    badge_fg,
+                );
                 draw_ttf_vcenter(
                     fb,
-                    omni_x + 18,
+                    omni_x + 22,
                     badge_y,
                     badge_h,
-                    badge_w.saturating_sub(16),
+                    badge_w.saturating_sub(20),
                     badge_txt,
                     10,
                     badge_fg,
@@ -3677,7 +3678,14 @@ impl BrowserApp {
             chrome_muted
         };
         fb.fill_rounded_rect(star_x, omni_y, 24, omni_h, 9, star_bg);
-        draw_star_icon(fb, star_x + 6, omni_y + 6, active_starred, star_col);
+        draw_bookmark_star_aa(
+            fb,
+            star_x + (24usize.saturating_sub(14)) / 2,
+            omni_y + (omni_h.saturating_sub(14)) / 2,
+            14,
+            active_starred,
+            star_col,
+        );
         self.click_regions.push(ClickRegion {
             x: star_x,
             y: omni_y,
@@ -4148,15 +4156,16 @@ impl BrowserApp {
                     target: ClickTarget::OpenSpaInLinuxChrome,
                 });
 
-                // Status dot + banner copy
-                fb.draw_circle_aa_alpha(
-                    (pill_x + 12) as isize * 2,
-                    (pill_y + pill_h / 2) as isize * 2,
-                    7,
+                // Crisp Sparkles SF Symbol + banner copy
+                icons::draw_sf_symbol(
+                    fb,
+                    pill_x + 7,
+                    pill_y + (pill_h.saturating_sub(12)) / 2,
+                    12,
+                    icons::SfSymbolKind::Sparkles,
                     accent,
-                    240,
                 );
-                let msg_x = pill_x + 22;
+                let msg_x = pill_x + 23;
                 let msg_w = cta_x.saturating_sub(msg_x + 8);
                 if msg_w >= 48 {
                     let msg = "Complex Web App detected — Open in Linux Chrome MicroVM";
@@ -4388,9 +4397,18 @@ impl BrowserApp {
                         fb.fill_rounded_rect(row_x, ry, row_w, 30, 7, row_hov);
                     }
                     let dot_col = if is_user { Color::rgb(245, 158, 11) } else { accent };
-                    fb.draw_circle_aa((row_x + 9) as isize * 2, (ry + 11) as isize * 2, 5, dot_col);
-                    ttf::draw_str(fb, row_x + 17, ry + 3, &title, 11, fg, row_w.saturating_sub(20));
-                    ttf::draw_str(fb, row_x + 17, ry + 16, &url, 10, muted, row_w.saturating_sub(20));
+                    let bm_sym = if is_user {
+                        icons::SfSymbolKind::StarOutline
+                    } else if url.starts_with("https://") {
+                        icons::SfSymbolKind::LockShield
+                    } else if url.starts_with("http://") {
+                        icons::SfSymbolKind::Globe
+                    } else {
+                        icons::SfSymbolKind::Sparkles
+                    };
+                    icons::draw_sf_symbol(fb, row_x + 4, ry + 9, 11, bm_sym, dot_col);
+                    ttf::draw_str(fb, row_x + 19, ry + 3, &title, 11, fg, row_w.saturating_sub(22));
+                    ttf::draw_str(fb, row_x + 19, ry + 16, &url, 10, muted, row_w.saturating_sub(22));
                     self.click_regions.push(ClickRegion {
                         x: row_x,
                         y: ry,
@@ -4753,15 +4771,15 @@ impl BrowserApp {
 
         let mut ry = pop_y + 11;
         if matches!(badge, UrlBadge::Https | UrlBadge::HttpsCa) {
-            draw_padlock_glyph(fb, inner_x, ry + 3, status_col);
+            icons::draw_sf_symbol(fb, inner_x, ry, 14, icons::SfSymbolKind::Padlock, status_col);
             ttf::draw_str(
                 fb,
-                inner_x + 12,
+                inner_x + 18,
                 ry,
                 header_txt,
                 13,
                 status_col,
-                inner_w.saturating_sub(12),
+                inner_w.saturating_sub(18),
             );
         } else {
             ttf::draw_str(fb, inner_x, ry, header_txt, 13, status_col, inner_w);
@@ -5265,22 +5283,26 @@ impl BrowserApp {
             ('m', Color::rgb(52, 168, 83)),
             ('e', Color::rgb(234, 67, 53)),
         ];
-        let logo_w = ttf::text_width_px("WMOS Chrome", 26);
-        let logo_x = vp_x + vp_w.saturating_sub(logo_w) / 2;
-        if let Some(sy) = content_to_screen(vp_y, cursor_y, scroll_y, 28, clip_top, clip_bot) {
-            let mut lx = logo_x;
+        let wordmark_w = ttf::text_width_px("WMOS Chrome", 26);
+        let emblem_sz = 28usize;
+        let emblem_gap = 10usize;
+        let total_logo_w = emblem_sz + emblem_gap + wordmark_w;
+        let logo_x0 = vp_x + vp_w.saturating_sub(total_logo_w) / 2;
+        if let Some(sy) = content_to_screen(vp_y, cursor_y, scroll_y, 30, clip_top, clip_bot) {
+            draw_portal_brand_medallion(fb, logo_x0, sy, emblem_sz);
+            let mut lx = logo_x0 + emblem_sz + emblem_gap;
             for &(ch, col) in &wordmark {
                 let mut buf = [0u8; 4];
                 let s = ch.encode_utf8(&mut buf);
                 if ch == ' ' {
                     lx += ttf::text_width_px(" ", 26);
                 } else {
-                    let adv = ttf::draw_str(fb, lx, sy, s, 26, col, vp_w);
+                    let adv = ttf::draw_str(fb, lx, sy + 1, s, 26, col, vp_w);
                     lx += adv.max(1);
                 }
             }
         }
-        cursor_y += 34;
+        cursor_y += 36;
 
         // Subtitle (13px TrueType)
         let subtitle = i18n::tr(
@@ -5346,31 +5368,35 @@ impl BrowserApp {
         }
         cursor_y += 44;
 
-        // 2x2 Quick Shortcut Tiles with soft elevation & hover states
-        let tiles: [(&str, &str, &str, Color); 4] = [
+        // 2x2 Quick Shortcut Tiles with soft elevation, SF Symbol badges & hover states
+        let tiles: [(&str, &str, &str, Color, icons::SfSymbolKind); 4] = [
             (
                 "Test Web",
                 "测试网页 (HTTP)",
                 "http://10.0.2.2:18080/welcome.html",
                 pal.accent,
+                icons::SfSymbolKind::Globe,
             ),
             (
                 "4K Photo",
                 "4K 高清相片预览",
                 "file:///home/wmos/Pictures/sequoia_4k.jpg",
                 Color::rgb(52, 168, 83),
+                icons::SfSymbolKind::Sparkles,
             ),
             (
                 "CN Guide",
                 "中文使用指南",
                 "file:///home/wmos/Documents/cn_guide.txt",
                 Color::rgb(245, 166, 12),
+                icons::SfSymbolKind::HomeOutline,
             ),
             (
                 "Version & Compat",
                 "版本与跨平台兼容",
                 "chrome://version",
                 Color::rgb(234, 67, 53),
+                icons::SfSymbolKind::CpuChip,
             ),
         ];
 
@@ -5380,7 +5406,7 @@ impl BrowserApp {
         let card_w = (grid_w.saturating_sub(gap)) / 2;
         let card_h = 56usize;
 
-        for (i, &(en, zh, url, accent)) in tiles.iter().enumerate() {
+        for (i, &(en, zh, url, accent, sym)) in tiles.iter().enumerate() {
             let col = i % 2;
             let row = i / 2;
             let cx = grid_x + col * (card_w + gap);
@@ -5419,25 +5445,36 @@ impl BrowserApp {
                     10,
                     if is_hov { accent } else { hairline },
                 );
-                fb.fill_rounded_rect(cx + 10, sy + 11, 5, card_h - 22, 3, accent);
+                let bx = cx + 10;
+                let by = sy + (card_h.saturating_sub(28)) / 2;
+                fb.fill_rounded_rect_alpha(bx, by, 28, 28, 8, accent, if is_light { 34 } else { 48 });
+                fb.draw_rounded_rect_outline_alpha(bx, by, 28, 28, 8, accent, 110);
+                icons::draw_sf_symbol(
+                    fb,
+                    bx + 6,
+                    by + 6,
+                    16,
+                    sym,
+                    if is_light { accent } else { accent.lighten(42) },
+                );
                 let title = i18n::tr(en, zh);
                 ttf::draw_str(
                     fb,
-                    cx + 23,
+                    cx + 46,
                     sy + 11,
                     title,
                     13,
                     text_primary,
-                    card_w.saturating_sub(32),
+                    card_w.saturating_sub(54),
                 );
                 ttf::draw_str(
                     fb,
-                    cx + 23,
+                    cx + 46,
                     sy + 32,
                     url,
                     11,
                     text_muted,
-                    card_w.saturating_sub(32),
+                    card_w.saturating_sub(54),
                 );
                 self.click_regions.push(ClickRegion {
                     x: cx,
@@ -5998,6 +6035,18 @@ impl BrowserApp {
                                 clip_top,
                                 clip_bot,
                             );
+                            if screen_top >= clip_top as isize
+                                && screen_bot <= clip_bot as isize
+                                && is_wmos_portal_brand_orb(&source, disp_w, disp_h, w, h, &pixels)
+                            {
+                                decorate_portal_brand_orb(
+                                    fb,
+                                    content_x,
+                                    screen_top as usize,
+                                    disp_w,
+                                    disp_h,
+                                );
+                            }
                             let vis_top = screen_top.max(clip_top as isize) as usize;
                             let vis_bot = screen_bot.min(clip_bot as isize) as usize;
                             if vis_bot > vis_top {
@@ -8438,13 +8487,130 @@ fn draw_ttf_vcenter(
     ttf::draw_str(fb, x, ty, text, px_size, fg, max_w)
 }
 
-fn draw_padlock_glyph(fb: &mut Framebuffer, x: usize, y: usize, col: Color) {
-    // Shackle arch
-    fb.draw_line_aa((x + 1) as i64, (y + 3) as i64, (x + 1) as i64, (y + 1) as i64, 9, col, 240);
-    fb.draw_line_aa((x + 1) as i64, (y + 1) as i64, (x + 4) as i64, (y + 1) as i64, 9, col, 240);
-    fb.draw_line_aa((x + 4) as i64, (y + 1) as i64, (x + 4) as i64, (y + 3) as i64, 9, col, 240);
-    // Lock body
-    fb.fill_rounded_rect(x, y + 3, 6, 5, 1, col);
+fn tab_favicon_symbol(badge: UrlBadge, url: &str) -> icons::SfSymbolKind {
+    match badge {
+        UrlBadge::Https | UrlBadge::HttpsCa => icons::SfSymbolKind::LockShield,
+        UrlBadge::Http | UrlBadge::TlsWarn => icons::SfSymbolKind::Globe,
+        UrlBadge::Local | UrlBadge::File => {
+            if url.starts_with("https://") {
+                icons::SfSymbolKind::LockShield
+            } else if url.starts_with("http://") {
+                icons::SfSymbolKind::Globe
+            } else {
+                icons::SfSymbolKind::Sparkles
+            }
+        }
+    }
+}
+
+fn tab_favicon_color(
+    badge: UrlBadge,
+    is_active: bool,
+    is_pinned: bool,
+    is_light: bool,
+    accent: Color,
+    chrome_muted: Color,
+) -> Color {
+    match badge {
+        UrlBadge::Https | UrlBadge::HttpsCa => {
+            if is_active || is_pinned {
+                if is_light {
+                    Color::rgb(16, 158, 96)
+                } else {
+                    Color::rgb(52, 211, 153)
+                }
+            } else if is_light {
+                Color::rgb(56, 148, 112)
+            } else {
+                Color::rgb(104, 178, 148)
+            }
+        }
+        UrlBadge::TlsWarn => Color::rgb(239, 68, 68),
+        UrlBadge::Http => {
+            if is_active || is_pinned {
+                if is_light {
+                    Color::rgb(10, 116, 232)
+                } else {
+                    Color::rgb(96, 178, 255)
+                }
+            } else {
+                chrome_muted
+            }
+        }
+        UrlBadge::Local | UrlBadge::File => {
+            if is_active || is_pinned {
+                accent
+            } else {
+                chrome_muted
+            }
+        }
+    }
+}
+
+/// Detects the plain circular cyan-blue gradient brand orb served at `wmos.test/.../avatar.png`
+/// so Chrome can refine it into a crisp Apple-style vector brand emblem without touching other
+/// webpage `<img>` assets (such as synthetic RGBA test images).
+fn is_wmos_portal_brand_orb(
+    source: &str,
+    disp_w: usize,
+    disp_h: usize,
+    img_w: usize,
+    img_h: usize,
+    pixels: &[Color],
+) -> bool {
+    if disp_w < 28 || disp_h < 28 || disp_w > 64 || disp_h > 64 {
+        return false;
+    }
+    if !(source.contains("wmos.test") && source.ends_with("/avatar.png")) {
+        return false;
+    }
+    if img_w < 16 || img_h < 16 || pixels.len() < img_w.saturating_mul(img_h) {
+        return false;
+    }
+    let center = pixels[(img_h / 2) * img_w + (img_w / 2)];
+    center.b >= 200 && center.r <= 130
+}
+
+/// Refines a circular portal brand orb with a crisp specular glass rim and centered white WMOS
+/// vector emblem (`draw_wmos_emblem`).
+fn decorate_portal_brand_orb(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    disp_w: usize,
+    disp_h: usize,
+) {
+    let cx_q4 = (x as i64) * 16 + (disp_w as i64) * 8;
+    let cy_q4 = (y as i64) * 16 + (disp_h as i64) * 8;
+    let min_dim = disp_w.min(disp_h) as i64;
+    let ring_r_q4 = (min_dim * 41 * 16) / 100;
+    // Delicate full glass inner specular border + crisp upper dome sheen arc
+    fb.draw_arc_aa(cx_q4, cy_q4, ring_r_q4, 8, (256, 0), (256, 0), true, color::WHITE, 64);
+    fb.draw_arc_aa(cx_q4, cy_q4, ring_r_q4, 9, (-232, -108), (232, -108), false, color::WHITE, 144);
+    // Centered silky 8-bit antialiased white WMOS emblem (`14x16` mask with built-in drop shadow)
+    let ex = x + (disp_w / 2).saturating_sub(6);
+    let ey = y + (disp_h / 2).saturating_sub(7);
+    icons::draw_wmos_emblem(fb, ex, ey, color::WHITE);
+}
+
+/// Draws a polished circular Apple cyan-blue gradient medallion with specular rim and crisp white
+/// WMOS emblem for the `chrome://newtab` hero header.
+fn draw_portal_brand_medallion(fb: &mut Framebuffer, x: usize, y: usize, size: usize) {
+    if size < 20 {
+        return;
+    }
+    let cx_h = (x * 2 + size) as isize;
+    let cy_h = (y * 2 + size) as isize;
+    let rad_h = size.saturating_sub(2) as isize;
+    fb.draw_circle_radial_aa(
+        cx_h,
+        cy_h,
+        rad_h,
+        Color::rgb(56, 186, 255),
+        Color::rgb(10, 114, 245),
+        250,
+    );
+    decorate_portal_brand_orb(fb, x, y, size, size);
 }
 
 fn visible_omnibox_slice(s: &str, cursor: usize, max_w: usize, px_size: u16) -> (&str, usize) {
@@ -8529,41 +8695,46 @@ fn nav_bar_layout(ox: usize, cw: usize) -> (usize, usize, usize, usize, usize) {
     (omni_x, omni_w, star_x, reader_x, linux_x)
 }
 
-fn draw_star_icon(fb: &mut Framebuffer, x: usize, y: usize, filled: bool, col: Color) {
-    const FILLED_STAR: [&str; 11] = [
-        ".....#.....",
-        ".....#.....",
-        "....###....",
-        "....###....",
-        "###########",
-        ".#########.",
-        "..#######..",
-        "..#######..",
-        ".####.####.",
-        ".##.....##.",
-        "#.........#",
-    ];
-    const OUTLINE_STAR: [&str; 11] = [
-        ".....#.....",
-        "....#.#....",
-        "....#.#....",
-        "...#...#...",
-        "####...####",
-        ".#.......#.",
-        "..#.....#..",
-        "..#..#..#..",
-        ".#..#.#..#.",
-        ".#.#...#.#.",
-        "#.........#",
-    ];
-    let mask = if filled { &FILLED_STAR } else { &OUTLINE_STAR };
-    for (ry, row) in mask.iter().enumerate() {
-        for (rx, b) in row.bytes().enumerate() {
-            if b == b'#' {
-                fb.put_pixel(x + rx, y + ry, col);
-            }
+/// Smooth analytical SDF bookmark star (`SfSymbolKind::StarOutline` when unstarred;
+/// pure-integer 10-vertex AA pentagram fill + `StarOutline` rim when bookmarked).
+fn draw_bookmark_star_aa(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    size: usize,
+    filled: bool,
+    col: Color,
+) {
+    let sz = size.max(10);
+    if filled {
+        // Exact Q14 `(cos, sin)` unit circle directions for `deg = -90 + i * 36` (`0..10`)
+        const STAR_DIRS_Q14: [(i64, i64); 10] = [
+            (0, -16384),
+            (9630, -13255),
+            (15582, -5063),
+            (15582, 5063),
+            (9630, 13255),
+            (0, 16384),
+            (-9630, 13255),
+            (-15582, 5063),
+            (-15582, -5063),
+            (-9630, -13255),
+        ];
+        let cx = (x as i64) * 16 + ((sz as i64) * 16) / 2;
+        let cy = (y as i64) * 16 + ((sz as i64) * 16 * 515 + 500) / 1000;
+        let r_out = ((sz as i64) * 16 * 395 + 500) / 1000;
+        let r_in = ((sz as i64) * 16 * 165 + 500) / 1000;
+        let mut pts = [(0i64, 0i64); 10];
+        for i in 0..10usize {
+            let r = if i % 2 == 0 { r_out } else { r_in };
+            let (ca, sa) = STAR_DIRS_Q14[i];
+            pts[i] = (cx + ((r * ca) >> 14), cy + ((r * sa) >> 14));
+        }
+        for i in 0..10usize {
+            fb.fill_triangle_aa((cx, cy), pts[i], pts[(i + 1) % 10], col, 246);
         }
     }
+    icons::draw_sf_symbol(fb, x, y, sz, icons::SfSymbolKind::StarOutline, col);
 }
 
 fn serialize_bookmarks(entries: &[BookmarkEntry]) -> String {
@@ -9454,7 +9625,7 @@ fn canonical_url(parsed: &ParsedUrl) -> String {
     }
 }
 
-/// Canonical Wave 1 (`v89.0.0`) status label for the non-VT-x native modern web engine.
+/// Canonical Wave 1 (`v90.0.0`) status label for the non-VT-x native modern web engine.
 pub const NATIVE_ENGINE_V81_READY_LABEL: &str =
     "Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)";
 
@@ -9491,14 +9662,14 @@ fn build_version_blocks(
     };
     let cfg = net::config();
     let mut blocks = alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome v89.0.0 (Native Engine v81 + Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC + TLS 1.3)")),
+        PageBlock::Heading(1, String::from("WMOS Chrome v90.0.0 (Native Engine v81 + Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC + TLS 1.3)")),
         PageBlock::Paragraph(String::from(i18n::tr(
             "Pure Rust #![no_std] Chrome-UI browser with nested Flex/Grid Q16.16 CSS solver, live <script> DOM + inline WebAssembly runtime, <canvas> WebGL-Q16 3D shader pipeline, WebRTC ICE/STUN/SRTP/DataChannel, and RFC 8446 TLS 1.3.",
             "纯 Rust #![no_std] Chrome 浏览器，原生内置嵌套 Flex/Grid Q16.16 排版求解器、实时 <script> DOM 与内联 WebAssembly 运行时、<canvas> WebGL-Q16 3D 着色管线、WebRTC ICE/STUN/SRTP/DataChannel 与 RFC 8446 TLS 1.3（零 VT-x 依赖）。"
         ))),
         PageBlock::Code(format!(
             "Web Engine:  {}\n\
-             HTML Engine: WMOS MiniHTML+CSS v89.0.0 (Flex/Grid/calc + Forms/POST/Remote IMG/WebGL-Q16)\n\
+             HTML Engine: WMOS MiniHTML+CSS v90.0.0 (Flex/Grid/calc + Forms/POST/Remote IMG/WebGL-Q16)\n\
              TLS Engine:  Native RFC 8446 TLS 1.3 (X25519, ChaCha20-Poly1305, AES-128-GCM, WebPKI RSA-2048/4096 + P-256 + Ed25519)\n\
              JS/Wasm:     {}\n\
              Display:     {}x{} ({})\n\
@@ -13746,7 +13917,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v89.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v90.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).
@@ -14597,7 +14768,7 @@ fn build_synthetic_rgba_png_4x4() -> Vec<u8> {
     out
 }
 
-/// Runs deterministic v89.0.0 Chrome-authentic renderer, RGBA PNG alpha, 2D HTML+CSS layout,
+/// Runs deterministic v90.0.0 Chrome-authentic renderer, RGBA PNG alpha, 2D HTML+CSS layout,
 /// inline form row, and address-bar TLS popover self-tests (zero network I/O, zero PIT sleeps).
 #[allow(dead_code)]
 pub fn browser_chrome_v77_selftest() -> bool {
@@ -14909,7 +15080,7 @@ fn build_synthetic_vp8l_webp_4x4() -> Vec<u8> {
     out
 }
 
-/// Runs deterministic v89.0.0 Chrome Browser self-tests (zero network I/O, zero PIT sleeps, pre-PIT safe):
+/// Runs deterministic v90.0.0 Chrome Browser self-tests (zero network I/O, zero PIT sleeps, pre-PIT safe):
 /// 1. Inline `<svg>` + `data:image/svg+xml` + embedded `VP8L` WebP image inside HTML,
 /// 2. GBK-encoded `<meta charset="gbk"><h1>中文门户</h1>` decoded via `render_http_payload`,
 /// 3. HTML5 `<video>` + `<audio>` `PageBlock::MediaEmbed` play/pause click toggle & offscreen render,
@@ -15126,7 +15297,7 @@ pub fn browser_v78_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 1 (v89.0.0): HTTP/1.1 Long-Tail (Redirects, Chunked, Deflate/Zlib, Brotli)
+// Wave 1 (v90.0.0): HTTP/1.1 Long-Tail (Redirects, Chunked, Deflate/Zlib, Brotli)
 // ============================================================================
 
 const MAX_HTTP_DECODE_BYTES: usize = 2 * 1024 * 1024;
@@ -15994,7 +16165,7 @@ pub fn decode_http_content_encoding(body: &[u8], encoding: &str) -> Result<Vec<u
 }
 
 // ============================================================================
-// Wave 1 (v89.0.0) Boot Self-Test
+// Wave 1 (v90.0.0) Boot Self-Test
 // ============================================================================
 
 struct BrBitWriter {
@@ -16029,7 +16200,7 @@ impl BrBitWriter {
     }
 }
 
-/// Comprehensive Wave 1 (`v89.0.0`) self-test covering:
+/// Comprehensive Wave 1 (`v90.0.0`) self-test covering:
 /// 1. Frame-sliced non-blocking `AsyncNavJob` progression and progress bar geometry
 /// 2. Multi-hop HTTP redirects (`301`/`302`/`303` POST->GET + loop guard), `chunked`, `deflate`/`zlib`, and Brotli (`br`)
 /// 3. Full RFC 6265 Cookie Jar (`Domain`, `Path`, `Secure`, `HttpOnly`, `Max-Age=0`, `SameSite`, cross-redirect continuity)
@@ -16326,4 +16497,252 @@ pub fn async_browser_liveweb_v84_selftest() -> bool {
         );
     }
     ok
+}
+
+#[allow(dead_code)]
+fn measure_chrome_icon_region(
+    fb: &Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    bg: Color,
+) -> (u64, usize, u32, usize) {
+    let luma = |c: Color| -> u32 {
+        (c.r as u32 * 77 + c.g as u32 * 150 + c.b as u32 * 29) >> 8
+    };
+    let mut hash = 0x9E37_79B9_7F4A_7C15u64;
+    let mut min_l = 255u32;
+    let mut max_l = 0u32;
+    let mut changed = 0usize;
+    let mut distinct: Vec<u16> = Vec::new();
+    let max_x = x.saturating_add(w).min(fb.width());
+    let max_y = y.saturating_add(h).min(fb.height());
+    for py in y..max_y {
+        for px in x..max_x {
+            let c = fb.get_pixel(px, py);
+            if c != bg {
+                changed += 1;
+            }
+            let l = luma(c);
+            min_l = min_l.min(l);
+            max_l = max_l.max(l);
+            let q = ((c.r >> 4) as u16) << 8 | ((c.g >> 4) as u16) << 4 | (c.b >> 4) as u16;
+            if distinct.len() < 64 && !distinct.contains(&q) {
+                distinct.push(q);
+            }
+            let delta = l.abs_diff(luma(bg));
+            let bucket = (delta / 20) as u64;
+            hash = hash.wrapping_mul(0xBF58_476D_1CE4_E5B9).wrapping_add(bucket + 1);
+        }
+    }
+    (hash, distinct.len(), max_l.saturating_sub(min_l), changed)
+}
+
+/// Deterministic self-test for WMOS v90.0.0 Chrome Browser SF Symbol & Portal Brand Emblem upgrade:
+/// verifies tab favicons (`LockShield` / `Globe` / `Sparkles`), toolbar icons (`ArrowRefresh`,
+/// `HomeOutline`, `StarOutline` unstarred & starred), omnibox `TLS 1.3 CA` `Padlock`, and the
+/// refined portal brand emblem on `https://wmos.test:18443/avatar.png` render cleanly without panics.
+#[allow(dead_code)]
+pub fn browser_icons_v90_selftest() -> bool {
+    let fw = 960usize;
+    let fh = 600usize;
+    let mut vram = alloc::vec![0u32; fw * fh];
+    let fb_info = crate::boot_info::FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: fw,
+        height: fh,
+        pitch: fw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(fb_info);
+    let win = Window {
+        x: 0,
+        y: 0,
+        w: fw,
+        h: fh,
+        title: "WMOS Chrome",
+        active: true,
+    };
+
+    // Build synthetic 36x36 cyan-blue portal orb matching `https://wmos.test:18443/avatar.png`
+    let orb_sz = 36usize;
+    let mut orb_px = Vec::with_capacity(orb_sz * orb_sz);
+    let mut orb_al = Vec::with_capacity(orb_sz * orb_sz);
+    for yy in 0..orb_sz {
+        let dy = (yy as isize) * 2 - (orb_sz as isize - 1);
+        for xx in 0..orb_sz {
+            let dx = (xx as isize) * 2 - (orb_sz as isize - 1);
+            let d2 = dx * dx + dy * dy;
+            if d2 <= 32 * 32 {
+                let r = (42 + (xx * 60) / orb_sz) as u8;
+                let g = (132 + (yy * 88) / orb_sz) as u8;
+                orb_px.push(Color::rgb(r, g, 248));
+                orb_al.push(255u8);
+            } else {
+                orb_px.push(Color::rgb(0, 0, 0));
+                orb_al.push(0u8);
+            }
+        }
+    }
+
+    let mut app = BrowserApp::new();
+    app.tabs.clear();
+    let mut t_https = BrowserTab::new_empty();
+    t_https.url = String::from("https://wmos.test:18443/secure.html");
+    t_https.title = String::from("WMOS Portal");
+    t_https.badge = UrlBadge::HttpsCa;
+    t_https.is_newtab = false;
+    t_https.blocks = alloc::vec![
+        PageBlock::Image {
+            w: orb_sz,
+            h: orb_sz,
+            pixels: orb_px,
+            alpha: Some(orb_al),
+            disp_w_hint: Some(orb_sz),
+            disp_h_hint: Some(orb_sz),
+            standalone_photo: false,
+            source: String::from("https://wmos.test:18443/avatar.png"),
+        },
+        PageBlock::Heading(1, String::from("WMOS Portal")),
+    ];
+
+    let mut t_http = BrowserTab::new_empty();
+    t_http.url = String::from("http://10.0.2.2:18080/welcome.html");
+    t_http.title = String::from("Welcome");
+    t_http.badge = UrlBadge::Http;
+    t_http.is_newtab = false;
+
+    let t_local = BrowserTab::new_empty();
+
+    app.tabs.push(t_https);
+    app.tabs.push(t_http);
+    app.tabs.push(t_local);
+    app.active_tab = 0;
+    app.omnibox_focused = false;
+    app.user_bookmarks.clear();
+    app.sync_omnibox_from_active();
+
+    let (ox, oy) = win.client_origin();
+    let cw = win.w.saturating_sub(BORDER_W * 2);
+    let nav_y = oy + TAB_BAR_H;
+    let omni_y = nav_y + 4;
+    let omni_h = 24usize;
+    let (omni_x, _, star_x, _, _) = nav_bar_layout(ox, cw);
+
+    // 1. Render under Light theme and verify favicons, toolbar icons, padlock, star & portal orb
+    let light_pal = color::Theme::Light.palette();
+    app.render(&mut fb, &win, light_pal);
+
+    // Exact tab geometry matching `render()` (3 unpinned tabs, no closed tabs)
+    let right_tools_w = 28usize + 10;
+    let avail_unpinned = cw.saturating_sub(36 + right_tools_w);
+    let tab_w = (avail_unpinned / 3).clamp(58, 166);
+    let ty = oy + 4;
+    let th = TAB_BAR_H - 4;
+    let fav_y = ty + (th.saturating_sub(12)) / 2;
+    let active_tab_bg = Color::rgb(255, 255, 255);
+    let inactive_tab_bg = Color::rgb(214, 219, 228);
+
+    let (h_https, d_https, s_https, c_https) =
+        measure_chrome_icon_region(&fb, ox + 6 + 8, fav_y, 12, 12, active_tab_bg);
+    let (h_http, d_http, s_http, c_http) =
+        measure_chrome_icon_region(&fb, ox + 6 + (tab_w + 4) + 8, fav_y, 12, 12, inactive_tab_bg);
+    let (h_local, d_local, s_local, c_local) =
+        measure_chrome_icon_region(&fb, ox + 6 + 2 * (tab_w + 4) + 8, fav_y, 12, 12, inactive_tab_bg);
+    let favicons_ok = c_https >= 18
+        && d_https >= 3
+        && s_https >= 40
+        && c_http >= 18
+        && d_http >= 3
+        && s_http >= 40
+        && c_local >= 14
+        && d_local >= 3
+        && s_local >= 40
+        && h_https != h_http
+        && h_http != h_local
+        && h_https != h_local;
+
+    // Toolbar Reload (`i = 2`) & Home (`i = 3`) SF Symbols
+    let nav_btn_bg = Color::rgb(240, 243, 248);
+    let rel_bx = ox + 32 + 2 * 24;
+    let home_bx = ox + 32 + 3 * 24;
+    let sym_y = nav_y + 4 + (24usize.saturating_sub(14)) / 2;
+    let (h_rel, d_rel, s_rel, c_rel) =
+        measure_chrome_icon_region(&fb, rel_bx + 4, sym_y, 14, 14, nav_btn_bg);
+    let (h_home, d_home, s_home, c_home) =
+        measure_chrome_icon_region(&fb, home_bx + 4, sym_y, 14, 14, nav_btn_bg);
+    let toolbar_ok = c_rel >= 20
+        && d_rel >= 3
+        && s_rel >= 50
+        && c_home >= 20
+        && d_home >= 3
+        && s_home >= 50
+        && h_rel != h_home;
+
+    // Omnibox `TLS 1.3 CA` Padlock (`14x14` inside 18px badge pill)
+    let (badge_bg, _) = UrlBadge::HttpsCa.colors(true);
+    let badge_y = omni_y + (omni_h.saturating_sub(18)) / 2;
+    let lock_x = omni_x + 7;
+    let lock_y = badge_y + 2;
+    let (_, d_lock, s_lock, c_lock) =
+        measure_chrome_icon_region(&fb, lock_x, lock_y, 14, 14, badge_bg);
+    let (_, _, _, c_shackle) = measure_chrome_icon_region(&fb, lock_x, lock_y + 2, 14, 4, badge_bg);
+    let (_, _, _, c_body) = measure_chrome_icon_region(&fb, lock_x, lock_y + 7, 14, 6, badge_bg);
+    let padlock_ok = c_lock >= 22 && d_lock >= 3 && s_lock >= 50 && c_shackle >= 4 && c_body >= 12;
+
+    // Bookmark star unstarred vs starred (strictly in-memory: never writes to disk)
+    let star_sym_x = star_x + (24usize.saturating_sub(14)) / 2;
+    let star_sym_y = omni_y + (omni_h.saturating_sub(14)) / 2;
+    let (h_star_off, d_star_off, s_star_off, c_star_off) =
+        measure_chrome_icon_region(&fb, star_sym_x, star_sym_y, 14, 14, nav_btn_bg);
+
+    // Portal brand orb (`https://wmos.test:18443/avatar.png`): verify white vector emblem pixels inside orb
+    let mut orb_white_px = 0usize;
+    if let Some(hit) = app.img_hit_regions.first() {
+        let cx0 = hit.x + hit.w / 4;
+        let cx1 = hit.x + (hit.w * 3) / 4;
+        let cy0 = hit.y + hit.h / 4;
+        let cy1 = hit.y + (hit.h * 3) / 4;
+        for py in cy0..cy1 {
+            for px in cx0..cx1 {
+                let c = fb.get_pixel(px, py);
+                if c.r >= 210 && c.g >= 210 && c.b >= 210 {
+                    orb_white_px += 1;
+                }
+            }
+        }
+    }
+    let portal_orb_ok = orb_white_px >= 24;
+
+    // 2. Toggle bookmark in-memory + switch to Dark theme and verify starred icon + newtab render
+    app.user_bookmarks.push(BookmarkEntry {
+        title: String::from("WMOS Portal"),
+        url: String::from("https://wmos.test:18443/secure.html"),
+    });
+    let dark_pal = color::Theme::Dark.palette();
+    app.render(&mut fb, &win, dark_pal);
+    let star_on_bg = Color::rgb(78, 58, 18);
+    let (h_star_on, d_star_on, s_star_on, c_star_on) =
+        measure_chrome_icon_region(&fb, star_sym_x, star_sym_y, 14, 14, star_on_bg);
+    let star_ok = c_star_off >= 14
+        && d_star_off >= 3
+        && s_star_off >= 40
+        && c_star_on >= 24
+        && d_star_on >= 3
+        && s_star_on >= 50
+        && h_star_off != h_star_on;
+
+    // Verify chrome://newtab tab renders medallion + quick tiles cleanly without panics
+    app.active_tab = 2;
+    app.sync_omnibox_from_active();
+    app.render(&mut fb, &win, dark_pal);
+
+    favicons_ok && toolbar_ok && padlock_ok && star_ok && portal_orb_ok
 }

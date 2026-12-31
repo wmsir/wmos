@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-WMOS v89.0.0 Official GNU GCC / G++ Cross-Compilation & Toolchain CLI
+WMOS v90.0.0 Official GNU GCC / G++ Cross-Compilation & Toolchain CLI
 (`tools/wmos_gnu_gcc_toolchain.py`).
 
 Pure Python 3 standard-library toolchain manager supporting `x86_64-wmos-musl`
@@ -42,7 +42,7 @@ import tempfile
 from typing import Dict, List, Optional, Sequence, Tuple
 
 
-TOOLCHAIN_VERSION = "89.0.0"
+TOOLCHAIN_VERSION = "90.0.0"
 
 CPP_SOURCE_EXTENSIONS = frozenset({".cpp", ".cc", ".cxx", ".c++"})
 
@@ -1279,7 +1279,7 @@ def run_self_test() -> bool:
         assert c_lang == "c" and c_std == "gnu11" and "-std=gnu11" in c_plan
 
         # 2c. -pthread C++20 std::thread/std::mutex and C11 pthread compile plans
-        assert TOOLCHAIN_VERSION == "89.0.0"
+        assert TOOLCHAIN_VERSION == "90.0.0"
         sample_pthread_cpp = tmp / "wmos_pthread_cpp20.cpp"
         sample_pthread_cpp.write_text(
             "#include <mutex>\n"

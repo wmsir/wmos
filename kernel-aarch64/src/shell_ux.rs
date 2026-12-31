@@ -1,4 +1,4 @@
-//! Wave 2 (`v89.0.0`) Native ARM64 Multi-Touch Gestures, Control Center, Spotlight Calculator,
+//! Wave 2 (`v90.0.0`) Native ARM64 Multi-Touch Gestures, Control Center, Spotlight Calculator,
 //! Notification Center & App Switcher Overlay Engine.
 //!
 //! 100% Stable Rust `#![no_std]` pure-integer Apple Liquid Glass overlay compositor with
@@ -25,7 +25,7 @@ use crate::ui::{
 };
 
 // ============================================================================
-// Locked Public Contract Types (`v89.0.0`)
+// Locked Public Contract Types (`v90.0.0`)
 // ============================================================================
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,7 +175,7 @@ pub const ARM64_APPS: [ArmAppMeta; ARM64_APP_COUNT] = [
 
 pub const ARM64_VFS_CATALOG: [(&str, &str); 8] = [
     ("/etc/hostname", "Host Identity Configuration"),
-    ("/etc/os-release", "WMOS v89.0.0 Release Info"),
+    ("/etc/os-release", "WMOS v90.0.0 Release Info"),
     ("/home/wmos/README.txt", "ARM64 Quickstart Guide"),
     ("/home/wmos/Documents/notes.txt", "User Notes Document"),
     ("/proc/version", "Live ARM64 Kernel Version"),
@@ -2712,7 +2712,7 @@ fn draw_switcher_card(
     }
 }
 
-/// Renders one of the 10 ARM64 application icons at arbitrary square size.
+/// Renders one of the 10 ARM64 application icons at arbitrary square size using the v90 G2 engine.
 fn draw_arm_app_icon(
     fb: &mut [u32],
     stride: usize,
@@ -2723,15 +2723,15 @@ fn draw_arm_app_icon(
     app_id: usize,
 ) {
     match app_id % ARM64_APP_COUNT {
-        0 => icons::draw_icon_finder(fb, stride, eff_h, x, y, size),
-        1 => icons::draw_icon_terminal(fb, stride, eff_h, x, y, size),
+        0 => ui::draw_arm64_icon_finder(fb, stride, eff_h, x, y, size),
+        1 => ui::draw_arm64_icon_terminal(fb, stride, eff_h, x, y, size),
         2 => icons::draw_icon_files(fb, stride, eff_h, x, y, size),
-        3 => icons::draw_icon_activity(fb, stride, eff_h, x, y, size),
+        3 => ui::draw_arm64_icon_monitor(fb, stride, eff_h, x, y, size),
         4 => icons::draw_icon_editor(fb, stride, eff_h, x, y, size),
-        5 => icons::draw_icon_safari(fb, stride, eff_h, x, y, size),
+        5 => ui::draw_arm64_icon_safari(fb, stride, eff_h, x, y, size),
         6 => {
-            // Music app squircle: vibrant rose-crimson gradient + note emblem
-            icons::fill_squircle_apple_base_slice(fb, stride, eff_h, x, y, size, 0xFB7185, 0xE11D48, 86, 36);
+            // Music app G2 squircle: vibrant rose-crimson gradient + note emblem
+            ui::fill_g2_squircle_base_slice(fb, stride, eff_h, x, y, size, 0xFB7185, 0xE11D48, 64, 36);
             let cx = ((x + size / 2) as i64) * 16;
             let cy = ((y + size / 2) as i64) * 16;
             fill_circle_aa_slice(fb, stride, eff_h, cx - 32, cy + 44, 34, 0xFFFFFF, 245);
@@ -2739,16 +2739,16 @@ fn draw_arm_app_icon(
             draw_aa_line_slice(fb, stride, eff_h, cx - 8, cy - 48, cx + 44, cy - 34, 16, 0xFFFFFF, 245);
         }
         7 => {
-            // Calculator app squircle: graphite glass + orange equals pill
-            icons::fill_squircle_apple_base_slice(fb, stride, eff_h, x, y, size, 0x334155, 0x0F172A, 78, 30);
+            // Calculator app G2 squircle: graphite glass + orange equals pill
+            ui::fill_g2_squircle_base_slice(fb, stride, eff_h, x, y, size, 0x334155, 0x0F172A, 62, 40);
             let bx = x + size / 4;
             let by = y + size / 4;
             let bw = (size / 2).max(6);
             fill_rounded_rect_slice(fb, stride, eff_h, bx, by, bw, 3.max(size / 6), 2, 0x94A3B8, 220);
             fill_rounded_rect_slice(fb, stride, eff_h, bx, y + (size * 58) / 100, bw, 3.max(size / 5), 2, 0xF97316, 245);
         }
-        8 => icons::draw_icon_photos(fb, stride, eff_h, x, y, size),
-        _ => icons::draw_icon_settings(fb, stride, eff_h, x, y, size),
+        8 => ui::draw_arm64_icon_photos(fb, stride, eff_h, x, y, size),
+        _ => ui::draw_arm64_icon_settings(fb, stride, eff_h, x, y, size),
     }
 }
 
@@ -2828,7 +2828,7 @@ fn draw_speaker_glyph(
 }
 
 // ============================================================================
-// Wave 2 (`v89.0.0`) End-to-End Self-Test
+// Wave 2 (`v90.0.0`) End-to-End Self-Test
 // ============================================================================
 
 pub fn shell_ux_v75_selftest() -> bool {
@@ -2943,7 +2943,7 @@ pub fn shell_ux_v75_selftest() -> bool {
     ux.set_spotlight_query("(24+16)*3");
 
     ux.push_notification("Wi-Fi", "Connected to WMOS-5G");
-    ux.push_notification("System", "ARM64 v89.0.0 ready");
+    ux.push_notification("System", "ARM64 v90.0.0 ready");
     if ux.notifications.len() != 2 {
         return false;
     }

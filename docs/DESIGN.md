@@ -1658,12 +1658,23 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - `apps.rs` 新增 `EditorLang::Cpp`（`.cpp`/`.cc`/`.cxx`/`.hpp`/`.hh`/`.hxx`/`.C` C++20 语法高亮）、Xcode 风格 `▶ Run F5` 实时 GNU `gcc`/`g++` 编译运行栏、底部 `CodeBuildConsole` 输出抽屉及 `parse_gcc_diagnostic_line` 报错行号高亮跳转（新增 `code_studio_v89_selftest()` 与聚合自检 `h38_v89`）。
   - `desktop.rs` 新增 `tidy_wide_macos_stage` 与 `1280×800` Chrome 标准尺寸 `(118, 34, 830, 684)`，彻底清除 `boot-preview` 竖向缝隙及 `chrome-preview` 底部背景窗口微露；`build-gnu-gcc.sh` 与宿主机工具链 CLI 新增 `--pthread` 支持并预置宿主机冒烟通过的 `/opt/gcc/examples/pthread_c11.c` 与 `/opt/gcc/examples/pthread_cpp20.cpp`。
 
+### 5.92 对标苹果 macOS Sequoia / iOS 18 / iPadOS 18 旗舰级双架构 UI 图标与 SF Symbols 精修（`v90.0.0`）
+
+- **`x86_64` G2 连续超椭圆图标引擎、15 款核心应用重绘与 22 枚统一 SF Symbols 库（[kernel/src/gfx/icons.rs](../kernel/src/gfx/icons.rs)）**：
+  - 全面采用纯整数 Q12 连续 G2 超椭圆 SDF（$|x/a|^{9/2} + |y/b|^{9/2} \le 1$）、底部柔和接触阴影与 `1px` 顶部高光内描边；重绘全部 15 款核心应用与桌面图标：柔化 Finder 三次 Hermite S 形分割、移除 Notes 过时铅笔改为 Sequoia 暖金顶栏横线纸、去掉 Terminal 粗白内框改为深石墨金属倒角+纯白 `>_`、Settings 升级 12 齿双层金属齿轮、Home 升级 3 层半透琥珀叠加屋顶、Calculator 放大圆键与橙色宽胶囊 `=`、Chrome 柔和珍珠灰底与 4×4 SSAA 三色环、Photos 正片叠底半透花瓣、App Store 立体交叉阴影 `A`、Messages 圆润气泡尾、桌面拉丝铝 Macintosh HD 机身、独立 `draw_dock_trash_icon` Sequoia 磨砂玻璃锥形废纸篓与高留白柔化替身角标。
+  - 将 `draw_wmos_emblem` (``) 升级为 8 位平滑抗锯齿掩码，`draw_battery_icon_aa` 增加外壳与绿条间 `1.5–2px` 空气间隙与圆润正极凸点；导出 22 枚统一矢量 `SfSymbolKind` + `draw_sf_symbol`（新增 `icons_v90_selftest()`）。
+- **macOS / iPadOS HIG 标准 Dock 排序与废纸篓、控制中心胶囊滑块、灵动岛与媒体播放器精修（[kernel/src/gfx/plugin.rs](../kernel/src/gfx/plugin.rs)、[kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs)、[kernel/src/gfx/player.rs](../kernel/src/gfx/player.rs)）**：
+  - 对齐苹果 HIG Dock 布局：`DOCK_APP_ORDER` 将 **Finder（访达）置左首位**，13 款核心应用居中，半透明玻璃分隔线后最右侧新增 **Sequoia 磨砂玻璃废纸篓**（点击直达 `.Trash`）；重绘 Sequoia 球面高光暗边红绿灯与顶栏居中 `` / 宽松 `中` 胶囊；精修 iOS 18 纯黑灵动岛深蓝宝石镜片；升级控制中心全部 6 枚磁贴高对比 SF Symbols、`22px` Sequoia 胶囊内嵌图标滑块及全部底部快捷按钮图标；媒体播放器 `投送` 替换为空中投送 `AirPlay` 符号并精修 `||`/`▶`/`SpeakerWave`（新增 `dock_cc_icons_v90_selftest()`、`desktop_ui_icons_v90_selftest()`）。
+- **Kiosk 全量分级 SF Symbols、Chrome 工具栏/Favicon 精修与 ARM64 4× 超采样图标追平（[kernel/src/gfx/kiosk.rs](../kernel/src/gfx/kiosk.rs)、[kernel/src/gfx/browser.rs](../kernel/src/gfx/browser.rs)、[kernel-aarch64/src/ui.rs](../kernel-aarch64/src/ui.rs)、[kernel-aarch64/src/apps_ui.rs](../kernel-aarch64/src/apps_ui.rs)、[kernel-aarch64/src/shell_ux.rs](../kernel-aarch64/src/shell_ux.rs)）**：
+  - 彻底清除 `kiosk.rs` 全部纯色圆点占位，全量替换为带顶部高光的苹果圆角徽标 + 分级 SF Symbols（`LockShield`/`CubeTransparent`/`ArrowRefresh`/`CpuChip`/`ClockDial`/`Globe`/`NetworkNodes`/`AntennaWaves`/`HeartEcg`/`Sliders`，新增 `kiosk_icons_v90_selftest()`）；`browser.rs` 升级标签页 Favicon、`14px` 挂锁、`ArrowRefresh`/`HomeOutline`/`StarOutline` 与门户徽标高光修饰（新增 `browser_icons_v90_selftest()` 与 `h39_v90` 聚合自检）。
+  - `kernel-aarch64` 落地 `i128` 纯整数 G2 超椭圆 SDF + 4×4 超采样抗锯齿引擎，全量重绘 6 款 Dock 图标（Finder S 曲线、Safari 45° 四面红白指南针、Photos 正片叠底、无白框 Terminal、Monitor、12 齿 Settings）并在分隔线后新增磨砂玻璃废纸篓，同步升级 16×16 超采样 ``、留白电池、CPU 芯片图标与 4 枚 SF Symbol 遥测胶囊（新增 `[wmos-arm64] icons_v90` 自检）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
-- **CI 与自动发布工作流（`v89.0.0`，[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 同时编译 `x86_64-unknown-none` 与 `aarch64-unknown-none` 双架构内核、签名版 `dist/WMOS-Launcher.apk`、全部 Ring-3 ELF（含 `dist/exec_gcc_test.elf`）、静态纯 `x86-64-v1` GNU GCC/G++ 13.3.0 工具链磁盘（命中 `v2` 缓存并打包 C11/C++20/多线程样例）与多格式镜像，运行 **10 阶段** `./scripts/verify-qemu.sh`（`[1/10]`–`[10/10]`），并在 `v*` 标签自动发布 **`22` 项** GitHub Release 资产：
+- **CI 与自动发布工作流（`v90.0.0`，[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
+  - 在 `ubuntu-latest` 同时编译 `x86_64-unknown-none` 与 `aarch64-unknown-none` 双架构内核、签名版 `dist/WMOS-Launcher.apk`、全部 Ring-3 ELF（含 `dist/exec_gcc_test.elf`）、静态纯 `x86-64-v1` GNU GCC/G++ 13.3.0 工具链磁盘（命中 `v2` 缓存并打包 C11/C++20/多线程样例）与多格式镜像，运行 **10 阶段** `./scripts/verify-qemu.sh`（`[1/10]`–`[10/10]`，同步校验 `h39_v90` 与 `[wmos-arm64] icons_v90`），并在 `v*` 标签自动发布 **`22` 项** GitHub Release 资产：
     - 磁盘与引导镜像（9 项）：`dist/wmos.iso`、`dist/wmos.img`、`dist/wmos.qcow2`、`dist/wmos.vmdk`、`dist/wmos.vhd`、`dist/wmos-arm64.img`、`dist/wmos-arm64.iso`、`dist/wmos-gnu-gcc.img`（含 `gcc` + `g++` C++20 + `pthread` 样例）、`dist/wmos-gnu-gcc-toolchain.tar.gz`。
     - 原生 ARM64 与移动端/装机套件（6 项）：`dist/WMOS-Launcher.apk`、`dist/wmos-aarch64.bin`、`dist/wmos-aarch64-avf.tar.gz`、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz`、`dist/wmos_flash_usb.ps1`。
     - 校验清单与实机渲染截图（7 项）：`dist/SHA256SUMS.txt`、`dist/boot-preview.png`、`dist/chrome-preview.png`、`dist/ipados-preview.png`、`dist/ios-preview.png`、`dist/kiosk-preview.png`、`dist/arm64-preview.png`。

@@ -323,7 +323,7 @@ pub fn editor_v70_selftest_status() -> (bool, bool) {
 }
 
 // ============================================================================
-// Wave 2 (`v89.0.0`) Stateful App Engines (Pure-Integer, Zero-Float, `#![no_std]`)
+// Wave 2 (`v90.0.0`) Stateful App Engines (Pure-Integer, Zero-Float, `#![no_std]`)
 // ============================================================================
 
 #[inline]
@@ -2029,8 +2029,8 @@ fn draw_wallpaper(c: &mut Canvas<'_>, form: ArmFormFactor) {
 }
 
 fn draw_icon_calculator(c: &mut Canvas<'_>, x: usize, y: usize, size: usize) {
-    crate::icons::fill_squircle_apple_base_slice(
-        c.fb, c.stride, c.h, x, y, size, 0x334155, 0x1E293B, 72, 24,
+    crate::ui::fill_g2_squircle_base_slice(
+        c.fb, c.stride, c.h, x, y, size, 0x334155, 0x1E293B, 64, 42,
     );
     let pad = (size * 18 / 100).max(2);
     let inner = size.saturating_sub(pad * 2);
@@ -2055,8 +2055,8 @@ fn draw_icon_calculator(c: &mut Canvas<'_>, x: usize, y: usize, size: usize) {
 }
 
 fn draw_icon_calendar(c: &mut Canvas<'_>, x: usize, y: usize, size: usize) {
-    crate::icons::fill_squircle_apple_base_slice(
-        c.fb, c.stride, c.h, x, y, size, 0xFFFFFF, 0xE2E8F0, 96, 30,
+    crate::ui::fill_g2_squircle_base_slice(
+        c.fb, c.stride, c.h, x, y, size, 0xFFFFFF, 0xE2E8F0, 58, 32,
     );
     let rad = ((size * 24) / 100).max(5).min(size / 2);
     let hdr_h = (size * 34 / 100).max(4);
@@ -2084,8 +2084,8 @@ fn draw_icon_calendar(c: &mut Canvas<'_>, x: usize, y: usize, size: usize) {
 }
 
 fn draw_icon_notes(c: &mut Canvas<'_>, x: usize, y: usize, size: usize) {
-    crate::icons::fill_squircle_apple_base_slice(
-        c.fb, c.stride, c.h, x, y, size, 0xFFFBEB, 0xF1F5F9, 92, 28,
+    crate::ui::fill_g2_squircle_base_slice(
+        c.fb, c.stride, c.h, x, y, size, 0xFFFBEB, 0xF1F5F9, 58, 32,
     );
     let rad = ((size * 24) / 100).max(5).min(size / 2);
     let hdr_h = (size * 30 / 100).max(4);
@@ -2107,8 +2107,8 @@ fn draw_icon_notes(c: &mut Canvas<'_>, x: usize, y: usize, size: usize) {
 }
 
 fn draw_icon_music(c: &mut Canvas<'_>, x: usize, y: usize, size: usize) {
-    crate::icons::fill_squircle_apple_base_slice(
-        c.fb, c.stride, c.h, x, y, size, 0xFB5C74, 0xE11D48, 92, 32,
+    crate::ui::fill_g2_squircle_base_slice(
+        c.fb, c.stride, c.h, x, y, size, 0xFB5C74, 0xE11D48, 64, 36,
     );
     let s_q4 = (size as i64) * 16;
     let ox_q4 = (x as i64) * 16;
@@ -2129,7 +2129,7 @@ fn draw_icon_music(c: &mut Canvas<'_>, x: usize, y: usize, size: usize) {
     c.fill_circle_aa(x2 - nr_q4 / 2, yb2, nr_q4, 0xFFFFFF, 255);
 }
 
-/// Dispatches unified Apple `n=4` squircle app icons directly to `crate::icons` + v75 suite glyphs.
+/// Dispatches unified Apple G2 superellipse squircle app icons to the v90 supersampled engine in `crate::ui`.
 fn draw_app_icon(
     c: &mut Canvas<'_>,
     x: usize,
@@ -2139,30 +2139,30 @@ fn draw_app_icon(
     active: bool,
 ) {
     match app {
-        ArmActiveApp::Overview => crate::icons::draw_icon_finder(c.fb, c.stride, c.h, x, y, size),
-        ArmActiveApp::Terminal => crate::icons::draw_icon_terminal(c.fb, c.stride, c.h, x, y, size),
+        ArmActiveApp::Overview => crate::ui::draw_arm64_icon_finder(c.fb, c.stride, c.h, x, y, size),
+        ArmActiveApp::Terminal => crate::ui::draw_arm64_icon_terminal(c.fb, c.stride, c.h, x, y, size),
         ArmActiveApp::Files => crate::icons::draw_icon_files(c.fb, c.stride, c.h, x, y, size),
-        ArmActiveApp::SystemMonitor => crate::icons::draw_icon_activity(c.fb, c.stride, c.h, x, y, size),
+        ArmActiveApp::SystemMonitor => crate::ui::draw_arm64_icon_monitor(c.fb, c.stride, c.h, x, y, size),
         ArmActiveApp::TextEditor => crate::icons::draw_icon_editor(c.fb, c.stride, c.h, x, y, size),
         ArmActiveApp::Calculator => draw_icon_calculator(c, x, y, size),
         ArmActiveApp::Calendar => draw_icon_calendar(c, x, y, size),
         ArmActiveApp::Notes => draw_icon_notes(c, x, y, size),
-        ArmActiveApp::Settings => crate::icons::draw_icon_settings(c.fb, c.stride, c.h, x, y, size),
-        ArmActiveApp::Browser => crate::icons::draw_icon_safari(c.fb, c.stride, c.h, x, y, size),
+        ArmActiveApp::Settings => crate::ui::draw_arm64_icon_settings(c.fb, c.stride, c.h, x, y, size),
+        ArmActiveApp::Browser => crate::ui::draw_arm64_icon_safari(c.fb, c.stride, c.h, x, y, size),
         ArmActiveApp::MediaPlayer => draw_icon_music(c, x, y, size),
     }
     if active {
-        crate::icons::stroke_squircle_apple_rim_slice(c.fb, c.stride, c.h, x, y, size, 108, 36);
+        crate::ui::stroke_g2_squircle_rim_slice(c.fb, c.stride, c.h, x, y, size, 96, 36);
     }
 }
 
-/// Dispatches iOS SpringBoard consumer icons (Calculator, Calendar, Notes, Settings) to `crate::icons`.
+/// Dispatches iOS SpringBoard consumer icons (Calculator, Calendar, Notes, Settings) using v90 G2 icons.
 fn draw_springboard_icon(c: &mut Canvas<'_>, x: usize, y: usize, size: usize, kind: usize) {
     match kind {
         0 => draw_icon_calculator(c, x, y, size),
         1 => draw_icon_calendar(c, x, y, size),
         2 => draw_icon_notes(c, x, y, size),
-        _ => crate::icons::draw_icon_settings(c.fb, c.stride, c.h, x, y, size),
+        _ => crate::ui::draw_arm64_icon_settings(c.fb, c.stride, c.h, x, y, size),
     }
 }
 
@@ -3144,7 +3144,7 @@ fn draw_editor_pane(
 }
 
 // ============================================================================
-// Wave 2 (`v89.0.0`) 6 New Apple Liquid Glass App Renderers
+// Wave 2 (`v90.0.0`) 6 New Apple Liquid Glass App Renderers
 // ============================================================================
 
 fn draw_calculator_pane(
@@ -4940,7 +4940,7 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     c.blend_rect(0, bar_h.saturating_sub(1), w, 1, pal.divider_col, pal.divider_alpha.saturating_add(6));
 
     if bar_h >= 20 {
-        crate::icons::draw_apple_logo_slice(
+        crate::ui::draw_apple_glyph_slice(
             c.fb,
             c.stride,
             c.h,
@@ -4966,23 +4966,39 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let mut right_txt = FixedBuf::<32>::new();
     let _ = write!(right_txt, "EL{} {}MHz \u{00B7} {}", view.el, view.timer_mhz, up_s.as_str());
     let rw = text_width(right_txt.as_str());
-    if w > rw + 62 {
-        let rx = w - rw - 52;
+    if w > rw + 66 {
+        let rx = w - rw - 55;
         c.draw_text_shadow_clipped(rx, left_y, rw + 4, right_txt.as_str(), pal.fg_primary, false, bar_sh);
         crate::icons::draw_wifi_icon_slice(
             c.fb,
             c.stride,
             c.h,
-            w - 44,
+            w - 47,
             bar_h.saturating_sub(10) / 2,
             pal.fg_primary,
             view.virtio_net_mac.is_some(),
         );
-        crate::icons::draw_battery_icon_slice(c.fb, c.stride, c.h, w - 25, bar_h.saturating_sub(9) / 2, 86);
-    } else if w > rw + 40 {
-        let rx = w - rw - 32;
+        crate::ui::draw_arm64_battery_glyph_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            w - 28,
+            bar_h.saturating_sub(10) / 2,
+            86,
+            pal.is_light,
+        );
+    } else if w > rw + 44 {
+        let rx = w - rw - 35;
         c.draw_text_shadow_clipped(rx, left_y, rw + 4, right_txt.as_str(), pal.fg_primary, false, bar_sh);
-        crate::icons::draw_battery_icon_slice(c.fb, c.stride, c.h, w - 25, bar_h.saturating_sub(9) / 2, 86);
+        crate::ui::draw_arm64_battery_glyph_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            w - 28,
+            bar_h.saturating_sub(10) / 2,
+            86,
+            pal.is_light,
+        );
     }
 
     // 2. Floating Dock Geometry (reserve space at bottom)
@@ -5187,7 +5203,7 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         }
     }
 
-    // 4. Floating Bottom Liquid Glass Dock (11 `n=4` squircle icons + soft 4px circular active dot)
+    // 4. Floating Bottom Liquid Glass Dock (G2 squircle app icons + Sequoia Trash divider on Desktop)
     let compact_dock_apps: [ArmActiveApp; 5] = [
         ArmActiveApp::Overview,
         ArmActiveApp::Terminal,
@@ -5210,18 +5226,24 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     } else {
         &compact_dock_apps
     };
+    let show_trash = w >= 480;
+    let extra_trash_slots = if show_trash { 1usize } else { 0usize };
+    let div_extra_w = if show_trash { 14usize } else { 0usize };
+    let total_slots = apps.len() + extra_trash_slots;
     let max_dock_w = w.saturating_sub(12);
-    let per_slot = max_dock_w.saturating_sub(24) / apps.len().max(1);
+    let per_slot = max_dock_w.saturating_sub(24 + div_extra_w) / total_slots.max(1);
     let icon_sz = dock_h
         .saturating_sub(14)
         .min(per_slot.saturating_sub(3))
         .clamp(14, 34);
-    let icon_gap = if max_dock_w > apps.len() * icon_sz + 24 && apps.len() > 1 {
-        ((max_dock_w - apps.len() * icon_sz - 24) / (apps.len() - 1)).clamp(3, 10)
+    let icon_gap = if max_dock_w > total_slots * icon_sz + 24 + div_extra_w && total_slots > 1 {
+        ((max_dock_w - total_slots * icon_sz - 24 - div_extra_w) / (total_slots - 1)).clamp(3, 10)
     } else {
         3
     };
-    let dock_w = (apps.len() * icon_sz + (apps.len().saturating_sub(1)) * icon_gap + 24).min(max_dock_w);
+    let main_w = apps.len() * icon_sz + (apps.len().saturating_sub(1)) * icon_gap;
+    let content_w = main_w + if show_trash { div_extra_w + icon_sz } else { 0 };
+    let dock_w = (content_w + 24).min(max_dock_w);
     let dock_x = w.saturating_sub(dock_w) / 2;
     let dock_r = (dock_h / 3).clamp(10, 18);
 
@@ -5229,8 +5251,7 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
         c.draw_outer_shadow(dock_x, dock_y, dock_w, dock_h, dock_r, false, 8, 4, 82);
         c.draw_glass_panel(dock_x, dock_y, dock_w, dock_h, dock_r, pal.dock_tint, pal.dock_alpha, true, pal.border_alpha);
 
-        let total_icons_w = apps.len() * icon_sz + (apps.len().saturating_sub(1)) * icon_gap;
-        let ix0 = dock_x + dock_w.saturating_sub(total_icons_w) / 2;
+        let ix0 = dock_x + dock_w.saturating_sub(content_w) / 2;
         let iy = dock_y + (dock_h.saturating_sub(icon_sz + 8)) / 2;
         let dot_cy_q4 = ((dock_y + dock_h.saturating_sub(6)) as i64) * 16 + 8;
         for (i, &app) in apps.iter().enumerate() {
@@ -5242,6 +5263,13 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
                 crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 42, pal.dot_col, pal.dot_col, pal.dot_col, 56);
                 crate::icons::fill_circle_shaded_slice(c.fb, c.stride, c.h, cx_q4, dot_cy_q4, 30, pal.dot_col, pal.dot_col, pal.fg_secondary, 238);
             }
+        }
+        if show_trash {
+            let div_x = ix0 + main_w + 6;
+            c.blend_rect(div_x, iy + 4, 1, icon_sz.saturating_sub(8), pal.divider_col, 72);
+            c.blend_rect(div_x + 1, iy + 4, 1, icon_sz.saturating_sub(8), 0x020612, 42);
+            let trash_x = ix0 + main_w + div_extra_w;
+            crate::ui::draw_arm64_icon_trash(c.fb, c.stride, c.h, trash_x, iy, icon_sz);
         }
     }
 }
@@ -5270,13 +5298,13 @@ fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
     let _ = write!(left_s, "{} \u{00B7} iPadOS {}", up_s.as_str(), view.version);
     c.draw_text_shadow_clipped(12, bar_h.saturating_sub(8) / 2, w / 2, left_s.as_str(), pal.fg_primary, true, bar_sh);
 
-    if w > 140 {
+    if w > 144 {
         let net_up = view.virtio_net_mac.is_some();
         crate::icons::draw_signal_bars_slice(
             c.fb,
             c.stride,
             c.h,
-            w - 60,
+            w - 63,
             bar_h.saturating_sub(9) / 2,
             if net_up { 4 } else { 1 },
         );
@@ -5284,23 +5312,39 @@ fn render_tablet_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
             c.fb,
             c.stride,
             c.h,
-            w - 43,
+            w - 46,
             bar_h.saturating_sub(10) / 2,
             pal.fg_primary,
             net_up,
         );
-        crate::icons::draw_battery_icon_slice(c.fb, c.stride, c.h, w - 26, bar_h.saturating_sub(9) / 2, 86);
-    } else if w > 120 {
+        crate::ui::draw_arm64_battery_glyph_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            w - 29,
+            bar_h.saturating_sub(10) / 2,
+            86,
+            pal.is_light,
+        );
+    } else if w > 124 {
         let net_up = view.virtio_net_mac.is_some();
         crate::icons::draw_signal_bars_slice(
             c.fb,
             c.stride,
             c.h,
-            w - 44,
+            w - 47,
             bar_h.saturating_sub(9) / 2,
             if net_up { 4 } else { 1 },
         );
-        crate::icons::draw_battery_icon_slice(c.fb, c.stride, c.h, w - 26, bar_h.saturating_sub(9) / 2, 86);
+        crate::ui::draw_arm64_battery_glyph_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            w - 29,
+            bar_h.saturating_sub(10) / 2,
+            86,
+            pal.is_light,
+        );
     }
 
     // 2. iPadOS Split View Workspace: borderless concentric frosted panes + multitasking pills
@@ -5586,14 +5630,15 @@ fn render_phone_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
             0xF8FAFC,
         );
     }
-    if sx + sw > island_x + island_w + pad + 20 {
-        crate::icons::draw_battery_icon_slice(
+    if sx + sw > island_x + island_w + pad + 23 {
+        crate::ui::draw_arm64_battery_glyph_slice(
             c.fb,
             c.stride,
             c.h,
-            sx + sw - pad - 18,
-            status_y + island_h.saturating_sub(9) / 2,
+            sx + sw - pad - 21,
+            status_y + island_h.saturating_sub(10) / 2,
             86,
+            false,
         );
     }
 
@@ -6073,13 +6118,13 @@ pub fn apps_ui_selftest() -> bool {
     EDITOR_SELFTEST_RENDER_OK.store(false, Ordering::Relaxed);
 
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v89.0.0)",
+        "[wmos-arm64] boot ok (v90.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v89.0.0",
+        version: "v90.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -6270,7 +6315,7 @@ pub fn verify_rounded_corner_clip_selftest() -> bool {
 
     let lines: [&str; 2] = ["[wmos-arm64] clip check", "ready"];
     let view = ArmShellView {
-        version: "v89.0.0",
+        version: "v90.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::TextEditor,
         el: 1,
@@ -6337,7 +6382,7 @@ pub fn verify_rounded_corner_clip_selftest() -> bool {
 pub fn verify_glass_themes_selftest() -> bool {
     let lines: [&str; 2] = ["[wmos-arm64] theme check", "Liquid Glass v73"];
     let view = ArmShellView {
-        version: "v89.0.0",
+        version: "v90.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -6383,7 +6428,7 @@ pub fn verify_glass_themes_selftest() -> bool {
     restored && hashes[0] != hashes[1] && hashes[1] != hashes[2] && hashes[0] != hashes[2]
 }
 
-/// Wave 2 (`v89.0.0`) Self-Test: verifies all 6 new interactive Apple Liquid Glass apps
+/// Wave 2 (`v90.0.0`) Self-Test: verifies all 6 new interactive Apple Liquid Glass apps
 /// (`Calculator`, `Calendar`, `Notes`, `Settings`, `Browser`, `MediaPlayer`) across logic APIs
 /// and multi-form-factor rendering on static `.bss` `SELFTEST_FB` (`320x240`), asserting non-zero
 /// luminance variance, distinct rendered frames, rounded-corner clipping, and zero panics.
@@ -6444,12 +6489,12 @@ pub fn apps_v75_selftest() -> bool {
 
     // 6. Render ALL 6 new apps onto static `SELFTEST_FB` (`320x240`) & check pixel stats + uniqueness
     let lines: [&str; 3] = [
-        "[wmos-arm64] boot ok (v89.0.0)",
+        "[wmos-arm64] boot ok (v90.0.0)",
         "[wmos-arm64] 10-app Liquid Glass suite ready",
         "wmos-arm64> apps_v75_selftest",
     ];
     let mut view = ArmShellView {
-        version: "v89.0.0",
+        version: "v90.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Calculator,
         el: 1,
@@ -6554,7 +6599,7 @@ pub fn apps_v75_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 3 (`v89.0.0`) Dual-Arch 24-App Commercial Suite Integration (`wmos-core`)
+// Wave 3 (`v90.0.0`) Dual-Arch 24-App Commercial Suite Integration (`wmos-core`)
 // ============================================================================
 
 static UNIFIED_SUITE_LOCK: AtomicBool = AtomicBool::new(false);
@@ -6852,7 +6897,7 @@ pub fn render_unified_app_scene(
     render_unified_app_scene_canvas(&mut canvas, rect, app, form);
 }
 
-/// Wave 3 (`v89.0.0`) Self-Test: verifies `wmos_core::unified_suite::unified_suite_core_selftest()`,
+/// Wave 3 (`v90.0.0`) Self-Test: verifies `wmos_core::unified_suite::unified_suite_core_selftest()`,
 /// dispatches live interactive commands across Mail, HomeIoT, Chat, and AppStore, and rasterizes
 /// all 24 `UnifiedAppId::ALL` apps across Desktop, Tablet, and Phone into `SELFTEST_FB` (`320x240`),
 /// verifying non-zero distinct rendered pixel checksums for every app and form factor.
@@ -6937,7 +6982,7 @@ pub fn unified_24apps_v83_selftest() -> bool {
     // then restore `None` so default Overview / legacy `ArmActiveApp` rendering is untouched.
     let lines: [&str; 2] = ["[wmos-arm64] unified 24-app suite ok", "ready"];
     let view = ArmShellView {
-        version: "v89.0.0",
+        version: "v90.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,

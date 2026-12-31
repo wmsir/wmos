@@ -27,12 +27,12 @@ fn read_dock_feedback() -> (Option<usize>, Option<usize>, u8) {
     let b = DOCK_BOUNCE_IDX.load(Ordering::Relaxed);
     let phase = DOCK_BOUNCE_PHASE.load(Ordering::Relaxed).min(5);
     (
-        if (p as usize) < APP_COUNT {
+        if (p as usize) < DOCK_SLOT_COUNT {
             Some(p as usize)
         } else {
             None
         },
-        if (b as usize) < APP_COUNT {
+        if (b as usize) < DOCK_SLOT_COUNT {
             Some(b as usize)
         } else {
             None
@@ -270,6 +270,7 @@ pub enum ChromeHit {
     ThemeCycle,
     UiCycle,
     DockOrTab(usize),
+    DockTrash,
     HomeIndicator,
     DynamicIslandToggle,
     DynamicIslandPlayPause,
@@ -325,7 +326,26 @@ pub struct ClassicPlugin;
 pub struct TerminalPlugin;
 pub struct KioskPlugin;
 
-const DOCK_SEP_AFTER: usize = 6; // Divider between App Store (6) and System Settings (7)
+/// Authentic macOS Sequoia / iPadOS 18 Apple HIG Dock order (Finder first on far left).
+pub const DOCK_APP_ORDER: [usize; APP_COUNT] = [
+    2,  // Finder
+    9,  // Chrome
+    10, // Messages / QQ
+    11, // Media
+    12, // Calendar
+    3,  // Notes / TextEdit
+    5,  // Paint
+    4,  // Calculator
+    6,  // App Store
+    8,  // Home / IoT
+    0,  // Activity Monitor
+    1,  // Terminal
+    7,  // Settings
+];
+pub const DOCK_SLOT_COUNT: usize = APP_COUNT + 1;
+pub const DOCK_TRASH_SLOT: usize = APP_COUNT;
+
+const DOCK_SEP_AFTER: usize = APP_COUNT - 1; // Divider between Settings (slot 12) and Sequoia Trash (slot 13)
 const DOCK_SEP_W: usize = 12;
 
 /// True when the framebuffer is naturally a portrait or compact smartphone screen.
@@ -542,7 +562,7 @@ fn macos_tray_layout(w: usize, focus_dnd: bool, night_shift: bool) -> TrayLayout
     let find_x = cc_x.saturating_sub(find_w + 6);
     let dt_w = 24usize;
     let dt_x = find_x.saturating_sub(dt_w + 6);
-    let lang_w = 26usize;
+    let lang_w = 28usize;
     let lang_x = dt_x.saturating_sub(lang_w + 6);
     let wifi_x = lang_x.saturating_sub(24);
     let mut left_cur = wifi_x.saturating_sub(3);
@@ -582,8 +602,8 @@ fn macos_tray_layout(w: usize, focus_dnd: bool, night_shift: bool) -> TrayLayout
 
 #[inline]
 const fn dock_sep_extra(gap: usize) -> usize {
-    // Guarantees `gap + sep_extra` is always even so the 2px vertical glass divider
-    // has strictly equal horizontal padding on both sides (App Store <-> Settings).
+    // Guarantees `gap + sep_extra` is always even so the vertical translucent glass divider
+    // has strictly equal horizontal padding on both sides (Main Apps <-> Sequoia Trash).
     if gap % 2 == 0 {
         DOCK_SEP_W
     } else {
@@ -594,21 +614,21 @@ const fn dock_sep_extra(gap: usize) -> usize {
 fn macos_dock_geom(w: usize, h: usize) -> (usize, usize, usize, usize, usize, usize) {
     let tile = if w >= 2560 {
         52usize
-    } else if w >= 640 {
+    } else if w >= 800 {
         42usize
     } else {
-        ((w.saturating_sub(56)) / APP_COUNT).max(26)
+        ((w.saturating_sub(92)) / DOCK_SLOT_COUNT).clamp(24, 38)
     };
     let gap = if w >= 2560 {
         10usize
-    } else if w >= 640 {
+    } else if w >= 800 {
         7usize
     } else {
         4usize
     };
     let pad = 12usize;
     let sep_extra = dock_sep_extra(gap);
-    let dock_w = APP_COUNT * tile + (APP_COUNT - 1) * gap + sep_extra + pad * 2;
+    let dock_w = DOCK_SLOT_COUNT * tile + (DOCK_SLOT_COUNT - 1) * gap + sep_extra + pad * 2;
     let dock_h = tile + 18;
     let dock_x = w.saturating_sub(dock_w) / 2;
     let dock_y = h.saturating_sub(dock_h + 6);
@@ -616,13 +636,13 @@ fn macos_dock_geom(w: usize, h: usize) -> (usize, usize, usize, usize, usize, us
 }
 
 #[inline]
-fn dock_tile_x_pad(dock_x: usize, pad: usize, tile: usize, gap: usize, idx: usize) -> usize {
-    let sep_off = if idx > DOCK_SEP_AFTER {
+fn dock_tile_x_pad(dock_x: usize, pad: usize, tile: usize, gap: usize, slot: usize) -> usize {
+    let sep_off = if slot > DOCK_SEP_AFTER {
         dock_sep_extra(gap)
     } else {
         0
     };
-    dock_x + pad + idx * (tile + gap) + sep_off
+    dock_x + pad + slot * (tile + gap) + sep_off
 }
 
 /// Pure-integer continuous parabolic magnification wave for macOS Dock icons.
@@ -646,10 +666,10 @@ struct MacOsDockLayout {
     dock_h: usize,
     tile: usize,
     sep_x: usize,
-    icon_x: [usize; APP_COUNT],
-    icon_sz: [usize; APP_COUNT],
-    icon_cx: [usize; APP_COUNT],
-    mags: [usize; APP_COUNT],
+    icon_x: [usize; DOCK_SLOT_COUNT],
+    icon_sz: [usize; DOCK_SLOT_COUNT],
+    icon_cx: [usize; DOCK_SLOT_COUNT],
+    mags: [usize; DOCK_SLOT_COUNT],
     hovered_idx: Option<usize>,
 }
 
@@ -663,10 +683,10 @@ fn compute_macos_dock_layout(w: usize, h: usize, mouse_pos: (usize, usize)) -> M
         && mx >= base_dock_x.saturating_sub(24)
         && mx < base_dock_x + base_dock_w + 24;
 
-    let mut mags = [0usize; APP_COUNT];
+    let mut mags = [0usize; DOCK_SLOT_COUNT];
     if in_hover_zone {
-        for (i, slot_mag) in mags.iter_mut().enumerate() {
-            let base_cx = dock_tile_x_pad(base_dock_x, pad, tile, gap, i) + tile / 2;
+        for (slot, slot_mag) in mags.iter_mut().enumerate() {
+            let base_cx = dock_tile_x_pad(base_dock_x, pad, tile, gap, slot) + tile / 2;
             *slot_mag = dock_parabolic_mag(mx.abs_diff(base_cx), tile);
         }
     }
@@ -684,17 +704,17 @@ fn compute_macos_dock_layout(w: usize, h: usize, mouse_pos: (usize, usize)) -> M
     let dock_w = base_dock_w + total_extra;
     let dock_x = w.saturating_sub(dock_w) / 2;
 
-    let mut icon_x = [0usize; APP_COUNT];
-    let mut icon_sz = [tile; APP_COUNT];
-    let mut icon_cx = [0usize; APP_COUNT];
+    let mut icon_x = [0usize; DOCK_SLOT_COUNT];
+    let mut icon_sz = [tile; DOCK_SLOT_COUNT];
+    let mut icon_cx = [0usize; DOCK_SLOT_COUNT];
     let mut cur_x = dock_x + pad;
-    for i in 0..APP_COUNT {
-        let sz = tile + mags[i];
-        icon_x[i] = cur_x;
-        icon_sz[i] = sz;
-        icon_cx[i] = cur_x + sz / 2;
+    for slot in 0..DOCK_SLOT_COUNT {
+        let sz = tile + mags[slot];
+        icon_x[slot] = cur_x;
+        icon_sz[slot] = sz;
+        icon_cx[slot] = cur_x + sz / 2;
         cur_x += sz + gap;
-        if i == DOCK_SEP_AFTER {
+        if slot == DOCK_SEP_AFTER {
             cur_x += sep_extra;
         }
     }
@@ -705,11 +725,11 @@ fn compute_macos_dock_layout(w: usize, h: usize, mouse_pos: (usize, usize)) -> M
 
     let mut hovered_idx = None;
     if in_hover_zone && mx >= dock_x && mx < dock_x + dock_w {
-        for i in 0..APP_COUNT {
-            if mx >= icon_x[i].saturating_sub(gap / 2)
-                && mx < icon_x[i] + icon_sz[i] + (gap + 1) / 2
+        for slot in 0..DOCK_SLOT_COUNT {
+            if mx >= icon_x[slot].saturating_sub(gap / 2)
+                && mx < icon_x[slot] + icon_sz[slot] + (gap + 1) / 2
             {
-                hovered_idx = Some(i);
+                hovered_idx = Some(slot);
                 break;
             }
         }
@@ -959,7 +979,8 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
         }
         if idx == 0 {
             let em_col = if open { color::WHITE } else { text_col };
-            icons::draw_wmos_emblem(fb, mx + (mw.saturating_sub(14)) / 2, 5, em_col);
+            // Optically center 16px emblem (`oy = y - 1` -> rows `5..21` inside 26px bar)
+            icons::draw_wmos_emblem(fb, mx + (mw.saturating_sub(14)) / 2, 6, em_col);
         } else {
             let is_active_app = idx == 1;
             let fg = if open {
@@ -1147,30 +1168,30 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
 
         let lang_hovered = in_bar && mx_ptr >= tray.lang_x && mx_ptr < tray.lang_x + tray.lang_w;
         let pill_x = tray.lang_x + 1;
-        let pill_y = 5usize;
+        let pill_y = 4usize;
         let pill_w = tray.lang_w.saturating_sub(2);
-        let pill_h = MACOS_MENU_BAR_H - 10;
+        let pill_h = MACOS_MENU_BAR_H - 8;
         if ctx.ime_enabled {
             fb.fill_rounded_rect_alpha(
                 pill_x,
                 pill_y,
                 pill_w,
                 pill_h,
-                4,
+                5,
                 Color::rgb(16, 185, 129),
                 220,
             );
-            fb.draw_rounded_rect_outline_alpha(pill_x, pill_y, pill_w, pill_h, 4, color::WHITE, 48);
+            fb.draw_rounded_rect_outline_alpha(pill_x, pill_y, pill_w, pill_h, 5, color::WHITE, 52);
         } else {
             let pill_fill_a = if lang_hovered {
                 hover_alpha
             } else if is_light {
-                10
+                12
             } else {
-                14
+                16
             };
-            fb.fill_rounded_rect_alpha(pill_x, pill_y, pill_w, pill_h, 4, hover_col, pill_fill_a);
-            fb.draw_rounded_rect_outline_alpha(pill_x, pill_y, pill_w, pill_h, 4, hover_col, 36);
+            fb.fill_rounded_rect_alpha(pill_x, pill_y, pill_w, pill_h, 5, hover_col, pill_fill_a);
+            fb.draw_rounded_rect_outline_alpha(pill_x, pill_y, pill_w, pill_h, 5, hover_col, 42);
         }
         let lang_lbl = if ctx.ime_enabled {
             "拼"
@@ -1178,17 +1199,17 @@ pub fn draw_macos_menubar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>) 
             i18n::current().short_tag()
         };
         let lang_tw = ttf::text_width_px(lang_lbl, 12);
-        let lang_tx = tray.lang_x + tray.lang_w.saturating_sub(lang_tw) / 2;
+        let lang_tx = pill_x + pill_w.saturating_sub(lang_tw) / 2;
         let lang_fg = if ctx.ime_enabled {
             color::WHITE
         } else {
             icon_col
         };
-        let tray_ty = if use_ttf { 7usize } else { 9usize };
+        let tray_ty = if use_ttf { pill_y + 3 } else { pill_y + 5 };
         if is_light && !ctx.ime_enabled {
-            ttf::draw_str(fb, lang_tx, tray_ty, lang_lbl, 12, lang_fg, tray.lang_w);
+            ttf::draw_str(fb, lang_tx, tray_ty, lang_lbl, 12, lang_fg, pill_w);
         } else {
-            ttf::draw_str_shadowed(fb, lang_tx, tray_ty, lang_lbl, 12, lang_fg, 110, tray.lang_w);
+            ttf::draw_str_shadowed(fb, lang_tx, tray_ty, lang_lbl, 12, lang_fg, 110, pill_w);
         }
 
         let dt_hovered = in_bar && mx_ptr >= tray.dt_x && mx_ptr < tray.dt_x + tray.dt_w;
@@ -1382,31 +1403,26 @@ impl UiShellPlugin for MacOsPlugin {
             true,
         );
 
-        // Symmetrical translucent frosted vertical divider between App Store (6) and Settings (7)
+        // Crisp 1px vertical translucent glass divider (28% alpha) between Main Apps and Sequoia Trash
         fb.fill_rect_alpha(
             layout.sep_x,
-            dock_y + 9,
+            dock_y + 10,
             1,
-            dock_h.saturating_sub(18),
+            dock_h.saturating_sub(20),
             if is_light {
-                Color::rgb(64, 70, 84)
+                Color::rgb(48, 54, 68)
             } else {
                 color::WHITE
             },
-            if is_light { 96 } else { 112 },
-        );
-        fb.fill_rect_alpha(
-            layout.sep_x + 1,
-            dock_y + 9,
-            1,
-            dock_h.saturating_sub(18),
-            Color::rgb(0, 0, 0),
-            if is_light { 24 } else { 42 },
+            72,
         );
 
-        // Paint icons ordered by ascending magnification so higher-lifted icons layer cleanly last
-        let mut draw_order: [usize; APP_COUNT] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-        for i in 1..APP_COUNT {
+        let trash_count = crate::fs::trash_count();
+
+        // Paint slots ordered by ascending magnification so higher-lifted icons layer cleanly last
+        let mut draw_order: [usize; DOCK_SLOT_COUNT] =
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+        for i in 1..DOCK_SLOT_COUNT {
             let key = draw_order[i];
             let key_mag = layout.mags[key];
             let mut j = i;
@@ -1418,30 +1434,39 @@ impl UiShellPlugin for MacOsPlugin {
         }
 
         let mut hovered_tip: Option<(usize, usize, usize)> = None;
-        for &i in &draw_order {
-            let mag = layout.mags[i];
+        for &slot in &draw_order {
+            let mag = layout.mags[slot];
             let lift = (mag * 11) / 10;
-            let hovered = layout.hovered_idx == Some(i);
-            let mut draw_sz = layout.icon_sz[i];
-            let mut draw_x = layout.icon_x[i];
+            let hovered = layout.hovered_idx == Some(slot);
+            let mut draw_sz = layout.icon_sz[slot];
+            let mut draw_x = layout.icon_x[slot];
             let base_ty = dock_y + 5;
             let mut draw_y = base_ty.saturating_sub(lift);
 
-            if pressed_idx == Some(i) {
+            let is_trash = slot == DOCK_TRASH_SLOT;
+            let feedback_id = if is_trash {
+                DOCK_TRASH_SLOT
+            } else {
+                DOCK_APP_ORDER[slot]
+            };
+
+            if pressed_idx == Some(feedback_id) {
                 draw_sz = draw_sz.saturating_sub(2).max(16);
                 draw_x += 1;
                 draw_y += 2;
             }
-            if bounce_idx == Some(i) {
+            if bounce_idx == Some(feedback_id) {
                 let bounce_y = DOCK_BOUNCE_CURVE[(bounce_phase as usize).min(5)];
                 draw_y = draw_y.saturating_sub(bounce_y);
             }
 
-            let active = ctx.open_mask[i] && ctx.active_idx == i;
+            let active = !is_trash
+                && ctx.open_mask[DOCK_APP_ORDER[slot]]
+                && ctx.active_idx == DOCK_APP_ORDER[slot];
             let r = (draw_sz * 24 / 100).max(5);
 
-            if lift > 0 || bounce_idx == Some(i) {
-                let eff_lift = lift.max(if bounce_idx == Some(i) { 6 } else { 0 });
+            if lift > 0 || bounce_idx == Some(feedback_id) {
+                let eff_lift = lift.max(if bounce_idx == Some(feedback_id) { 6 } else { 0 });
                 fb.draw_soft_shadow(
                     draw_x,
                     draw_y + 2,
@@ -1463,33 +1488,44 @@ impl UiShellPlugin for MacOsPlugin {
                     color::WHITE,
                     36,
                 );
-                hovered_tip = Some((i, layout.icon_cx[i], draw_y));
+                hovered_tip = Some((slot, layout.icon_cx[slot], draw_y));
             }
-            icons::draw_dock_icon(fb, draw_x, draw_y, draw_sz, i);
-            if active && !hovered {
-                fb.draw_squircle_rim_aa(draw_x, draw_y, draw_sz, draw_sz, r, color::WHITE, 52);
+            if is_trash {
+                icons::draw_dock_trash_icon(fb, draw_x, draw_y, draw_sz, trash_count);
+            } else {
+                let app_idx = DOCK_APP_ORDER[slot];
+                icons::draw_dock_icon(fb, draw_x, draw_y, draw_sz, app_idx);
+                if active && !hovered {
+                    fb.draw_squircle_rim_aa(draw_x, draw_y, draw_sz, draw_sz, r, color::WHITE, 52);
+                }
             }
         }
 
-        // Unified Apple soft frosted-white circular 4px running indicator dots
+        // Unified Apple soft frosted-white circular 4px running indicator dots (matched to DOCK_APP_ORDER)
         let dot_cy = dock_y + layout.tile + 12;
-        for i in 0..APP_COUNT {
-            let active = ctx.open_mask[i] && ctx.active_idx == i;
+        for slot in 0..APP_COUNT {
+            let app_idx = DOCK_APP_ORDER[slot];
+            let active = ctx.open_mask[app_idx] && ctx.active_idx == app_idx;
             draw_dock_running_dot(
                 fb,
-                layout.icon_cx[i],
+                layout.icon_cx[slot],
                 dot_cy,
                 active,
-                ctx.open_mask[i],
-                ctx.min_mask[i],
+                ctx.open_mask[app_idx],
+                ctx.min_mask[app_idx],
                 is_light,
             );
         }
 
         // Authentic Apple frosted pill tooltip positioned cleanly above the elevated icon
-        if let Some((idx, cx, icon_top_y)) = hovered_tip {
+        if let Some((slot, cx, icon_top_y)) = hovered_tip {
             let tip_bottom = icon_top_y.saturating_sub(6).min(dock_y.saturating_sub(6));
-            fb.draw_apple_tooltip(cx, tip_bottom, short_app_label(idx), !is_light);
+            let label = if slot == DOCK_TRASH_SLOT {
+                i18n::tr("Trash", "废纸篓")
+            } else {
+                short_app_label(DOCK_APP_ORDER[slot])
+            };
+            fb.draw_apple_tooltip(cx, tip_bottom, label, !is_light);
         }
     }
 
@@ -1556,12 +1592,16 @@ impl UiShellPlugin for MacOsPlugin {
             && my >= layout.dock_y.saturating_sub(18)
             && my < layout.dock_y + layout.dock_h
         {
-            for i in 0..APP_COUNT {
-                if mx >= layout.icon_x[i] && mx < layout.icon_x[i] + layout.icon_sz[i] {
-                    let lift = (layout.mags[i] * 11) / 10;
+            for slot in 0..DOCK_SLOT_COUNT {
+                if mx >= layout.icon_x[slot] && mx < layout.icon_x[slot] + layout.icon_sz[slot] {
+                    let lift = (layout.mags[slot] * 11) / 10;
                     let top_hit = (layout.dock_y + 5).saturating_sub(lift + 2);
                     if my >= top_hit {
-                        return ChromeHit::DockOrTab(i);
+                        return if slot == DOCK_TRASH_SLOT {
+                            ChromeHit::DockTrash
+                        } else {
+                            ChromeHit::DockOrTab(DOCK_APP_ORDER[slot])
+                        };
                     }
                 }
             }
@@ -1624,7 +1664,7 @@ fn ipados_status_layout(w: usize) -> IpadStatusLayout {
     let wifi_x = kb_x.saturating_sub(22);
     let split_lbl = i18n::tr("Split", "分屏");
     let lbl_w = ttf::text_width_px(split_lbl, 12);
-    let split_w = (lbl_w + 26).max(56);
+    let split_w = (lbl_w + 30).max(60);
     let split_x = wifi_x.saturating_sub(split_w + 10);
     IpadStatusLayout {
         bat_x,
@@ -1664,11 +1704,11 @@ fn ipados_dock_geom(w: usize, h: usize) -> (usize, usize, usize, usize, usize, u
     } else if w >= 1024 {
         42usize
     } else {
-        ((w.saturating_sub(72)) / APP_COUNT).clamp(28, 40)
+        ((w.saturating_sub(112)) / DOCK_SLOT_COUNT).clamp(26, 40)
     };
     let gap = if w >= 1024 { 8usize } else { 5usize };
     let sep_extra = dock_sep_extra(gap);
-    let dock_w = APP_COUNT * tile + (APP_COUNT - 1) * gap + sep_extra + IPADOS_DOCK_PAD * 2;
+    let dock_w = DOCK_SLOT_COUNT * tile + (DOCK_SLOT_COUNT - 1) * gap + sep_extra + IPADOS_DOCK_PAD * 2;
     let dock_h = tile + 16;
     let dock_x = w.saturating_sub(dock_w) / 2;
     // Home Indicator sits at h - 8 (height 4): dock bottom at h - 24 gives a clean 16px (>= 12px visible) clearance.
@@ -1804,9 +1844,9 @@ pub fn draw_ipados_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_
             color::WHITE,
             rim_alpha,
         );
-        // Subtle 2-pane split glyph matching adjacent status bar glyphs
+        // Crisp Apple iPadOS 2-pane split-view display frame glyph (`14x10`)
         let gx = lay.split_x + 8;
-        let gy = 9usize;
+        let gy = 8usize;
         let glyph_col = if ctx.ipados_split_active {
             if is_light {
                 pal.accent
@@ -1816,26 +1856,28 @@ pub fn draw_ipados_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_
         } else {
             fg
         };
+        fb.draw_rounded_rect_outline_alpha(gx, gy, 14, 10, 2, glyph_col, 224);
+        fb.fill_rect_alpha(gx + 7, gy + 1, 1, 8, glyph_col, 205);
         fb.fill_rounded_rect_alpha(
-            gx,
-            gy,
-            5,
-            8,
+            gx + 2,
+            gy + 2,
+            4,
+            6,
             1,
             glyph_col,
-            if ctx.ipados_split_active { 230 } else { 180 },
+            if ctx.ipados_split_active { 236 } else { 184 },
         );
         fb.fill_rounded_rect_alpha(
-            gx + 7,
-            gy,
-            5,
-            8,
+            gx + 9,
+            gy + 2,
+            3,
+            6,
             1,
             glyph_col,
-            if ctx.ipados_split_active { 160 } else { 120 },
+            if ctx.ipados_split_active { 176 } else { 96 },
         );
-        let txt_x = gx + 16;
-        let txt_max = lay.split_w.saturating_sub(22);
+        let txt_x = gx + 18;
+        let txt_max = lay.split_w.saturating_sub(24);
         if is_light {
             ttf::draw_str(fb, txt_x, if use_ttf { 7 } else { 9 }, lay.split_lbl, 12, fg, txt_max);
         } else {
@@ -1851,7 +1893,7 @@ pub fn draw_ipados_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_
     } else if kb_hovered {
         fb.fill_rounded_rect_alpha(lay.kb_x, 4, 24, 18, 5, hover_col, hover_alpha);
     }
-    draw_mini_keyboard_icon(
+    icons::draw_mini_keyboard_icon_aa(
         fb,
         lay.kb_x + 4,
         8,
@@ -1902,7 +1944,7 @@ pub fn draw_ipados_statusbar_only(fb: &mut Framebuffer, ctx: &UiChromeContext<'_
     } else {
         ttf::draw_str_shadowed(fb, lay.pct_x, if use_ttf { 7 } else { 9 }, "100%", 12, fg, 100, 36);
     }
-    draw_battery_icon(fb, lay.bat_x, 8, 100, fg);
+    icons::draw_battery_icon_aa(fb, lay.bat_x, 8, 100, fg);
 }
 
 impl UiShellPlugin for IpadOsPlugin {
@@ -2115,6 +2157,7 @@ impl UiShellPlugin for IpadOsPlugin {
             true,
         );
 
+        // Crisp 1px vertical translucent glass divider (28% alpha) between Main Apps and Sequoia Trash
         let sep_left = dock_tile_x_pad(dock_x, IPADOS_DOCK_PAD, tile, gap, DOCK_SEP_AFTER) + tile;
         let sep_right = dock_tile_x_pad(dock_x, IPADOS_DOCK_PAD, tile, gap, DOCK_SEP_AFTER + 1);
         let sep_x = sep_left + sep_right.saturating_sub(sep_left).saturating_sub(2) / 2;
@@ -2124,28 +2167,21 @@ impl UiShellPlugin for IpadOsPlugin {
             1,
             dock_h.saturating_sub(20),
             if is_light {
-                Color::rgb(64, 70, 84)
+                Color::rgb(48, 54, 68)
             } else {
                 color::WHITE
             },
-            if is_light { 96 } else { 112 },
-        );
-        fb.fill_rect_alpha(
-            sep_x + 1,
-            dock_y + 10,
-            1,
-            dock_h.saturating_sub(20),
-            Color::rgb(0, 0, 0),
-            if is_light { 24 } else { 42 },
+            72,
         );
 
+        let trash_count = crate::fs::trash_count();
         let in_dock_y = my >= dock_y.saturating_sub(8) && my < dock_y + dock_h;
-        let mut hovered_idx: Option<usize> = None;
+        let mut hovered_slot: Option<usize> = None;
         if in_dock_y && mx >= dock_x && mx < dock_x + dock_w {
-            for i in 0..APP_COUNT {
-                let tx = dock_tile_x_pad(dock_x, IPADOS_DOCK_PAD, tile, gap, i);
+            for slot in 0..DOCK_SLOT_COUNT {
+                let tx = dock_tile_x_pad(dock_x, IPADOS_DOCK_PAD, tile, gap, slot);
                 if mx >= tx && mx < tx + tile {
-                    hovered_idx = Some(i);
+                    hovered_slot = Some(slot);
                     break;
                 }
             }
@@ -2154,12 +2190,12 @@ impl UiShellPlugin for IpadOsPlugin {
 
         // Pass 0: non-hovered icons; Pass 1: hovered icon lifted (-4px Y, +3px size) cleanly on top
         for pass in 0..2u8 {
-            for i in 0..APP_COUNT {
-                let hovered = hovered_idx == Some(i);
+            for slot in 0..DOCK_SLOT_COUNT {
+                let hovered = hovered_slot == Some(slot);
                 if (pass == 0 && hovered) || (pass == 1 && !hovered) {
                     continue;
                 }
-                let tx = dock_tile_x_pad(dock_x, IPADOS_DOCK_PAD, tile, gap, i);
+                let tx = dock_tile_x_pad(dock_x, IPADOS_DOCK_PAD, tile, gap, slot);
                 let draw_sz = if hovered { tile + 3 } else { tile };
                 let draw_x = if hovered { tx.saturating_sub(1) } else { tx };
                 let draw_y = if hovered {
@@ -2167,7 +2203,10 @@ impl UiShellPlugin for IpadOsPlugin {
                 } else {
                     dock_y + 4
                 };
-                let active = ctx.open_mask[i] && ctx.active_idx == i;
+                let is_trash = slot == DOCK_TRASH_SLOT;
+                let active = !is_trash
+                    && ctx.open_mask[DOCK_APP_ORDER[slot]]
+                    && ctx.active_idx == DOCK_APP_ORDER[slot];
                 let r = (draw_sz * 24 / 100).max(6);
                 if hovered {
                     fb.draw_soft_shadow(draw_x, draw_y + 2, draw_sz, draw_sz, r, 9, 4, 96);
@@ -2180,33 +2219,44 @@ impl UiShellPlugin for IpadOsPlugin {
                         color::WHITE,
                         38,
                     );
-                    hovered_tip = Some((i, tx + tile / 2));
+                    hovered_tip = Some((slot, tx + tile / 2));
                 }
-                icons::draw_dock_icon(fb, draw_x, draw_y, draw_sz, i);
-                if active && !hovered {
-                    fb.draw_squircle_rim_aa(draw_x, draw_y, draw_sz, draw_sz, r, color::WHITE, 52);
+                if is_trash {
+                    icons::draw_dock_trash_icon(fb, draw_x, draw_y, draw_sz, trash_count);
+                } else {
+                    let app_idx = DOCK_APP_ORDER[slot];
+                    icons::draw_dock_icon(fb, draw_x, draw_y, draw_sz, app_idx);
+                    if active && !hovered {
+                        fb.draw_squircle_rim_aa(draw_x, draw_y, draw_sz, draw_sz, r, color::WHITE, 52);
+                    }
                 }
             }
         }
 
-        // Unified Apple soft frosted-white circular 4px running indicator dots
+        // Unified Apple soft frosted-white circular 4px running indicator dots (matched to DOCK_APP_ORDER)
         let dot_cy = dock_y + tile + 11;
-        for i in 0..APP_COUNT {
-            let tx = dock_tile_x_pad(dock_x, IPADOS_DOCK_PAD, tile, gap, i);
-            let active = ctx.open_mask[i] && ctx.active_idx == i;
+        for slot in 0..APP_COUNT {
+            let app_idx = DOCK_APP_ORDER[slot];
+            let tx = dock_tile_x_pad(dock_x, IPADOS_DOCK_PAD, tile, gap, slot);
+            let active = ctx.open_mask[app_idx] && ctx.active_idx == app_idx;
             draw_dock_running_dot(
                 fb,
                 tx + tile / 2,
                 dot_cy,
                 active,
-                ctx.open_mask[i],
-                ctx.min_mask[i],
+                ctx.open_mask[app_idx],
+                ctx.min_mask[app_idx],
                 is_light,
             );
         }
 
-        if let Some((idx, cx)) = hovered_tip {
-            fb.draw_apple_tooltip(cx, dock_y.saturating_sub(8), short_app_label(idx), !is_light);
+        if let Some((slot, cx)) = hovered_tip {
+            let label = if slot == DOCK_TRASH_SLOT {
+                i18n::tr("Trash", "废纸篓")
+            } else {
+                short_app_label(DOCK_APP_ORDER[slot])
+            };
+            fb.draw_apple_tooltip(cx, dock_y.saturating_sub(8), label, !is_light);
         }
 
         // 3. Bottom iPadOS Home Indicator Bar (14px below Dock bottom)
@@ -2277,13 +2327,17 @@ impl UiShellPlugin for IpadOsPlugin {
             }
         }
 
-        // Floating Dock
+        // Floating Dock (Apple HIG order + far-right Sequoia Frosted-Mesh Trash)
         let (dock_x, dock_y, dock_w, dock_h, tile, gap) = ipados_dock_geom(w, h);
         if mx >= dock_x && mx < dock_x + dock_w && my >= dock_y.saturating_sub(8) && my < dock_y + dock_h {
-            for i in 0..APP_COUNT {
-                let tx = dock_tile_x_pad(dock_x, IPADOS_DOCK_PAD, tile, gap, i);
+            for slot in 0..DOCK_SLOT_COUNT {
+                let tx = dock_tile_x_pad(dock_x, IPADOS_DOCK_PAD, tile, gap, slot);
                 if mx >= tx && mx < tx + tile {
-                    return ChromeHit::DockOrTab(i);
+                    return if slot == DOCK_TRASH_SLOT {
+                        ChromeHit::DockTrash
+                    } else {
+                        ChromeHit::DockOrTab(DOCK_APP_ORDER[slot])
+                    };
                 }
             }
         }
@@ -2557,8 +2611,8 @@ fn ios_weekday_short(year: u16, month: u8, day: u8) -> &'static str {
     }
 }
 
-/// Renders the iPhone 16 Pro pitch-black Dynamic Island pill with a crisp dark-slate
-/// hardware specular rim (`Color::rgb(52, 58, 74)`, `alpha=190`) and subtle inner top sheen.
+/// Renders the iPhone 16 Pro pitch-black `#000000` Dynamic Island capsule with an ultra-subtle
+/// `rgba(255,255,255,0.08)` outer glass rim and realistic dark-sapphire front camera lens ring.
 fn draw_ios_dynamic_island(
     fb: &mut Framebuffer,
     ctx: &UiChromeContext<'_>,
@@ -2569,19 +2623,10 @@ fn draw_ios_dynamic_island(
     let dt = rtc::read();
     let (ix, iy, iw, ih) = ios_island_rect(vx, vy, vw, ctx.dynamic_island_expanded);
     let rad = if ctx.dynamic_island_expanded { 24 } else { 14 };
-    fb.draw_soft_shadow(ix, iy, iw, ih, rad, 8, 4, 118);
+    fb.draw_soft_shadow(ix, iy, iw, ih, rad, 8, 4, 108);
     fb.fill_rounded_rect(ix, iy, iw, ih, rad, Color::rgb(0, 0, 0));
-    fb.draw_rounded_rect_outline_alpha(ix, iy, iw, ih, rad, Color::rgb(52, 58, 74), 190);
-    if iw > rad * 2 + 4 {
-        fb.fill_rect_alpha(
-            ix + rad,
-            iy + 1,
-            iw - rad * 2,
-            1,
-            Color::rgb(138, 150, 176),
-            54,
-        );
-    }
+    // Ultra-subtle ~8% white glass rim (alpha = 20) — zero harsh gray outline
+    fb.draw_rounded_rect_outline_alpha(ix, iy, iw, ih, rad, color::WHITE, 20);
 
     if ctx.dynamic_island_expanded {
         if !ctx.island_alert_title.is_empty() {
@@ -2641,7 +2686,7 @@ fn draw_ios_dynamic_island(
             if ctx.now_playing_active && ctx.now_playing_playing {
                 draw_vector_pause_bars(fb, play_x + 23, play_y + 13, 5, color::WHITE);
             } else {
-                draw_vector_play_tri(fb, play_x + 24, play_y + 13, 5, color::WHITE);
+                draw_vector_play_tri(fb, play_x + 23, play_y + 13, 5, color::WHITE);
             }
             let open_x = play_x + 52;
             fb.fill_rounded_rect(open_x, play_y, 44, 26, 13, Color::rgb(42, 48, 64));
@@ -2700,13 +2745,13 @@ fn draw_ios_dynamic_island(
             fb.fill_rounded_rect(eq_x + bi * 5, iy + 21 - bh, 3, bh, 1, col);
         }
     } else {
-        // Authentic iPhone 16 Pro idle pitch-black pill with subtle dark sapphire front-camera lens ring
+        // Realistic dark-sapphire front camera lens ring (#0C1830 with soft #1E3A6E inner glint)
         let cam_cx2 = (ix + iw.saturating_sub(18)) as isize * 2;
         let cam_cy2 = (iy + 14) as isize * 2;
-        fb.draw_circle_aa(cam_cx2, cam_cy2, 11, Color::rgb(14, 22, 42));
-        fb.draw_circle_aa(cam_cx2, cam_cy2, 7, Color::rgb(8, 12, 24));
-        fb.draw_circle_aa(cam_cx2, cam_cy2, 4, Color::rgb(22, 42, 82));
-        fb.draw_circle_aa(cam_cx2 - 2, cam_cy2 - 2, 2, Color::rgb(64, 108, 178));
+        fb.draw_circle_aa(cam_cx2, cam_cy2, 10, Color::rgb(12, 24, 48));
+        fb.draw_circle_aa(cam_cx2, cam_cy2, 7, Color::rgb(5, 9, 18));
+        fb.draw_circle_aa(cam_cx2, cam_cy2, 4, Color::rgb(12, 24, 48));
+        fb.draw_circle_aa_alpha(cam_cx2 - 2, cam_cy2 - 2, 2, Color::rgb(30, 58, 110), 175);
     }
 }
 
@@ -3127,13 +3172,13 @@ fn draw_ios_springboard(fb: &mut Framebuffer, ctx: &UiChromeContext<'_>, vx: usi
 
     fb.fill_rounded_rect_alpha(px, py, p_w, p_h, p_h / 2, color::WHITE, if p_hov { 242 } else { 220 });
     if ctx.now_playing_active && ctx.now_playing_playing {
-        draw_vector_pause_bars(fb, px + p_w / 2, py + p_h / 2, 5, Color::rgb(96, 22, 56));
+        icons::draw_pause_bars_aa(fb, px + p_w / 2, py + p_h / 2, 5, Color::rgb(96, 22, 56));
     } else {
-        draw_vector_play_tri(fb, px + p_w / 2 + 1, py + p_h / 2, 5, Color::rgb(96, 22, 56));
+        icons::draw_play_tri_aa(fb, px + p_w / 2, py + p_h / 2, 5, Color::rgb(96, 22, 56));
     }
 
     fb.fill_rounded_rect_alpha(nx, ny, n_w, n_h, n_h / 2, color::WHITE, if n_hov { 82 } else { 52 });
-    draw_vector_next_glyph(fb, nx + n_w / 2, ny + n_h / 2, 4, color::WHITE);
+    icons::draw_next_glyph_aa(fb, nx + n_w / 2, ny + n_h / 2, 4, color::WHITE);
 
     // 2. Rows 2-4: Page 0 = Symmetrical 3x3 SpringBoard Grid of the 9 unique non-Dock apps (zero Dock duplicates!)
     if ctx.ios_page == 0 {
@@ -3768,7 +3813,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v89.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
+                "WMOS v90.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
                 ctx.pal.text_muted,
                 None,
             );
@@ -3932,7 +3977,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v89.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: make / play --stream / space / backup / ca",
+            "WMOS v90.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: make / play --stream / space / backup / ca",
             ctx.pal.text_muted,
             None,
         );
@@ -4117,11 +4162,11 @@ pub fn plugin_apple_v67_selftest() -> bool {
 #[allow(dead_code)]
 pub fn set_dock_feedback(pressed: Option<usize>, bounce_idx: Option<usize>, bounce_phase: u8) {
     let p_val = match pressed {
-        Some(i) if i < APP_COUNT => i as u8,
+        Some(i) if i < DOCK_SLOT_COUNT => i as u8,
         _ => DOCK_NO_IDX,
     };
     let b_val = match bounce_idx {
-        Some(i) if i < APP_COUNT => i as u8,
+        Some(i) if i < DOCK_SLOT_COUNT => i as u8,
         _ => DOCK_NO_IDX,
     };
     DOCK_PRESSED.store(p_val, Ordering::Relaxed);
@@ -4143,7 +4188,7 @@ pub fn set_tray_suite_indicators(airdrop_on: bool, recording: bool) {
     TRAY_RECORDING_ON.store(recording, Ordering::Relaxed);
 }
 
-/// Self-test verifying WMOS v89.0.0 continuous parabolic macOS Dock magnification, atomic feedback
+/// Self-test verifying WMOS v90.0.0 continuous parabolic macOS Dock magnification, atomic feedback
 /// & tray indicator state round-trips, iOS 18 Dynamic Island specular rim + Music widget rendering,
 /// and active vs inactive macOS window depth hierarchy.
 #[allow(dead_code)]
@@ -4365,5 +4410,155 @@ pub fn plugin_dock_v73_selftest() -> bool {
     }
 
     serial_println!("[wmos] plugin_dock_v73 selftest ok dock_mag=ok feedback=ok ios_chrome=ok win_depth=ok");
+    true
+}
+
+/// Self-test verifying WMOS v90 Apple HIG Dock order (Finder first + all 13 unique apps + far-right
+/// Sequoia Frosted-Mesh Trash), macOS & iPadOS Dock hit-testing, and offscreen rendering.
+#[allow(dead_code)]
+pub fn dock_cc_icons_v90_selftest() -> bool {
+    // 1. Verify Apple HIG Dock order: Finder (2) first, exact 13 unique app indices present
+    let expected: [usize; APP_COUNT] = [2, 9, 10, 11, 12, 3, 5, 4, 6, 8, 0, 1, 7];
+    if DOCK_APP_ORDER != expected || DOCK_APP_ORDER[0] != 2 || DOCK_SLOT_COUNT != APP_COUNT + 1 {
+        return false;
+    }
+    let mut seen = [false; APP_COUNT];
+    for &idx in &DOCK_APP_ORDER {
+        if idx >= APP_COUNT || seen[idx] {
+            return false;
+        }
+        seen[idx] = true;
+    }
+    if !seen.iter().all(|&b| b) {
+        return false;
+    }
+
+    let dummy_order: [usize; APP_COUNT] = [12, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 0, 5];
+    let dummy_z: [usize; APP_COUNT] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    let mut ctx = UiChromeContext {
+        screen_w: 1280,
+        screen_h: 800,
+        theme: Theme::Dark,
+        pal: Theme::Dark.palette(),
+        active_app_title: "Finder",
+        active_idx: 2,
+        open_mask: [false; APP_COUNT],
+        min_mask: [false; APP_COUNT],
+        z_order: dummy_z,
+        menu_open: None,
+        spotlight_open: false,
+        control_center_open: false,
+        notif_center_open: false,
+        superdev_open: false,
+        mission_control_open: false,
+        active_space: 0,
+        vkb_open: false,
+        ime_enabled: false,
+        ios_home_active: true,
+        ios_page: 0,
+        ios_widget_page: 0,
+        ios_edit_mode: false,
+        ios_edit_selected: None,
+        ios_order: dummy_order,
+        superdev_peers: 1,
+        dynamic_island_expanded: false,
+        ios_switcher_open: false,
+        ipados_split_active: false,
+        ipados_split_ratio_wide: false,
+        ipados_split_pct: 50,
+        notif_count: 0,
+        island_alert_title: "",
+        now_playing_active: true,
+        now_playing_playing: false,
+        now_playing_title: "Sequoia Nocturne",
+        now_playing_sub: "WMOS Studio",
+        now_playing_pct: 25,
+        cpu_cores: 2,
+        mem_used_pct: 32,
+        mouse_pos: (0, 0),
+    };
+
+    // 2. macOS Dock fits inside 1024px & 1280px and every slot + Trash hit-tests cleanly
+    for &(sw, sh) in &[(1024usize, 768usize), (1280usize, 800usize)] {
+        ctx.screen_w = sw;
+        ctx.screen_h = sh;
+        let lay = compute_macos_dock_layout(sw, sh, (0, 0));
+        if lay.dock_x == 0 || lay.dock_x + lay.dock_w >= sw {
+            return false;
+        }
+        let hit_y = lay.dock_y + 12;
+        for slot in 0..APP_COUNT {
+            if MACOS_PLUGIN.hit_test_chrome(lay.icon_cx[slot], hit_y, &ctx)
+                != ChromeHit::DockOrTab(DOCK_APP_ORDER[slot])
+            {
+                return false;
+            }
+        }
+        if MACOS_PLUGIN.hit_test_chrome(lay.icon_cx[DOCK_TRASH_SLOT], hit_y, &ctx)
+            != ChromeHit::DockTrash
+        {
+            return false;
+        }
+    }
+
+    // 3. iPadOS Dock fits inside 1280px and every slot + Trash hit-tests cleanly
+    ctx.screen_w = 1280;
+    ctx.screen_h = 800;
+    let (id_x, id_y, id_w, _id_h, id_tile, id_gap) = ipados_dock_geom(1280, 800);
+    if id_x == 0 || id_x + id_w >= 1280 {
+        return false;
+    }
+    for slot in 0..APP_COUNT {
+        let cx = dock_tile_x_pad(id_x, IPADOS_DOCK_PAD, id_tile, id_gap, slot) + id_tile / 2;
+        if IPADOS_PLUGIN.hit_test_chrome(cx, id_y + 14, &ctx)
+            != ChromeHit::DockOrTab(DOCK_APP_ORDER[slot])
+        {
+            return false;
+        }
+    }
+    let trash_cx =
+        dock_tile_x_pad(id_x, IPADOS_DOCK_PAD, id_tile, id_gap, DOCK_TRASH_SLOT) + id_tile / 2;
+    if IPADOS_PLUGIN.hit_test_chrome(trash_cx, id_y + 14, &ctx) != ChromeHit::DockTrash {
+        return false;
+    }
+
+    // 4. Offscreen smoke render of macOS Sequoia Dock Trash icon + Dynamic Island
+    let fw = 128usize;
+    let fh = 96usize;
+    let mut vram = alloc::vec![0u32; fw * fh];
+    let info = crate::boot_info::FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: fw,
+        height: fh,
+        pitch: fw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(info);
+    let bg = Color::rgb(12, 18, 30);
+    fb.clear(bg);
+    let bg_raw = bg.pack(&info);
+    icons::draw_dock_trash_icon(&mut fb, 20, 20, 42, 0);
+    icons::draw_dock_trash_icon(&mut fb, 72, 20, 42, 3);
+    let mut painted = 0usize;
+    for py in 20..64 {
+        for px in 20..116 {
+            if fb.get_pixel_raw(px, py) != bg_raw {
+                painted += 1;
+            }
+        }
+    }
+    if painted < 300 {
+        return false;
+    }
+
+    serial_println!(
+        "[wmos] dock_cc_icons_v90 selftest ok hig_order=ok macos_dock=ok ipados_dock=ok trash_hit=ok"
+    );
     true
 }

@@ -4309,7 +4309,7 @@ fn handle_sys_uname(buf_ptr: u64) -> i64 {
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v89.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v90.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
@@ -8389,7 +8389,7 @@ pub fn abort_user_from_fault(code: i64) -> ! {
 }
 
 // ============================================================================
-// Wave 3 (v89.0.0) End-to-End Linux ABI Expansion Self-Test
+// Wave 3 (v90.0.0) End-to-End Linux ABI Expansion Self-Test
 // ============================================================================
 
 #[allow(dead_code)]
@@ -8454,7 +8454,7 @@ fn write_u_cstr(addr: u64, s: &[u8]) {
     }
 }
 
-/// Runs the Wave 3 (`v89.0.0`) Linux ABI expansion verification across `io_uring`,
+/// Runs the Wave 3 (`v90.0.0`) Linux ABI expansion verification across `io_uring`,
 /// `inotify`, `memfd_create` + file sealing + `AF_UNIX` `SCM_RIGHTS`, `AF_NETLINK`
 /// (`RTM_GETLINK` / `RTM_GETADDR`), `eventfd2` / `signalfd4` / `timerfd`, and `/proc/sys`.
 #[allow(dead_code)]
@@ -9532,7 +9532,7 @@ pub fn linux_abi_v80_selftest() -> bool {
     all_ok
 }
 
-/// Runs the WMOS `v89.0.0` GNU GCC Ring-3 Linux/POSIX ABI self-test verifying:
+/// Runs the WMOS `v90.0.0` GNU GCC Ring-3 Linux/POSIX ABI self-test verifying:
 /// unique FNV-1a `st_ino` hashing & `O_EXCL`, per-process `cwd` + `dirfd` path resolution,
 /// shared `Arc<PipeLock>` `O_CLOEXEC` EOF & `dup2`/`dup3` `stdio_redir`, `umask`,
 /// `/proc/self/exe` `readlink`/`readlinkat`, `statfs`, `getrusage`, `times`, and `prlimit64`.
@@ -9873,7 +9873,7 @@ pub fn posix_execve_gcc_abi_v87_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 5 (v89.0.0) Ring-3 POSIX Threads & Futex Cooperative Context Self-Test
+// Wave 5 (v90.0.0) Ring-3 POSIX Threads & Futex Cooperative Context Self-Test
 // ============================================================================
 
 #[allow(dead_code)]
