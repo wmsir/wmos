@@ -32,7 +32,9 @@
   - **零重叠 `苹果多端接力` 横幅与 Sequoia 全局浮层（`desktop.rs`、`sys_overlays.rs`）**：`1280×800` 右侧终端底边止于 `y = 652`（距 `y = 662..718` 接力横幅净空 `10px`，彻底消除右下角滚动条重叠）；全面升级接力卡片、Spotlight、菜单栏下拉、上下文菜单、`Alt+Tab` 切换器、通知中心及 `sys_overlays.rs` 5 枚系统浮层的 `1px` 顶部玻璃高光与 SF Symbols（新增 `desktop_toast_layout_v91_selftest()`、`desktop_overlays_v91_selftest()`）。
   - **Sequoia 访达/系统设置/磁盘工具与 ARM64 交互浮层追平（`apps.rs`、`apple_utils.rs`、`kernel-aarch64/src/{shell_ux,apps_ui}.rs`）**：访达侧边栏新增 SF Symbols 与 `/opt/gcc` `/ext4` 实时浏览及面包屑路径胶囊；系统设置 7 大类目升级 `20×20` 彩色圆角 SF Symbols 徽标与 `v91` 工具链/存储卡；磁盘工具完善 4 端口 AHCI / `WMOSGCC` / `16 MiB ext4` 展示（新增 `apps_sequoia_ui_v91_selftest()` 与 `h40_v91`）；ARM64 控制中心同步升级 `22px` `2px` 同心内边距胶囊滑块、高对比 SDF 符号、Spotlight/通知中心与 24 应用侧栏/播控符号（新增 `[wmos-arm64] overlays_v91`）。
 - **验证结果**：
-  - 本地双架构门禁与安全审计验证中（待云端 10 阶段 CI 与 6 屏商业视觉 QA 回填）。
+  - 本地双架构门禁：`x86_64` release（`cargo build --release`）、`wmos-core`（`11/11` 测试）、`kernel-aarch64`（`-D warnings`）全部 **0 errors, 0 warnings**；`wmos_gnu_gcc_toolchain.py` 与 `wmos_sdk.py` 自测通过；`wmos_redteam_audit.py audit` **`OVERALL VERDICT: PASS`**（`242` Rust 文件 / `462,608` 行、`15/15`、`f32/f64 = 0`）；`bash -n` 与 `CR = 0` 全部通过。
+  - 云端 10 阶段 QEMU CI：[`#53012434219`](https://github.com/wmsir/wmos/actions/runs/53012434219)（`8558d51`）一次性 **`success`**，实机通过 `[wmos] h40_v91 selftest ok statx_fs_chrono=ok toast_layout=ok overlays_sf=ok apps_sequoia=ok`、双链路 `[wmos-arm64] overlays_v91 ok cc_capsule=ok spotlight_notif=ok`，并在 Stage `[10/10]` 机内真编译运行 C++20 `<filesystem>`/`<chrono>` 验证通过（`WMOS_GNU_CPP20_FS_CHRONO_OK files=2 bytes=40 renamed=ok cv_timeout=ok removed=ok`）；Benchmark Scorecard 零回归（`PASS`）、OSS Certification `10/10 CERTIFIED`。
+  - 6 屏商业视觉 QA：**`58.9 / 60`（PASS，0 Blockers, 0 Minors）**，`boot-preview-v91.png` 右下角 Continuity 接力提示卡与终端窗口**零重叠验证 PASS**（`boot` 9.8 / `chrome` 9.8 / `ios` 9.8 / `ipados` 9.8 / `kiosk` 9.9 / `arm64` 9.8）。
 
 ---
 
