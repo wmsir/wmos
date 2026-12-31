@@ -807,7 +807,7 @@ fi
 # and extract authoritative Mozilla NSS WebPKI Root CA index (/disk/certs/roots.idx + roots.pem)
 python3 - <<'PY'
 import base64, hashlib, os, re, struct
-meta = b"vendor=intel-iwlwifi-ref\nversion=87.0.0\narch=x86_64\n"
+meta = b"vendor=intel-iwlwifi-ref\nversion=88.0.0\narch=x86_64\n"
 payload = b"WMOS-80211-FW-REF-MICROCODE-TLV-V42" + bytes(range(64))
 digest = hashlib.sha256(payload).digest()
 blob = b"WMOSFW1\x00" + struct.pack("<II", len(meta), len(payload)) + digest + meta + payload
@@ -861,7 +861,7 @@ print(f"Extracted {len(seen)} authoritative WebPKI Root CAs -> dist/roots.idx & 
 
 # Generate extended Chinese Pinyin IME disk dictionary (/disk/ime/pinyin.dict)
 ime_dict = [
-    "# WMOS v87.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
+    "# WMOS v88.0.0 Dictionary-Grade Pinyin IME Extended Phrase Table\n",
     "shangyong=商用,商业,使用\n",
     "weimeng=威梦,威梦系统\n",
     "neicheng=内核,内存\n",
@@ -985,7 +985,7 @@ wasm_b64 = base64.b64encode(wasm_mvp_fib_add).decode("ascii")
 
 manifest = {
     "engine": "WMOS Native Engine v81",
-    "version": "87.0.0",
+    "version": "88.0.0",
     "label": "Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)",
     "vtx_required": False,
     "capabilities": [
@@ -1260,7 +1260,7 @@ ENT_OPS_OUT="$(python3 tools/wmos_enterprise_ops.py --self-test | tr '\n' ' ')"
 echo "Enterprise Ops self-test: ${ENT_OPS_OUT}"
 echo "${ENT_OPS_OUT}" | grep -qF "WMOS_ENTERPRISE_OPS_SELFTEST_PASS"
 
-# Build standard ARM64 UEFI BOOTAA64.EFI GPT+FAT32 ESP disk & El Torito 0xEF ISO (v87.0.0)
+# Build standard ARM64 UEFI BOOTAA64.EFI GPT+FAT32 ESP disk & El Torito 0xEF ISO (v88.0.0)
 if [[ -f dist/wmos-aarch64.bin && -f dist/wmos-aarch64.elf ]]; then
     python3 "${REPO_ROOT}/tools/wmos_arm64_uefi_builder.py" \
         --kernel-bin dist/wmos-aarch64.bin \

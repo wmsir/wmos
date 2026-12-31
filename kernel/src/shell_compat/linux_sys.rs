@@ -40,7 +40,7 @@ use crate::user::proc::{self, ProcState};
 use super::{format_human_size, CompatResult, ShellContext, ShellOut};
 
 const KERNEL_NAME: &str = "WMOS";
-const KERNEL_RELEASE: &str = "87.0.0";
+const KERNEL_RELEASE: &str = "88.0.0";
 const KERNEL_VERSION: &str = "WMOS-Kernel-x86_64";
 const KERNEL_MACHINE: &str = "x86_64";
 const KERNEL_OS: &str = "GNU/macOS-compat";
@@ -2148,7 +2148,7 @@ fn collect_block_rows() -> Vec<BlockDeviceRow> {
                 nvme_n += 1;
                 (format!("nvme{}n1", n), format!("nvme{}n1p1", n), 259u32, 0u8)
             }
-            BlockBus::Ahci => {
+            BlockBus::Ahci | BlockBus::Ahci1 | BlockBus::Ahci2 | BlockBus::Ahci3 => {
                 let c = (b'a' + ahci_n) as char;
                 ahci_n += 1;
                 (format!("sd{}", c), format!("sd{}1", c), 8u32, 0u8)

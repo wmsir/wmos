@@ -38,7 +38,7 @@ const MAX_INPUT_LEN: usize = 256;
 const MIB: u64 = 1024 * 1024;
 const PAGE_SIZE: u64 = 4096;
 
-pub(crate) const COMMANDS: [&str; 219] = [
+pub(crate) const COMMANDS: [&str; 221] = [
     "help", "man", "which", "info", "about", "uname", "sw_vers", "whoami", "hostname", "id",
     "neofetch", "mem", "free", "date", "uptime", "cal", "calendar", "remind", "timer", "acpi",
     "power", "usb", "ext4", "gpu", "space", "backup", "sleep", "true", "false", "seq", "expr",
@@ -49,7 +49,7 @@ pub(crate) const COMMANDS: [&str; 219] = [
     "pbpaste", "open", "exec", "spawn", "jobs", "wait", "kill", "proctest", "ipctest", "winsrv",
     "wasm", "ldd", "dyntest", "vmtest", "preempttest", "forktest", "threadtest", "sigtest",
     "lockstats", "stresstest", "swap", "font", "wapp", "lspci", "lsusb", "wifi", "bt",
-    "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "tcc", "make",
+    "audio", "play", "media", "mediainfo", "codec", "mp3", "music", "cc", "gcc", "g++", "c++", "tcc", "make",
     "as", "ld", "ar", "nm", "objdump", "strip", "ranlib",
     "run", "lscpu", "smp", "sched", "ps", "top", "wdt", "disks", "lsblk", "blktest", "hwcheck",
     "install", "ifconfig", "ip", "ping", "telnet", "nslookup", "dns", "udp", "dhcp", "netauto", "ipset",
@@ -194,7 +194,7 @@ impl TerminalState {
             telnet: None,
         };
 
-        term.push_line("[wmos] boot ok (v87.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
+        term.push_line("[wmos] boot ok (v88.0.0 Apple Unified Commercial OS: CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)", color::TERM_GREEN);
         if vmm_ok {
             term.push_line(
                 "[wmos] gdt/idt/pmm/vmm/heap/pci/ahci/sched ok",
@@ -1151,7 +1151,7 @@ impl TerminalState {
                     color::TEXT_MUTED,
                 ));
                 out.push((
-                    String::from("DevTool: gcc [--toolchain-status|--run], cc/tcc, make [CC=gcc|clean], as, ld, ar, nm, objdump, strip, ranlib"),
+                    String::from("DevTool: gcc/g++/c++ [--toolchain-status|--run], cc/tcc, make [CC=gcc|CXX=g++|clean], as, ld, ar, nm, objdump, strip, ranlib"),
                     color::TERM_AMBER,
                 ));
             }
@@ -1970,13 +1970,13 @@ impl TerminalState {
                 let all = args.iter().any(|a| a == "-a");
                 if all {
                     out.push((
-                        format!("WMOS {} 87.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat", host),
+                        format!("WMOS {} 88.0.0 WMOS-Kernel-x86_64 x86_64 GNU/macOS-compat", host),
                         color::TERM_GREEN,
                     ));
                 } else if args.iter().any(|a| a == "-s") {
                     out.push((String::from("WMOS"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-r") {
-                    out.push((String::from("87.0.0"), color::TERM_GREEN));
+                    out.push((String::from("88.0.0"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-m") {
                     out.push((String::from("x86_64"), color::TERM_GREEN));
                 } else if args.iter().any(|a| a == "-n") {
@@ -1987,8 +1987,8 @@ impl TerminalState {
             }
             "sw_vers" => {
                 out.push((String::from("ProductName:    WMOS Sequoia Bare-Metal PC, Apple Unified & Zero-Trust OS"), color::TERM_CYAN));
-                out.push((String::from("ProductVersion: 87.0.0"), color::TEXT_PRIMARY));
-                out.push((String::from("BuildVersion:   26M8700"), color::TEXT_PRIMARY));
+                out.push((String::from("ProductVersion: 88.0.0"), color::TEXT_PRIMARY));
+                out.push((String::from("BuildVersion:   26M8800"), color::TEXT_PRIMARY));
                 out.push((
                     format!(
                         "UiShellPlugin:  {} ({}) | Apps: {}/{} | Locale: {}",
@@ -2123,6 +2123,7 @@ impl TerminalState {
                     "audio" => "audio [info|beep [hz]|chime|mixtest|vol <0..100>|mute|unmute] - control Intel HDA/AC97 & 4-ch PCM mixer",
                     "play" | "media" => "play [--decode|--stream] [path|list|gallery] - continuous chunked MP4/MKV/WebM/MP3 & Photos Gallery",
                     "gcc" => "gcc [--toolchain-status|--tcc|--run] [flags] <files...> [-o <out>] - Real GNU GCC (/opt/gcc) with TinyCC fallback",
+                    "g++" | "c++" | "x86_64-wmos-g++" => "g++/c++ [--toolchain-status|--run] [-std=c++17|c++20] [flags] <files...> [-o <out>] - Real GNU G++ C++17/20 + libstdc++ (/opt/gcc)",
                     "cc" | "tcc" => "cc/tcc <file.c...> [-o <out.elf>] | --run <file.c> - Native Ring-3 TinyCC C99 compiler",
                     "as" => "as [flags] <file.s> -o <out.o> - GNU Assembler (from /opt/gcc toolchain disk)",
                     "ld" => "ld [flags] <objs...> -o <out.elf> - GNU Linker (from /opt/gcc toolchain disk)",
@@ -2131,7 +2132,7 @@ impl TerminalState {
                     "objdump" => "objdump [-d|-h|-t|-x] <obj|elf> - inspect & disassemble ELF64 binaries (GNU Binutils)",
                     "strip" => "strip [flags] <elf> - strip debug/symbol tables from ELF64 binaries (GNU Binutils)",
                     "ranlib" => "ranlib <lib.a> - generate archive symbol index (GNU Binutils)",
-                    "make" => "make [clean] [CC=gcc|tcc] [project_dir] - build multi-file C projects from Makefile via GNU GCC or TinyCC",
+                    "make" => "make [clean] [CC=gcc|tcc] [CXX=g++] [project_dir] - build multi-file C/C++ projects from Makefile via GNU GCC/G++ or TinyCC",
                     "space" => "space [1..4|overview] - switch macOS Virtual Desktops (Spaces 1..4) or open Mission Control (F6)",
                     "backup" => "backup [save|restore] [path] - save/restore OS config, reminders & custom CAs to /usb or /disk",
                     "usb" => "usb [info|ls|cat <file>|eject|mount] - inspect, browse, safely eject or remount USB 3.0 U-disk",
@@ -2276,7 +2277,7 @@ impl TerminalState {
                 let host = crate::prefs::get().hostname;
                 out.push((format!("  __      ____  __  ___  ___   | wmos@{}", host), color::TERM_CYAN));
                 out.push((
-                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v87.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
+                    format!("  \\ \\ /\\ / /  \\/  |/ _ \\/ __|  | OS: WMOS v88.0.0 x86_64 (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2)"),
                     color::TERM_CYAN,
                 ));
                 out.push((
@@ -2763,7 +2764,7 @@ impl TerminalState {
                 return (out, true, ShellAction::ToggleSpotlight);
             }
             "info" => {
-                out.push((String::from("OS: wmos v87.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
+                out.push((String::from("OS: wmos v88.0.0 | Arch: x86_64 SMP (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP + Apple Unified)"), color::TEXT_PRIMARY));
                 out.push((
                     format!("Limine rev {} | HHDM {:#x} | MemMap {} entries", summary.limine_revision, summary.hhdm_offset, summary.memmap_entries),
                     color::TEXT_MUTED,
@@ -2905,7 +2906,7 @@ impl TerminalState {
                     let disks = block::list_disks();
                     let active = block::active_disk().map(|d| d.bus);
                     out.push((
-                        String::from("WMOS v87.0.0 Bare-Metal UEFI/GPT Disk Installer"),
+                        String::from("WMOS v88.0.0 Bare-Metal UEFI/GPT Disk Installer"),
                         color::TERM_CYAN,
                     ));
                     if disks.is_empty() {
@@ -2969,7 +2970,7 @@ impl TerminalState {
                             let mib = (rep.target_sectors * 512) / MIB;
                             out.push((
                                 format!(
-                                    "WMOS v87.0.0 installed cleanly to {} ({}, {} MiB)!",
+                                    "WMOS v88.0.0 installed cleanly to {} ({}, {} MiB)!",
                                     rep.target_bus.name(),
                                     rep.target_model,
                                     mib
@@ -3601,6 +3602,14 @@ impl TerminalState {
                             block::BlockBus::Ahci => ahci::disk_info()
                                 .map(|a| format!(" port={}", a.port))
                                 .unwrap_or_default(),
+                            block::BlockBus::Ahci1
+                            | block::BlockBus::Ahci2
+                            | block::BlockBus::Ahci3 => d
+                                .bus
+                                .ahci_slot()
+                                .and_then(ahci::disk_info_at)
+                                .map(|a| format!(" port={}", a.port))
+                                .unwrap_or_default(),
                             block::BlockBus::Usb => String::from(" [xHCI BOT/SCSI]"),
                         };
                         out.push((
@@ -3662,7 +3671,7 @@ impl TerminalState {
                         let ok = crate::gfx::apps::text_editor_v70_selftest();
                         out.push((
                             format!(
-                                "TextEdit Pro v87.0.0 selftest: {}",
+                                "TextEdit Pro v88.0.0 selftest: {}",
                                 if ok { "PASS" } else { "FAIL" }
                             ),
                             if ok { color::TERM_GREEN } else { color::DOT_RED },
@@ -4321,6 +4330,95 @@ impl TerminalState {
                     return (out, ok, ShellAction::None);
                 }
             }
+            "g++" | "c++" | "x86_64-wmos-g++" => {
+                if args.iter().any(|a| a == "--toolchain-status") {
+                    for line in gnu_gcc::format_toolchain_status().lines() {
+                        let col = if line.starts_with("===") {
+                            color::TERM_CYAN
+                        } else if line.contains("READY") || line.contains("mounted at") {
+                            color::TERM_GREEN
+                        } else {
+                            color::TEXT_PRIMARY
+                        };
+                        out.push((String::from(line), col));
+                    }
+                    return (out, true, ShellAction::None);
+                }
+                if gnu_gcc::is_real_gxx_available() {
+                    if args.is_empty() {
+                        match gnu_gcc::gxx_version() {
+                            Ok(v) => {
+                                out.push((format!("WMOS Real GNU G++: {}", v), color::TERM_GREEN));
+                                out.push((
+                                    String::from("Usage: g++ [flags] <file.cpp...> [-o <out>] | g++ --run -std=c++20 <file.cpp> | g++ --toolchain-status"),
+                                    color::TEXT_MUTED,
+                                ));
+                            }
+                            Err(e) => {
+                                out.push((format!("g++: {}", e), color::DOT_RED));
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    } else {
+                        match gnu_gcc::invoke_gxx(args, &self.cwd) {
+                            Ok(r) => {
+                                if !r.stdout.trim().is_empty() {
+                                    for line in r.stdout.lines() {
+                                        out.push((String::from(line), color::TEXT_PRIMARY));
+                                    }
+                                }
+                                if let Some(exec) = r.run_exec {
+                                    for line in exec.stdout.lines() {
+                                        out.push((String::from(line), color::TEXT_PRIMARY));
+                                    }
+                                    out.push((
+                                        format!(
+                                            "[g++] {} -> {} B ELF64 | exit={}",
+                                            r.out_path.as_deref().unwrap_or("/tmp/wmos_gxx_run.elf"),
+                                            r.out_bytes,
+                                            exec.exit_code
+                                        ),
+                                        if exec.exit_code == 0 {
+                                            color::TERM_GREEN
+                                        } else {
+                                            color::TERM_AMBER
+                                        },
+                                    ));
+                                    return (out, exec.exit_code == 0, ShellAction::None);
+                                }
+                                if let Some(ref p) = r.out_path {
+                                    if r.out_bytes > 0 {
+                                        out.push((
+                                            format!(
+                                                "Compiled -> {} ({} B static x86_64 ELF64 via GNU G++)",
+                                                p, r.out_bytes
+                                            ),
+                                            color::TERM_GREEN,
+                                        ));
+                                    }
+                                }
+                                return (out, r.exit_code == 0, ShellAction::None);
+                            }
+                            Err(e) => {
+                                for line in e.lines() {
+                                    out.push((String::from(line), color::DOT_RED));
+                                }
+                                return (out, false, ShellAction::None);
+                            }
+                        }
+                    }
+                } else {
+                    out.push((
+                        String::from("g++: Real GNU G++ (/opt/gcc/bin/g++ + cc1plus + libstdc++.a) is not mounted."),
+                        color::TERM_AMBER,
+                    ));
+                    out.push((
+                        String::from("Attach wmos-gnu-gcc.img (FAT32 volume label WMOSGCC) to mount /opt/gcc, then check 'gcc --toolchain-status'."),
+                        color::TEXT_MUTED,
+                    ));
+                    return (out, false, ShellAction::None);
+                }
+            }
             "cc" | "tcc" => {
                 let (tcc_out, ok) = self.execute_tcc_command(args);
                 out.extend(tcc_out);
@@ -4359,11 +4457,14 @@ impl TerminalState {
                 let mut clean_only = false;
                 let mut dir_arg: Option<String> = None;
                 let mut cc_override: Option<&str> = None;
+                let mut cxx_override: Option<&str> = None;
                 for a in args {
                     if a == "clean" {
                         clean_only = true;
                     } else if let Some(val) = a.strip_prefix("CC=") {
                         cc_override = Some(val);
+                    } else if let Some(val) = a.strip_prefix("CXX=") {
+                        cxx_override = Some(val);
                     } else if a != "-C" {
                         dir_arg = Some(self.resolve_path(a));
                     }
@@ -4380,19 +4481,43 @@ impl TerminalState {
                         String::from("/home/wmos/Code/project")
                     }
                 });
-                let use_gnu_gcc = match cc_override {
-                    Some(v) if v.eq_ignore_ascii_case("tcc") || v.eq_ignore_ascii_case("cc") => false,
-                    Some(v)
-                        if v.eq_ignore_ascii_case("gcc")
-                            || v.ends_with("/gcc")
-                            || v.eq_ignore_ascii_case("x86_64-wmos-gcc") =>
-                    {
-                        true
+                let is_gxx_cli = |v: &str| {
+                    v.eq_ignore_ascii_case("g++")
+                        || v.ends_with("/g++")
+                        || v.eq_ignore_ascii_case("c++")
+                        || v.ends_with("/c++")
+                        || v.eq_ignore_ascii_case("x86_64-wmos-g++")
+                };
+                let is_gcc_cli = |v: &str| {
+                    v.eq_ignore_ascii_case("gcc")
+                        || v.ends_with("/gcc")
+                        || v.eq_ignore_ascii_case("x86_64-wmos-gcc")
+                        || is_gxx_cli(v)
+                };
+                let needs_gxx = match cxx_override {
+                    Some(v) => is_gxx_cli(v),
+                    None => {
+                        cc_override.map_or(false, is_gxx_cli)
+                            || gnu_gcc::makefile_requests_gxx(&dir_abs)
                     }
-                    Some(_) => false,
-                    None => gnu_gcc::makefile_requests_gcc(&dir_abs),
+                };
+                let use_gnu_gcc = if needs_gxx {
+                    true
+                } else {
+                    match cc_override {
+                        Some(v) if v.eq_ignore_ascii_case("tcc") || v.eq_ignore_ascii_case("cc") => false,
+                        Some(v) => is_gcc_cli(v),
+                        None => gnu_gcc::makefile_requests_gcc(&dir_abs),
+                    }
                 };
                 if use_gnu_gcc {
+                    if !clean_only && needs_gxx && !gnu_gcc::is_real_gxx_available() {
+                        out.push((
+                            String::from("make: C++ build (CXX=g++ or .cpp sources) requires /opt/gcc/bin/g++ + cc1plus (attach wmos-gnu-gcc.img; check 'gcc --toolchain-status')"),
+                            color::DOT_RED,
+                        ));
+                        return (out, false, ShellAction::None);
+                    }
                     if !clean_only && !gnu_gcc::is_real_gcc_available() {
                         if cc_override.is_some() {
                             out.push((
@@ -4406,7 +4531,17 @@ impl TerminalState {
                             color::TEXT_MUTED,
                         ));
                     } else {
-                        match gnu_gcc::run_gnu_makefile(&dir_abs, clean_only) {
+                        let make_res = if cc_override.is_none() && cxx_override.is_none() {
+                            gnu_gcc::run_gnu_makefile(&dir_abs, clean_only)
+                        } else {
+                            gnu_gcc::run_gnu_makefile_with_overrides(
+                                &dir_abs,
+                                clean_only,
+                                cc_override,
+                                cxx_override,
+                            )
+                        };
+                        match make_res {
                             Ok(m) => {
                                 if m.cleaned {
                                     out.push((format!("make clean: removed {} (.o + target)", m.target), color::TERM_AMBER));
@@ -6451,7 +6586,7 @@ impl TerminalState {
                             .unwrap_or_else(|| String::from(default_dst));
                         let host = crate::prefs::get().hostname;
                         let mut body = format!(
-                            "# WMOS v87.0.0 System Backup\nVERSION=87.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
+                            "# WMOS v88.0.0 System Backup\nVERSION=88.0.0\nHOSTNAME={}\nLOCALE={}\nTHEME={}\n",
                             host,
                             i18n::current().code(),
                             self.active_theme.name()
@@ -10874,7 +11009,7 @@ impl TerminalState {
                 }
             }
             "about" => {
-                out.push((String::from("wmos v87.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
+                out.push((String::from("wmos v88.0.0 - Apple Unified Commercial OS (CJK TTF/IME + IPv6/HTTP2/WireGuard + TPM2/SMAP)"), color::TERM_CYAN));
                 out.push((String::from("Continuous Video Streaming | Multi-File C99 Make | RSA/P-256 TLS 1.3 | Mission Control | Android Super Device APK"), color::TEXT_MUTED));
             }
             "reboot" => {

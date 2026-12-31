@@ -12,10 +12,16 @@ const MS_BASIC_DATA_GUID: [u8; 16] = [
     0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7,
 ];
 
-const MAX_DIR_DEPTH: usize = 12;
-const MAX_FAT_FILES: usize = 2048;
-const MAX_CLUSTER_HOPS: usize = 262_144;
-const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum nested directory depth indexed and created on FAT32 volumes.
+pub const MAX_DIR_DEPTH: usize = 16;
+/// Maximum number of file records indexed per mounted FAT32 volume.
+pub const MAX_FAT_FILES: usize = 4096;
+/// Maximum FAT cluster chain hops traversed during read, scan, or free operations.
+pub const MAX_CLUSTER_HOPS: usize = 524_288;
+/// Maximum single-file read or write byte size (`96 MiB`, sufficient for GNU `cc1plus`).
+pub const MAX_READ_BYTES: usize = 96 * 1024 * 1024;
+/// Maximum contiguous sector run coalesced per `read_file` DMA transfer (`64 KiB`).
+pub const MAX_READ_BURST_SECTORS: u64 = 128;
 const FAT_EOC: u32 = 0x0FFF_FFFF;
 
 /// Summary metadata for a mounted FAT32 volume.
@@ -53,6 +59,23 @@ pub struct Fat32Volume {
     pub total_clusters: u32,
     pub files: Vec<FatFileRecord>,
     pub dirs: Vec<String>,
+    pub file_index: Vec<(String, usize)>,
+    pub dir_index: Vec<String>,
+}
+
+#[inline]
+fn cmp_lower_with_raw(lower_key: &str, raw_query: &str) -> core::cmp::Ordering {
+    let a = lower_key.as_bytes();
+    let b = raw_query.as_bytes();
+    let n = a.len().min(b.len());
+    for i in 0..n {
+        let ca = a[i];
+        let cb = b[i].to_ascii_lowercase();
+        if ca != cb {
+            return ca.cmp(&cb);
+        }
+    }
+    a.len().cmp(&b.len())
 }
 
 impl Fat32Volume {
@@ -69,15 +92,74 @@ impl Fat32Volume {
         }
     }
 
+    /// Rebuilds the sorted ASCII-lowercase `O(log N)` lookup indexes from `self.files` and `self.dirs`.
+    pub fn rebuild_index(&mut self) {
+        self.file_index.clear();
+        self.file_index.reserve(self.files.len());
+        for (idx, rec) in self.files.iter().enumerate() {
+            self.file_index.push((rec.path.to_ascii_lowercase(), idx));
+        }
+        self.file_index
+            .sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+        self.dir_index.clear();
+        self.dir_index.reserve(self.dirs.len());
+        for d in &self.dirs {
+            self.dir_index.push(d.to_ascii_lowercase());
+        }
+        self.dir_index.sort();
+        self.dir_index.dedup();
+    }
+
+    fn find_file_idx(&self, norm: &str) -> Option<usize> {
+        let pos = self
+            .file_index
+            .partition_point(|(k, _)| cmp_lower_with_raw(k, norm) == core::cmp::Ordering::Less);
+        let mut first_ci: Option<usize> = None;
+        for (k, idx) in &self.file_index[pos..] {
+            if cmp_lower_with_raw(k, norm) != core::cmp::Ordering::Equal {
+                break;
+            }
+            if let Some(rec) = self.files.get(*idx) {
+                if rec.path == norm {
+                    return Some(*idx);
+                }
+                if first_ci.is_none() {
+                    first_ci = Some(*idx);
+                }
+            }
+        }
+        first_ci
+    }
+
+    /// Looks up a file record by normalized path using `O(log N)` ASCII-case-insensitive binary search
+    /// (preferring an exact-case match when present).
+    pub fn find_file(&self, norm: &str) -> Option<&FatFileRecord> {
+        let idx = self.find_file_idx(norm)?;
+        self.files.get(idx)
+    }
+
+    /// Looks up a mutable file record by normalized path using `O(log N)` binary search.
+    #[allow(dead_code)]
+    pub fn find_file_mut(&mut self, norm: &str) -> Option<&mut FatFileRecord> {
+        let idx = self.find_file_idx(norm)?;
+        self.files.get_mut(idx)
+    }
+
+    /// Returns `true` if a directory matching `norm` (ASCII case-insensitive) exists in `O(log N)`.
+    pub fn has_dir(&self, norm: &str) -> bool {
+        self.dir_index
+            .binary_search_by(|k| cmp_lower_with_raw(k, norm))
+            .is_ok()
+    }
+
     /// Returns `true` if this volume carries the `WMOSGCC` volume label or a `<prefix>/bin/gcc` binary.
     pub fn is_gcc_toolchain_volume(&self) -> bool {
         if self.volume_label.eq_ignore_ascii_case("WMOSGCC") {
             return true;
         }
         let expected = format!("{}/bin/gcc", self.mount_prefix);
-        self.files
-            .iter()
-            .any(|f| f.path == expected || f.path.eq_ignore_ascii_case(&expected))
+        self.find_file(&expected).is_some()
     }
 }
 
@@ -342,6 +424,32 @@ fn alloc_chain(vol: &Fat32Volume, num_clusters: usize) -> Result<u32, &'static s
     Ok(found.first().copied().unwrap_or(0))
 }
 
+fn read_sectors_burst(
+    bus: block::BlockBus,
+    lba: u64,
+    sectors: u16,
+    dst: &mut [u8],
+) -> Result<(), &'static str> {
+    if block::read_bus_sectors(bus, lba, sectors, dst).is_ok() {
+        return Ok(());
+    }
+    if sectors <= 8 {
+        return Err("Block sector read failed");
+    }
+    let mut rem = sectors;
+    let mut cur_lba = lba;
+    let mut off = 0usize;
+    while rem > 0 {
+        let chunk = rem.min(8);
+        let bytes = (chunk as usize) * 512;
+        block::read_bus_sectors(bus, cur_lba, chunk, &mut dst[off..off + bytes])?;
+        rem -= chunk;
+        cur_lba += chunk as u64;
+        off += bytes;
+    }
+    Ok(())
+}
+
 fn read_chain(
     bus: block::BlockBus,
     fat_start_lba: u64,
@@ -363,9 +471,11 @@ fn read_chain(
     };
     let mut out = Vec::with_capacity(init_cap);
 
-    // Coalesce contiguous clusters up to 8 sectors (4 KiB) per DMA transfer so each
-    // low-level block read matches AHCI's 4 KiB bounce buffer and keeps IRQs responsive.
-    let max_run_clusters = (8u64 / sectors_per_cluster).max(1) as usize;
+    // Coalesce contiguous clusters up to 128 sectors (64 KiB) per DMA burst, capped to file need,
+    // with automatic 8-sector fallback if a storage controller rejects large transfers.
+    let burst_clusters = (MAX_READ_BURST_SECTORS / sectors_per_cluster).max(1) as usize;
+    let needed_clusters = max_bytes.div_ceil(cluster_bytes).max(1);
+    let max_run_clusters = burst_clusters.min(needed_clusters);
     let mut run_buf = vec![0u8; max_run_clusters * cluster_bytes];
 
     // Cache the active 512-byte FAT sector across consecutive cluster lookups (128x fewer FAT reads).
@@ -394,6 +504,7 @@ fn read_chain(
 
     let mut cluster = Some(start_cluster);
     let mut hops = 0usize;
+    let mut last_wdt_hops = 0usize;
 
     while let Some(c) = cluster {
         if out.len() >= max_bytes || hops >= MAX_CLUSTER_HOPS {
@@ -425,13 +536,14 @@ fn read_chain(
         let lba = cluster_to_lba(data_start_lba, sectors_per_cluster, c);
         let run_sectors = (run_len as u64) * sectors_per_cluster;
         let run_bytes = run_len * cluster_bytes;
-        block::read_bus_sectors(bus, lba, run_sectors as u16, &mut run_buf[..run_bytes]).ok()?;
+        read_sectors_burst(bus, lba, run_sectors as u16, &mut run_buf[..run_bytes]).ok()?;
 
         let need = (max_bytes - out.len()).min(run_bytes);
         out.extend_from_slice(&run_buf[..need]);
 
-        if (hops & 0xFF) == 0 {
+        if hops.saturating_sub(last_wdt_hops) >= 64 {
             crate::task::wdt_kick();
+            last_wdt_hops = hops;
         }
         if out.len() >= max_bytes {
             break;
@@ -702,118 +814,117 @@ fn walk_dir(
     fat_start_lba: u64,
     data_start_lba: u64,
     sectors_per_cluster: u64,
-    cluster: u32,
-    prefix: &str,
-    depth: usize,
+    root_cluster: u32,
     files: &mut Vec<FatFileRecord>,
     dirs: &mut Vec<String>,
     root_label: &mut Option<String>,
 ) {
-    if depth > MAX_DIR_DEPTH || files.len() >= MAX_FAT_FILES {
-        return;
-    }
-    crate::task::wdt_kick();
+    let mut stack: Vec<(u32, String, usize)> = Vec::new();
+    stack.push((root_cluster, String::new(), 0));
 
-    let Some(dir_data) = read_chain(
-        bus,
-        fat_start_lba,
-        data_start_lba,
-        sectors_per_cluster,
-        cluster,
-        256 * 1024,
-        false,
-    ) else {
-        return;
-    };
-
-    let mut lfn_slots = [[0u16; 13]; 20];
-    let mut lfn_mask: u32 = 0;
-
-    for ent in dir_data.chunks_exact(32) {
-        let first = ent[0];
-        if first == 0x00 {
-            break;
-        }
-        if first == 0xE5 {
-            lfn_mask = 0;
+    while let Some((cluster, prefix, depth)) = stack.pop() {
+        if depth > MAX_DIR_DEPTH || files.len() >= MAX_FAT_FILES {
             continue;
         }
+        crate::task::wdt_kick();
 
-        let attr = ent[11];
-        if attr == 0x0F {
-            if (first & 0x40) != 0 {
-                lfn_slots = [[0u16; 13]; 20];
-                lfn_mask = 0;
-            }
-            let seq = (first & 0x1F) as usize;
-            if (1..=20).contains(&seq) {
-                let s = &mut lfn_slots[seq - 1];
-                for i in 0..5 {
-                    s[i] = u16::from_le_bytes([ent[1 + i * 2], ent[2 + i * 2]]);
-                }
-                for i in 0..6 {
-                    s[5 + i] = u16::from_le_bytes([ent[14 + i * 2], ent[15 + i * 2]]);
-                }
-                for i in 0..2 {
-                    s[11 + i] = u16::from_le_bytes([ent[28 + i * 2], ent[29 + i * 2]]);
-                }
-                lfn_mask |= 1 << (seq - 1);
-            }
+        let Some(dir_data) = read_chain(
+            bus,
+            fat_start_lba,
+            data_start_lba,
+            sectors_per_cluster,
+            cluster,
+            256 * 1024,
+            false,
+        ) else {
             continue;
-        }
-
-        let lfn_name = decode_lfn(&lfn_slots, lfn_mask);
-        lfn_mask = 0;
-
-        if (attr & 0x08) != 0 {
-            if depth == 0 && root_label.is_none() {
-                let lbl = decode_volume_label(&ent[0..11]);
-                if !lbl.is_empty() {
-                    *root_label = Some(lbl);
-                }
-            }
-            continue;
-        }
-
-        let name = lfn_name.unwrap_or_else(|| decode_short_name(ent));
-        if name.is_empty() || name == "." || name == ".." {
-            continue;
-        }
-
-        let hi_cluster = u16::from_le_bytes([ent[20], ent[21]]) as u32;
-        let lo_cluster = u16::from_le_bytes([ent[26], ent[27]]) as u32;
-        let start_cluster = (hi_cluster << 16) | lo_cluster;
-        let size = u32::from_le_bytes([ent[28], ent[29], ent[30], ent[31]]) as usize;
-
-        let full_path = if prefix.is_empty() {
-            format!("{}/{}", mount_prefix, name)
-        } else {
-            format!("{}/{}", prefix, name)
         };
 
-        if (attr & 0x10) != 0 {
-            if start_cluster >= 2 {
-                dirs.push(full_path.clone());
-                walk_dir(
-                    bus,
-                    mount_prefix,
-                    fat_start_lba,
-                    data_start_lba,
-                    sectors_per_cluster,
-                    start_cluster,
-                    &full_path,
-                    depth + 1,
-                    files,
-                    dirs,
-                    root_label,
-                );
+        let mut lfn_slots = [[0u16; 13]; 20];
+        let mut lfn_mask: u32 = 0;
+        let mut child_dirs: Vec<(u32, String, usize)> = Vec::new();
+
+        for ent in dir_data.chunks_exact(32) {
+            let first = ent[0];
+            if first == 0x00 {
+                break;
             }
-        } else if files.len() < MAX_FAT_FILES {
-            files.push(FatFileRecord {
-                path: full_path,
-                start_cluster,
-                size,
-            });
+            if first == 0xE5 {
+                lfn_mask = 0;
+                continue;
+            }
+
+            let attr = ent[11];
+            if attr == 0x0F {
+                if (first & 0x40) != 0 {
+                    lfn_slots = [[0u16; 13]; 20];
+                    lfn_mask = 0;
+                }
+                let seq = (first & 0x1F) as usize;
+                if (1..=20).contains(&seq) {
+                    let s = &mut lfn_slots[seq - 1];
+                    for i in 0..5 {
+                        s[i] = u16::from_le_bytes([ent[1 + i * 2], ent[2 + i * 2]]);
+                    }
+                    for i in 0..6 {
+                        s[5 + i] = u16::from_le_bytes([ent[14 + i * 2], ent[15 + i * 2]]);
+                    }
+                    for i in 0..2 {
+                        s[11 + i] = u16::from_le_bytes([ent[28 + i * 2], ent[29 + i * 2]]);
+                    }
+                    lfn_mask |= 1 << (seq - 1);
+                }
+                continue;
+            }
+
+            let lfn_name = decode_lfn(&lfn_slots, lfn_mask);
+            lfn_mask = 0;
+
+            if (attr & 0x08) != 0 {
+                if depth == 0 && root_label.is_none() {
+                    let lbl = decode_volume_label(&ent[0..11]);
+                    if !lbl.is_empty() {
+                        *root_label = Some(lbl);
+                    }
+                }
+                continue;
+            }
+
+            let name = lfn_name.unwrap_or_else(|| decode_short_name(ent));
+            if name.is_empty() || name == "." || name == ".." {
+                continue;
+            }
+
+            let hi_cluster = u16::from_le_bytes([ent[20], ent[21]]) as u32;
+            let lo_cluster = u16::from_le_bytes([ent[26], ent[27]]) as u32;
+            let start_cluster = (hi_cluster << 16) | lo_cluster;
+            let size = u32::from_le_bytes([ent[28], ent[29], ent[30], ent[31]]) as usize;
+
+            let full_path = if prefix.is_empty() {
+                format!("{}/{}", mount_prefix, name)
+            } else {
+                format!("{}/{}", prefix, name)
+            };
+
+            if (attr & 0x10) != 0 {
+                if start_cluster >= 2 {
+                    dirs.push(full_path.clone());
+                    if depth < MAX_DIR_DEPTH {
+                        child_dirs.push((start_cluster, full_path, depth + 1));
+                    }
+                }
+            } else if files.len() < MAX_FAT_FILES {
+                files.push(FatFileRecord {
+                    path: full_path,
+                    start_cluster,
+                    size,
+                });
+            }
+        }
+
+        drop(dir_data);
+        for child in child_dirs.into_iter().rev() {
+            stack.push(child);
         }
     }
 }
@@ -1116,8 +1227,6 @@ fn refresh_index(vol: &mut Fat32Volume) {
         vol.data_start_lba,
         vol.sectors_per_cluster,
         vol.root_cluster,
-        "",
-        0,
         &mut vol.files,
         &mut vol.dirs,
         &mut root_label,
@@ -1127,6 +1236,7 @@ fn refresh_index(vol: &mut Fat32Volume) {
     }
     vol.files.sort_by(|a, b| a.path.cmp(&b.path));
     vol.dirs.sort();
+    vol.rebuild_index();
 }
 
 /// Scans the active primary disk for a GPT EFI/FAT32 partition and indexes all files.
@@ -1206,6 +1316,8 @@ pub fn scan_bus_with_prefix(
         total_clusters,
         files: Vec::new(),
         dirs: Vec::new(),
+        file_index: Vec::new(),
+        dir_index: Vec::new(),
     };
     refresh_index(&mut vol);
 
@@ -1330,7 +1442,7 @@ pub fn mkdir_path(vol: &mut Fat32Volume, rel_path: &str) -> Result<(), &'static 
         .filter(|s| !s.is_empty())
         .collect();
     if parts.is_empty() || parts.len() > MAX_DIR_DEPTH {
-        return Err("Invalid FAT32 directory depth (1..=12)");
+        return Err("Invalid FAT32 directory depth (1..=16)");
     }
     let mut cur = vol.root_cluster;
     for seg in parts {

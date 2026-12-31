@@ -318,19 +318,10 @@ fn probe_vfs_dentry_uncached(norm: &str) -> (bool, bool, usize) {
     if norm.starts_with("opt/gcc/") {
         let mut guard = IrqGuard::acquire(&GCCFS);
         if let Some(vol) = guard.inner_mut().as_ref() {
-            if let Some(rec) = vol
-                .files
-                .iter()
-                .find(|f| f.path == norm)
-                .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(norm)))
-            {
+            if let Some(rec) = vol.find_file(norm) {
                 return (true, false, rec.size);
             }
-            if vol
-                .dirs
-                .iter()
-                .any(|d| d == norm || d.eq_ignore_ascii_case(norm))
-            {
+            if vol.has_dir(norm) {
                 return (true, true, 0);
             }
             return (false, false, 0);
@@ -339,19 +330,10 @@ fn probe_vfs_dentry_uncached(norm: &str) -> (bool, bool, usize) {
     if norm.starts_with("disk/") {
         let mut guard = IrqGuard::acquire(&DISKFS);
         if let Some(vol) = guard.inner_mut().as_ref() {
-            if let Some(rec) = vol
-                .files
-                .iter()
-                .find(|f| f.path == norm)
-                .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(norm)))
-            {
+            if let Some(rec) = vol.find_file(norm) {
                 return (true, false, rec.size);
             }
-            if vol
-                .dirs
-                .iter()
-                .any(|d| d == norm || d.eq_ignore_ascii_case(norm))
-            {
+            if vol.has_dir(norm) {
                 return (true, true, 0);
             }
         }
@@ -360,19 +342,10 @@ fn probe_vfs_dentry_uncached(norm: &str) -> (bool, bool, usize) {
     if norm.starts_with("usb/") {
         let mut guard = IrqGuard::acquire(&USBFS);
         if let Some(vol) = guard.inner_mut().as_ref() {
-            if let Some(rec) = vol
-                .files
-                .iter()
-                .find(|f| f.path == norm)
-                .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(norm)))
-            {
+            if let Some(rec) = vol.find_file(norm) {
                 return (true, false, rec.size);
             }
-            if vol
-                .dirs
-                .iter()
-                .any(|d| d == norm || d.eq_ignore_ascii_case(norm))
-            {
+            if vol.has_dir(norm) {
                 return (true, true, 0);
             }
         }
@@ -1517,6 +1490,9 @@ pub fn mount_gcc_fat32() -> Option<(Fat32Info, usize)> {
         crate::drivers::block::BlockBus::VirtioBlk,
         crate::drivers::block::BlockBus::Nvme,
         crate::drivers::block::BlockBus::Ahci,
+        crate::drivers::block::BlockBus::Ahci1,
+        crate::drivers::block::BlockBus::Ahci2,
+        crate::drivers::block::BlockBus::Ahci3,
     ];
     let disks = crate::drivers::block::list_disks();
     for bus in buses {
@@ -1554,10 +1530,7 @@ pub fn mount_gcc_fat32() -> Option<(Fat32Info, usize)> {
     let primary_is_gcc = {
         let mut guard = IrqGuard::acquire(&DISKFS);
         guard.inner_mut().as_ref().map_or(false, |v| {
-            v.volume_label.eq_ignore_ascii_case("WMOSGCC")
-                || v.files
-                    .iter()
-                    .any(|f| f.path.eq_ignore_ascii_case("disk/bin/gcc"))
+            v.volume_label.eq_ignore_ascii_case("WMOSGCC") || v.find_file("disk/bin/gcc").is_some()
         })
     };
     if primary_is_gcc {
@@ -1747,6 +1720,9 @@ pub fn mount_ext4_disk() -> Option<(Ext4Info, usize)> {
         crate::drivers::block::BlockBus::VirtioBlk,
         crate::drivers::block::BlockBus::Nvme,
         crate::drivers::block::BlockBus::Ahci,
+        crate::drivers::block::BlockBus::Ahci1,
+        crate::drivers::block::BlockBus::Ahci2,
+        crate::drivers::block::BlockBus::Ahci3,
         crate::drivers::block::BlockBus::Usb,
     ];
     let disks = crate::drivers::block::list_disks();
@@ -1886,11 +1862,7 @@ pub fn file_extents_with_bus(
     let meta = if norm.starts_with("disk/") {
         let mut guard = IrqGuard::acquire(&DISKFS);
         let vol = guard.inner_mut().as_ref()?;
-        let rec = vol
-            .files
-            .iter()
-            .find(|f| f.path == norm)
-            .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
+        let rec = vol.find_file(&norm)?;
         (
             vol.bus,
             vol.fat_start_lba,
@@ -1902,11 +1874,7 @@ pub fn file_extents_with_bus(
     } else if norm.starts_with("usb/") {
         let mut guard = IrqGuard::acquire(&USBFS);
         let vol = guard.inner_mut().as_ref()?;
-        let rec = vol
-            .files
-            .iter()
-            .find(|f| f.path == norm)
-            .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
+        let rec = vol.find_file(&norm)?;
         (
             vol.bus,
             vol.fat_start_lba,
@@ -1918,11 +1886,7 @@ pub fn file_extents_with_bus(
     } else if norm.starts_with("opt/gcc/") {
         let mut guard = IrqGuard::acquire(&GCCFS);
         let vol = guard.inner_mut().as_ref()?;
-        let rec = vol
-            .files
-            .iter()
-            .find(|f| f.path == norm)
-            .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
+        let rec = vol.find_file(&norm)?;
         (
             vol.bus,
             vol.fat_start_lba,
@@ -1957,11 +1921,7 @@ pub fn read(name: &str) -> Option<Vec<u8>> {
         let meta = {
             let mut guard = IrqGuard::acquire(&DISKFS);
             let vol = guard.inner_mut().as_ref()?;
-            let rec = vol
-                .files
-                .iter()
-                .find(|f| f.path == norm)
-                .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
+            let rec = vol.find_file(&norm)?;
             (
                 vol.bus,
                 vol.fat_start_lba,
@@ -1982,20 +1942,16 @@ pub fn read(name: &str) -> Option<Vec<u8>> {
         let meta = {
             let mut guard = IrqGuard::acquire(&GCCFS);
             if let Some(vol) = guard.inner_mut().as_ref() {
-                vol.files
-                    .iter()
-                    .find(|f| f.path == norm)
-                    .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))
-                    .map(|rec| {
-                        (
-                            vol.bus,
-                            vol.fat_start_lba,
-                            vol.data_start_lba,
-                            vol.sectors_per_cluster,
-                            rec.start_cluster,
-                            rec.size,
-                        )
-                    })
+                vol.find_file(&norm).map(|rec| {
+                    (
+                        vol.bus,
+                        vol.fat_start_lba,
+                        vol.data_start_lba,
+                        vol.sectors_per_cluster,
+                        rec.start_cluster,
+                        rec.size,
+                    )
+                })
             } else {
                 None
             }
@@ -2011,11 +1967,7 @@ pub fn read(name: &str) -> Option<Vec<u8>> {
         let meta = {
             let mut guard = IrqGuard::acquire(&USBFS);
             let vol = guard.inner_mut().as_ref()?;
-            let rec = vol
-                .files
-                .iter()
-                .find(|f| f.path == norm)
-                .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))?;
+            let rec = vol.find_file(&norm)?;
             (
                 vol.bus,
                 vol.fat_start_lba,
@@ -2125,10 +2077,7 @@ pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
             let mut guard = IrqGuard::acquire(&DISKFS);
             let vol = guard.inner_mut().as_mut().ok_or("No FAT32 disk mounted")?;
             let mut combined = vol
-                .files
-                .iter()
-                .find(|f| f.path == norm)
-                .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))
+                .find_file(&norm)
                 .and_then(|rec| fat32::read_file(vol, rec))
                 .unwrap_or_default();
             combined.extend_from_slice(data);
@@ -2148,10 +2097,7 @@ pub fn append(name: &str, data: &[u8]) -> Result<usize, &'static str> {
             let mut guard = IrqGuard::acquire(&USBFS);
             let vol = guard.inner_mut().as_mut().ok_or("No USB FAT32 drive mounted")?;
             let mut combined = vol
-                .files
-                .iter()
-                .find(|f| f.path == norm)
-                .or_else(|| vol.files.iter().find(|f| f.path.eq_ignore_ascii_case(&norm)))
+                .find_file(&norm)
                 .and_then(|rec| fat32::read_file(vol, rec))
                 .unwrap_or_default();
             combined.extend_from_slice(data);
@@ -2189,10 +2135,7 @@ pub fn touch(name: &str) -> Result<(), &'static str> {
         {
             let mut guard = IrqGuard::acquire(&DISKFS);
             let vol = guard.inner_mut().as_mut().ok_or("No FAT32 disk mounted")?;
-            let exists = vol
-                .files
-                .iter()
-                .any(|f| f.path == norm || f.path.eq_ignore_ascii_case(&norm));
+            let exists = vol.find_file(&norm).is_some();
             if !exists {
                 fat32::write_path(vol, rel, &[])?;
                 created = true;
@@ -2214,10 +2157,7 @@ pub fn touch(name: &str) -> Result<(), &'static str> {
         {
             let mut guard = IrqGuard::acquire(&USBFS);
             let vol = guard.inner_mut().as_mut().ok_or("No USB FAT32 drive mounted")?;
-            let exists = vol
-                .files
-                .iter()
-                .any(|f| f.path == norm || f.path.eq_ignore_ascii_case(&norm));
+            let exists = vol.find_file(&norm).is_some();
             if !exists {
                 fat32::write_path(vol, rel, &[])?;
                 created = true;
@@ -2345,4 +2285,200 @@ pub fn self_test() -> bool {
     }
 
     read(TEST_FILE).is_none()
+}
+
+/// Self-test for WMOS v88.0.0 multi-port AHCI (`BlockBus::Ahci1..3`), C++20 FAT32 capacity
+/// constants (`4096` files, `16` dir depth, `96 MiB` reads, `128`-sector bursts), and `O(log N)`
+/// case-insensitive `Fat32Volume` binary-search lookup & index rebuild after mutation.
+#[allow(dead_code)]
+pub fn storage_fat32_v88_selftest() -> bool {
+    use crate::drivers::{ahci, block::BlockBus};
+    use crate::fs::fat32::FatFileRecord;
+
+    // 1. Verify v88 FAT32 and multi-port AHCI capacity constants.
+    if fat32::MAX_DIR_DEPTH < 16
+        || fat32::MAX_FAT_FILES < 4096
+        || fat32::MAX_CLUSTER_HOPS < 524_288
+        || fat32::MAX_READ_BYTES < 96 * 1024 * 1024
+        || fat32::MAX_READ_BURST_SECTORS < 128
+        || ahci::MAX_AHCI_DISKS < 4
+    {
+        return false;
+    }
+
+    // 2. Verify BlockBus::Ahci..Ahci3 canonical names and slot conversions.
+    let ahci_buses = [
+        (0usize, BlockBus::Ahci, "ahci"),
+        (1usize, BlockBus::Ahci1, "ahci1"),
+        (2usize, BlockBus::Ahci2, "ahci2"),
+        (3usize, BlockBus::Ahci3, "ahci3"),
+    ];
+    for &(slot, bus, expected_name) in &ahci_buses {
+        if bus.name() != expected_name
+            || bus.ahci_slot() != Some(slot)
+            || BlockBus::from_ahci_slot(slot) != Some(bus)
+        {
+            return false;
+        }
+    }
+    if BlockBus::from_ahci_slot(ahci::MAX_AHCI_DISKS).is_some()
+        || ahci::disk_info_at(ahci::MAX_AHCI_DISKS).is_some()
+    {
+        return false;
+    }
+
+    // 3. Construct an in-memory Fat32Volume modeling a GNU C++20 toolchain volume on Ahci1.
+    let mut files = Vec::with_capacity(72);
+    files.push(FatFileRecord {
+        path: String::from("opt/gcc/bin/gcc"),
+        start_cluster: 10,
+        size: 1_240_000,
+    });
+    files.push(FatFileRecord {
+        path: String::from("opt/gcc/bin/g++"),
+        start_cluster: 20,
+        size: 1_260_000,
+    });
+    files.push(FatFileRecord {
+        path: String::from("opt/gcc/libexec/gcc/x86_64-linux-gnu/13.3.0/cc1plus"),
+        start_cluster: 30,
+        size: 38_500_000,
+    });
+    files.push(FatFileRecord {
+        path: String::from("opt/gcc/include/c++/13.3.0/MixedCaseHeader.hpp"),
+        start_cluster: 40,
+        size: 4096,
+    });
+    for i in 0..64u32 {
+        files.push(FatFileRecord {
+            path: format!("opt/gcc/include/c++/13.3.0/bits/hdr_{:03}.h", i),
+            start_cluster: 100 + i,
+            size: 1024 + (i as usize) * 16,
+        });
+    }
+
+    let dirs = alloc::vec![
+        String::from("opt/gcc/bin"),
+        String::from("opt/gcc/include"),
+        String::from("opt/gcc/include/c++/13.3.0"),
+        String::from("opt/gcc/include/c++/13.3.0/bits"),
+        String::from("opt/gcc/Libexec/GCC"),
+    ];
+
+    let mut vol = Fat32Volume {
+        bus: BlockBus::Ahci1,
+        mount_prefix: "opt/gcc",
+        volume_label: String::from("WMOSGCC"),
+        sectors_per_cluster: 8,
+        fat_start_lba: 2048,
+        data_start_lba: 4096,
+        num_fats: 2,
+        sectors_per_fat: 1024,
+        root_cluster: 2,
+        total_clusters: 65536,
+        files,
+        dirs,
+        file_index: Vec::new(),
+        dir_index: Vec::new(),
+    };
+    vol.rebuild_index();
+
+    // 4. Exact-case and case-insensitive O(log N) file & dir lookups.
+    let exact = match vol.find_file("opt/gcc/include/c++/13.3.0/MixedCaseHeader.hpp") {
+        Some(r) => r,
+        None => return false,
+    };
+    if exact.start_cluster != 40 || exact.size != 4096 {
+        return false;
+    }
+
+    let ci_hdr = match vol.find_file("OPT/GCC/INCLUDE/C++/13.3.0/mixedcaseheader.hpp") {
+        Some(r) => r,
+        None => return false,
+    };
+    if ci_hdr.start_cluster != 40 || ci_hdr.size != 4096 {
+        return false;
+    }
+
+    let ci_cc1plus = match vol.find_file("opt/gcc/LIBEXEC/gcc/x86_64-linux-gnu/13.3.0/CC1PLUS") {
+        Some(r) => r,
+        None => return false,
+    };
+    if ci_cc1plus.start_cluster != 30 || ci_cc1plus.size != 38_500_000 {
+        return false;
+    }
+
+    let ci_mid = match vol.find_file("opt/gcc/include/c++/13.3.0/BITS/HDR_042.H") {
+        Some(r) => r,
+        None => return false,
+    };
+    if ci_mid.start_cluster != 142 || ci_mid.size != 1024 + 42 * 16 {
+        return false;
+    }
+
+    if !vol.has_dir("opt/gcc/include/c++/13.3.0/bits")
+        || !vol.has_dir("OPT/GCC/INCLUDE/C++/13.3.0/BITS")
+        || !vol.has_dir("opt/gcc/libexec/gcc")
+    {
+        return false;
+    }
+
+    // 5. Miss lookups (non-existent file, directory queried as file, file queried as dir).
+    if vol.find_file("opt/gcc/bin/missing_tool").is_some()
+        || vol.find_file("opt/gcc/include/c++/13.3.0/bits").is_some()
+        || vol.has_dir("opt/gcc/bin/g++")
+        || vol.has_dir("opt/gcc/nonexistent/dir")
+    {
+        return false;
+    }
+
+    // 6. Mutable lookup & toolchain volume detection without volume label.
+    if let Some(rec) = vol.find_file_mut("OPT/GCC/BIN/G++") {
+        rec.size = 1_300_000;
+    } else {
+        return false;
+    }
+    if vol.find_file("opt/gcc/bin/g++").map(|r| r.size) != Some(1_300_000) {
+        return false;
+    }
+    vol.volume_label.clear();
+    if !vol.is_gcc_toolchain_volume() {
+        return false;
+    }
+
+    // 7. Mutation (add, delete, rename) followed by rebuild_index().
+    vol.files.push(FatFileRecord {
+        path: String::from("opt/gcc/include/c++/13.3.0/ranges"),
+        start_cluster: 500,
+        size: 8192,
+    });
+    vol.dirs.push(String::from("opt/gcc/share/doc"));
+    vol.files.retain(|f| f.path != "opt/gcc/bin/g++");
+    if let Some(rec) = vol
+        .files
+        .iter_mut()
+        .find(|f| f.path == "opt/gcc/include/c++/13.3.0/MixedCaseHeader.hpp")
+    {
+        rec.path = String::from("opt/gcc/include/c++/13.3.0/RenamedHeader.hpp");
+    }
+    vol.rebuild_index();
+
+    if vol
+        .find_file("OPT/GCC/INCLUDE/C++/13.3.0/RANGES")
+        .map(|r| r.start_cluster)
+        != Some(500)
+        || !vol.has_dir("OPT/GCC/SHARE/DOC")
+        || vol.find_file("opt/gcc/bin/g++").is_some()
+        || vol
+            .find_file("opt/gcc/include/c++/13.3.0/MixedCaseHeader.hpp")
+            .is_some()
+        || vol
+            .find_file("opt/gcc/include/c++/13.3.0/renamedheader.hpp")
+            .map(|r| r.start_cluster)
+            != Some(40)
+    {
+        return false;
+    }
+
+    true
 }

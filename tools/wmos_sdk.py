@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-WMOS v87.0.0 Cross-Platform Commercial Developer SDK CLI (`tools/wmos_sdk.py`).
+WMOS v88.0.0 Cross-Platform Commercial Developer SDK CLI (`tools/wmos_sdk.py`).
 
 Pure Python 3 standard-library developer toolchain supporting:
   - `init <app_name> [--runtime elf|wasm] [--out <dir>]`:
         Scaffolds a WMOS GUI/Wasm app (`wmos.toml`, `main.c` using `<wmos_ui.h>`, `Makefile`).
-  - `build <dir> [--compiler auto|gcc|tcc]`:
-        Builds an x86_64 static ELF64 (GNU GCC x86-64-v1 / TinyCC / fallback) or
-        WebAssembly 1.0 payload from the project.
+  - `build <dir> [--compiler auto|gcc|g++|tcc]`:
+        Builds an x86_64 static ELF64 (GNU GCC x86-64-v1 / GNU G++ C++20 for
+        `.cpp`/`.cc`/`.cxx` entries / TinyCC / fallback) or WebAssembly 1.0 payload.
   - `pack <dir> --out <file.wapp>`:
         Bundles manifest + payload into the exact `WMOSWAPP` (`WMOS-WAPP1`) binary format
         matching `kernel/src/pkg/wapp.rs` with pure-Python RFC 8032 Ed25519 signing.
@@ -15,11 +15,12 @@ Pure Python 3 standard-library developer toolchain supporting:
         Cryptographically verifies `WMOSWAPP` header, lengths, SHA-256 `WMOS-WAPP1:` digest,
         RFC 8032 Ed25519 signature, manifest fields, and payload magic (`\\x7fELF` / `\\x00asm`).
   - `info`:
-        Displays WMOS SDK version, package spec, developer public key, GNU GCC toolchain
-        support (`x86_64-wmos-gcc` / `wmos-gnu-gcc.img` `/opt/gcc`), and detected compilers.
+        Displays WMOS SDK version, package spec, developer public key, GNU GCC/G++ C++20
+        toolchain support (`x86_64-wmos-gcc`, `x86_64-wmos-g++`, `cc1plus`, `libstdc++.a`,
+        `wmos-gnu-gcc.img` `/opt/gcc`), and detected compilers.
   - `--self-test`:
         Runs RFC 8032 Ed25519 TV1/TV2 checks plus end-to-end `init` -> `build` -> `pack` ->
-        `verify` PASS and 1-byte tamper REJECT tests for ELF & Wasm in an isolated temp dir.
+        `verify` PASS and 1-byte tamper REJECT tests for C, C++20, and Wasm in an isolated temp dir.
 """
 
 from __future__ import annotations
@@ -38,7 +39,8 @@ import tempfile
 from typing import Dict, List, Optional, Tuple
 
 
-SDK_VERSION = "87.0.0"
+SDK_VERSION = "88.0.0"
+CPP_SOURCE_EXTENSIONS = frozenset({".cpp", ".cc", ".cxx", ".c++"})
 WAPP_MAGIC = b"WMOSWAPP"
 WAPP_DOMAIN = b"WMOS-WAPP1:"
 WAPP_HDR_LEN = 80
@@ -683,6 +685,40 @@ def _find_gnu_gcc_compiler(musl_only: bool = False) -> Optional[str]:
     return None
 
 
+def _is_cpp_source(path: pathlib.Path) -> bool:
+    return path.suffix.lower() in CPP_SOURCE_EXTENSIONS
+
+
+def _find_gnu_gxx_compiler(musl_only: bool = False) -> Optional[str]:
+    root = _repo_root()
+    ext = ".exe" if os.name == "nt" else ""
+    musl_local = [
+        root / "gnu-gcc-v1" / "cross" / "bin" / f"x86_64-linux-musl-g++{ext}",
+        root / "gnu-gcc-v1" / "native" / "bin" / f"g++{ext}",
+    ]
+    for lp in musl_local:
+        if lp.is_file() and _is_elf64_x86_64_compiler(str(lp)):
+            return str(lp)
+
+    musl_path_cands = ["x86_64-wmos-g++", "x86_64-linux-musl-g++"]
+    for cand in musl_path_cands:
+        found = shutil.which(cand)
+        if found and _is_elf64_x86_64_compiler(found):
+            return found
+
+    if musl_only:
+        return None
+
+    other_cands = ["x86_64-linux-gnu-g++", "x86_64-elf-g++", "x86_64-none-elf-g++"]
+    if sys.platform.startswith("linux"):
+        other_cands.append("g++")
+    for cand in other_cands:
+        found = shutil.which(cand)
+        if found and _is_elf64_x86_64_compiler(found):
+            return found
+    return None
+
+
 def _find_elf_cross_compiler() -> Optional[str]:
     return _find_gnu_gcc_compiler(musl_only=False)
 
@@ -698,8 +734,8 @@ def _find_tcc_compiler() -> Optional[str]:
 
 
 def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, object]:
-    if compiler not in ("auto", "gcc", "tcc"):
-        raise ValueError(f"Unsupported compiler '{compiler}' (expected auto, gcc, or tcc)")
+    if compiler not in ("auto", "gcc", "g++", "tcc"):
+        raise ValueError(f"Unsupported compiler '{compiler}' (expected auto, gcc, g++, or tcc)")
 
     toml_path = project_dir / "wmos.toml"
     if not toml_path.exists():
@@ -737,16 +773,17 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
             "bytes": out_bin.stat().st_size,
         }
 
-    # ELF64 build
+    # ELF64 build (C99/GNU11 or C++20)
     out_bin = build_dir / f"{app_id}.elf"
-    entry_c = project_dir / str(meta.get("entry", "main.c"))
+    entry_src = project_dir / str(meta.get("entry", "main.c"))
+    is_cpp = (compiler == "g++") or (_is_cpp_source(entry_src) and compiler in ("auto", "gcc", "g++"))
     sdk_inc = _sdk_dir() / "include"
     sdk_crt0 = _sdk_dir() / "crt0.S"
     sdk_lib = _sdk_dir() / "libwmos.c"
 
     mode = "synthetic-elf64"
     syntax_checked = False
-    sdk_ready = entry_c.exists() and sdk_inc.exists() and sdk_crt0.exists() and sdk_lib.exists()
+    sdk_ready = entry_src.exists() and sdk_inc.exists() and sdk_crt0.exists() and sdk_lib.exists()
 
     def _try_gnu_gcc(cc_bin: str) -> bool:
         proc = subprocess.run(
@@ -762,12 +799,33 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
                 "-no-pie",
                 "-static",
                 f"-I{sdk_inc}",
-                str(entry_c),
+                str(entry_src),
                 str(sdk_crt0),
                 str(sdk_lib),
                 "-o",
                 str(out_bin),
             ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.returncode == 0 and out_bin.exists() and out_bin.read_bytes()[:4] == b"\x7fELF"
+
+    def _try_gnu_gxx(cxx_bin: str) -> bool:
+        cmd = [
+            cxx_bin,
+            "-std=c++20",
+            "-O2",
+            *X86_64_V1_BASELINE_FLAGS,
+            "-fno-pie",
+            "-no-pie",
+            "-static",
+        ]
+        if sdk_inc.exists():
+            cmd.extend(["-idirafter", str(sdk_inc)])
+        cmd.extend([str(entry_src), "-o", str(out_bin)])
+        proc = subprocess.run(
+            cmd,
             capture_output=True,
             text=True,
             check=False,
@@ -782,7 +840,7 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
                 "-nostdinc",
                 "-static",
                 f"-I{sdk_inc}",
-                str(entry_c),
+                str(entry_src),
                 str(sdk_crt0),
                 str(sdk_lib),
                 "-o",
@@ -794,7 +852,12 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
         )
         return proc.returncode == 0 and out_bin.exists() and out_bin.read_bytes()[:4] == b"\x7fELF"
 
-    if sdk_ready:
+    if is_cpp and entry_src.exists():
+        gxx_cc = _find_gnu_gxx_compiler(musl_only=True) or _find_gnu_gxx_compiler(musl_only=False)
+        if gxx_cc and _try_gnu_gxx(gxx_cc):
+            mode = f"gnu-g++:{pathlib.Path(gxx_cc).name}"
+            syntax_checked = True
+    elif sdk_ready:
         if compiler == "gcc":
             gcc_cc = _find_gnu_gcc_compiler(musl_only=False)
             if gcc_cc and _try_gnu_gcc(gcc_cc):
@@ -818,33 +881,53 @@ def cmd_build(project_dir: pathlib.Path, compiler: str = "auto") -> Dict[str, ob
                     syntax_checked = True
 
     if mode == "synthetic-elf64":
-        # Validate C99 syntax against <wmos_ui.h> when a host GCC/Clang is installed.
-        host_cc = shutil.which("gcc") or shutil.which("clang")
-        if host_cc and entry_c.exists() and sdk_inc.exists():
-            inc_flags = (
-                ["-idirafter", str(sdk_inc), "-Wno-pointer-to-int-cast"]
-                if sys.platform == "win32"
-                else [f"-I{sdk_inc}"]
-            )
-            chk_cmd = [host_cc, "-std=c99", "-fsyntax-only", "-Wall", "-Wextra"]
-            if pathlib.Path(host_cc).stem.lower().endswith("gcc"):
-                chk_cmd.extend(X86_64_V1_BASELINE_FLAGS)
-            chk_cmd.extend([*inc_flags, str(entry_c)])
-            chk = subprocess.run(
-                chk_cmd,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if chk.returncode != 0:
-                raise RuntimeError(f"C99 syntax check failed for {entry_c}:\n{chk.stderr}")
-            syntax_checked = True
+        if is_cpp:
+            host_cxx = shutil.which("g++") or shutil.which("clang++")
+            if host_cxx and entry_src.exists():
+                chk_cmd = [host_cxx, "-std=c++20", "-fsyntax-only", "-Wall", "-Wextra"]
+                if pathlib.Path(host_cxx).stem.lower().endswith("g++"):
+                    chk_cmd.extend(X86_64_V1_BASELINE_FLAGS)
+                if sdk_inc.exists():
+                    chk_cmd.extend(["-idirafter", str(sdk_inc)])
+                chk_cmd.append(str(entry_src))
+                chk = subprocess.run(
+                    chk_cmd,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if chk.returncode != 0:
+                    raise RuntimeError(f"C++20 syntax check failed for {entry_src}:\n{chk.stderr}")
+                syntax_checked = True
+        else:
+            # Validate C99 syntax against <wmos_ui.h> when a host GCC/Clang is installed.
+            host_cc = shutil.which("gcc") or shutil.which("clang")
+            if host_cc and entry_src.exists() and sdk_inc.exists():
+                inc_flags = (
+                    ["-idirafter", str(sdk_inc), "-Wno-pointer-to-int-cast"]
+                    if sys.platform == "win32"
+                    else [f"-I{sdk_inc}"]
+                )
+                chk_cmd = [host_cc, "-std=c99", "-fsyntax-only", "-Wall", "-Wextra"]
+                if pathlib.Path(host_cc).stem.lower().endswith("gcc"):
+                    chk_cmd.extend(X86_64_V1_BASELINE_FLAGS)
+                chk_cmd.extend([*inc_flags, str(entry_src)])
+                chk = subprocess.run(
+                    chk_cmd,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if chk.returncode != 0:
+                    raise RuntimeError(f"C99 syntax check failed for {entry_src}:\n{chk.stderr}")
+                syntax_checked = True
         out_bin.write_bytes(build_minimal_elf64_x86_64())
 
     return {
         "status": "ok",
         "id": app_id,
         "runtime": "elf",
+        "language": "cpp" if is_cpp else "c",
         "compiler": compiler,
         "mode": mode,
         "syntax_checked": syntax_checked,
@@ -910,6 +993,8 @@ def cmd_info() -> Dict[str, object]:
     sdk_inc = _sdk_dir() / "include"
     gnu_gcc = _find_gnu_gcc_compiler(musl_only=False)
     musl_gcc = _find_gnu_gcc_compiler(musl_only=True)
+    gnu_gxx = _find_gnu_gxx_compiler(musl_only=False)
+    musl_gxx = _find_gnu_gxx_compiler(musl_only=True)
     tcc_cc = _find_tcc_compiler()
     return {
         "sdk": "WMOS Commercial Developer SDK",
@@ -923,25 +1008,38 @@ def cmd_info() -> Dict[str, object]:
         "sdk_include_dir": str(sdk_inc),
         "wmos_ui_h_present": (sdk_inc / "wmos_ui.h").exists(),
         "gnu_gcc_toolchain": {
-            "supported_compilers": ["auto", "gcc", "tcc"],
+            "supported_compilers": ["auto", "gcc", "g++", "tcc"],
             "cross_wrapper": "x86_64-wmos-gcc",
+            "cross_cxx_wrapper": "x86_64-wmos-g++",
             "aarch64_wrapper": "aarch64-wmos-gcc",
+            "aarch64_cxx_wrapper": "aarch64-wmos-g++",
             "toolchain_cli": "tools/wmos_gnu_gcc_toolchain.py",
             "on_device_disk_image": "dist/wmos-gnu-gcc.img",
             "on_device_prefix": "/opt/gcc",
             "on_device_gcc_version": "13.3.0",
+            "on_device_gxx_version": "13.3.0",
             "on_device_binutils_version": "2.44",
+            "cpp_standards": ["c++17", "c++20"],
+            "cpp_compiler_backend": "cc1plus",
+            "cpp_stdlib": "libstdc++.a",
+            "cpp_exceptions_rtti": True,
             "baseline_isa": "x86-64-v1",
             "detected_musl_gcc": musl_gcc,
             "detected_gnu_gcc": gnu_gcc,
+            "detected_musl_gxx": musl_gxx,
+            "detected_gnu_gxx": gnu_gxx,
             "detected_tcc": tcc_cc,
         },
         "detected_compilers": {
             "elf_cross_cc": gnu_gcc,
             "musl_gcc": musl_gcc,
+            "elf_cross_cxx": gnu_gxx,
+            "musl_gxx": musl_gxx,
             "tcc": tcc_cc,
             "host_gcc": shutil.which("gcc"),
+            "host_gxx": shutil.which("g++"),
             "host_clang": shutil.which("clang"),
+            "host_clangxx": shutil.which("clang++"),
             "wat2wasm": shutil.which("wat2wasm"),
         },
     }
@@ -993,11 +1091,52 @@ def run_self_test() -> bool:
         assert build_tcc_res["compiler"] == "tcc" and pathlib.Path(str(build_tcc_res["output"])).exists()
 
         info_res = cmd_info()
-        assert info_res["version"] == "87.0.0"
+        assert info_res["version"] == "88.0.0"
         gcc_meta = info_res["gnu_gcc_toolchain"]
+        assert "g++" in gcc_meta["supported_compilers"]  # type: ignore[operator,index]
         assert gcc_meta["cross_wrapper"] == "x86_64-wmos-gcc"  # type: ignore[index]
+        assert gcc_meta["cross_cxx_wrapper"] == "x86_64-wmos-g++"  # type: ignore[index]
+        assert gcc_meta["aarch64_cxx_wrapper"] == "aarch64-wmos-g++"  # type: ignore[index]
+        assert gcc_meta["cpp_compiler_backend"] == "cc1plus"  # type: ignore[index]
+        assert gcc_meta["cpp_stdlib"] == "libstdc++.a"  # type: ignore[index]
         assert gcc_meta["on_device_prefix"] == "/opt/gcc"  # type: ignore[index]
         assert gcc_meta["on_device_disk_image"] == "dist/wmos-gnu-gcc.img"  # type: ignore[index]
+
+        # C++20 ELF App flow (.cpp / .cc / .cxx recognition with auto, gcc, and g++)
+        cpp_proj = root / "hello_cpp20"
+        cpp_proj.mkdir(parents=True, exist_ok=True)
+        (cpp_proj / "wmos.toml").write_text(
+            '[package]\n'
+            'id = "hello_cpp20"\n'
+            'name = "hello_cpp20"\n'
+            'version = "0.1.0"\n'
+            'runtime = "elf"\n'
+            'entry = "main.cpp"\n'
+            'permissions = ["gui"]\n',
+            encoding="utf-8",
+        )
+        (cpp_proj / "main.cpp").write_text(
+            "template <typename T>\n"
+            "constexpr T add_vals(T a, T b) noexcept { return a + b; }\n"
+            "int main() {\n"
+            "    constexpr auto total = add_vals<int>(20, 22);\n"
+            "    return total == 42 ? 0 : 1;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        cpp_auto = cmd_build(cpp_proj, compiler="auto")
+        assert cpp_auto["language"] == "cpp" and pathlib.Path(str(cpp_auto["output"])).exists()
+        cpp_gcc = cmd_build(cpp_proj, compiler="gcc")
+        assert cpp_gcc["language"] == "cpp" and pathlib.Path(str(cpp_gcc["output"])).exists()
+        cpp_gxx = cmd_build(cpp_proj, compiler="g++")
+        assert cpp_gxx["compiler"] == "g++" and cpp_gxx["language"] == "cpp"
+        assert _is_cpp_source(pathlib.Path("app.cc")) and _is_cpp_source(pathlib.Path("app.cxx"))
+
+        wapp_cpp = root / "hello_cpp20.wapp"
+        cmd_pack(cpp_proj, wapp_cpp)
+        ok_cpp, msg_cpp, meta_cpp = cmd_verify(wapp_cpp)
+        assert ok_cpp and meta_cpp is not None, f"Signed C++20 ELF .wapp failed verify: {msg_cpp}"
+        assert meta_cpp["id"] == "hello_cpp20" and meta_cpp["runtime"] == "elf"
 
         wapp_elf = root / "hello_gui.wapp"
         pack_res = cmd_pack(elf_proj, wapp_elf)
@@ -1092,9 +1231,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_build.add_argument("dir", help="Path to project directory containing wmos.toml")
     p_build.add_argument(
         "--compiler",
-        choices=("auto", "gcc", "tcc"),
+        choices=("auto", "gcc", "g++", "tcc"),
         default="auto",
-        help="C compiler backend for ELF64 builds (default: auto)",
+        help="C/C++ compiler backend for ELF64 builds (default: auto)",
     )
 
     p_pack = sub.add_parser("pack", help="Sign and package a WMOS project into a .wapp bundle")

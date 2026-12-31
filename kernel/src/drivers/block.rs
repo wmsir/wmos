@@ -18,6 +18,9 @@ use crate::drivers::{ahci, nvme, virtio_blk, xhci};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BlockBus {
     Ahci,
+    Ahci1,
+    Ahci2,
+    Ahci3,
     Nvme,
     VirtioBlk,
     Usb,
@@ -28,9 +31,35 @@ impl BlockBus {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Ahci => "ahci",
+            Self::Ahci1 => "ahci1",
+            Self::Ahci2 => "ahci2",
+            Self::Ahci3 => "ahci3",
             Self::Nvme => "nvme",
             Self::VirtioBlk => "virtio-blk",
             Self::Usb => "usb",
+        }
+    }
+
+    /// Returns the 0-based AHCI slot index (`0..4`) if this bus is an AHCI SATA drive.
+    #[allow(dead_code)]
+    pub const fn ahci_slot(self) -> Option<usize> {
+        match self {
+            Self::Ahci => Some(0),
+            Self::Ahci1 => Some(1),
+            Self::Ahci2 => Some(2),
+            Self::Ahci3 => Some(3),
+            _ => None,
+        }
+    }
+
+    /// Maps a 0-based AHCI slot index (`0..4`) to its canonical [`BlockBus`] variant.
+    pub const fn from_ahci_slot(slot: usize) -> Option<Self> {
+        match slot {
+            0 => Some(Self::Ahci),
+            1 => Some(Self::Ahci1),
+            2 => Some(Self::Ahci2),
+            3 => Some(Self::Ahci3),
+            _ => None,
         }
     }
 }
@@ -183,15 +212,18 @@ pub fn init_all() -> BlockInitReport {
     let virtio_info = virtio_blk::init();
 
     let mut disks = Vec::new();
-    if let Some(d) = ahci_info {
-        let has_fat32 = probe_has_gpt_or_fat32(BlockBus::Ahci);
-        disks.push(BlockDisk {
-            bus: BlockBus::Ahci,
-            sectors: d.sectors,
-            lba_bytes: 512,
-            model: d.model,
-            has_fat32,
-        });
+    let ahci_count = ahci::disk_count();
+    for slot in 0..ahci_count {
+        if let (Some(bus), Some(d)) = (BlockBus::from_ahci_slot(slot), ahci::disk_info_at(slot)) {
+            let has_fat32 = probe_has_gpt_or_fat32(bus);
+            disks.push(BlockDisk {
+                bus,
+                sectors: d.sectors,
+                lba_bytes: 512,
+                model: d.model,
+                has_fat32,
+            });
+        }
     }
     if let Some(d) = nvme_info {
         let has_fat32 = probe_has_gpt_or_fat32(BlockBus::Nvme);
@@ -264,6 +296,9 @@ pub fn read_bus_sectors(
 ) -> Result<(), &'static str> {
     match bus {
         BlockBus::Ahci => ahci::read_sectors(lba, count, buf),
+        BlockBus::Ahci1 => ahci::read_sectors_at(1, lba, count, buf),
+        BlockBus::Ahci2 => ahci::read_sectors_at(2, lba, count, buf),
+        BlockBus::Ahci3 => ahci::read_sectors_at(3, lba, count, buf),
         BlockBus::Nvme => nvme::read_sectors(lba, count, buf),
         BlockBus::VirtioBlk => virtio_blk::read_sectors(lba, count, buf),
         BlockBus::Usb => xhci::usb_read_sectors(lba, count, buf),
@@ -279,6 +314,9 @@ pub fn write_bus_sectors(
 ) -> Result<(), &'static str> {
     match bus {
         BlockBus::Ahci => ahci::write_sectors(lba, count, buf),
+        BlockBus::Ahci1 => ahci::write_sectors_at(1, lba, count, buf),
+        BlockBus::Ahci2 => ahci::write_sectors_at(2, lba, count, buf),
+        BlockBus::Ahci3 => ahci::write_sectors_at(3, lba, count, buf),
         BlockBus::Nvme => nvme::write_sectors(lba, count, buf),
         BlockBus::VirtioBlk => virtio_blk::write_sectors(lba, count, buf),
         BlockBus::Usb => xhci::usb_write_sectors(lba, count, buf),

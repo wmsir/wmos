@@ -1637,26 +1637,36 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
 - **静态纯 `x86-64-v1` `musl` GNU GCC 13.3.0 构建流水线与跨平台交叉编译工具（[scripts/build-gnu-gcc.sh](../scripts/build-gnu-gcc.sh)、[user/exec_gcc_test.c](../user/exec_gcc_test.c)、[tools/wmos_gnu_gcc_toolchain.py](../tools/wmos_gnu_gcc_toolchain.py)、[tools/wmos_sdk.py](../tools/wmos_sdk.py)、[docs/GNU_GCC_GUIDE.md](GNU_GCC_GUIDE.md)）**：
   - 两阶段 `musl-cross-make`（GCC 13.3.0 + Binutils 2.44 + musl 1.2.5 + linux-headers）产出零动态链接、零 AVX/SSE4/BMI 的静态 `x86-64-v1` 原生工具链，经 `objdump` ISA 门禁与宿主机 GNU C11 冒烟测试后打包为 `dist/wmos-gnu-gcc.img`（GPT+FAT32 `WMOSGCC`）与 `dist/wmos-gnu-gcc-toolchain.tar.gz`；`wmos_gnu_gcc_toolchain.py` 与 `wmos_sdk.py --compiler gcc` 提供跨平台 `x86_64-wmos-gcc` / `aarch64-wmos-gcc` 交叉编译与 ELF64/ISA 校验。
 
+### 5.90 原生 GNU `g++` 13.3.0（C++17/C++20 + `libstdc++`）、多端口 AHCI、`O(log N)` 索引 FAT32 与热点驱动缓存（`v88.0.0`）
+
+- **多端口 SATA AHCI（最多 4 盘）与 `O(log N)` 索引 / `64 KiB` 突发读 FAT32（[kernel/src/drivers/ahci.rs](../kernel/src/drivers/ahci.rs)、[kernel/src/drivers/block.rs](../kernel/src/drivers/block.rs)、[kernel/src/fs/fat32.rs](../kernel/src/fs/fat32.rs)、[kernel/src/fs/mod.rs](../kernel/src/fs/mod.rs)）**：
+  - `ahci.rs` 扩展至 `MAX_AHCI_DISKS = 4`（按端口 `0..32` 探测并分配独立 16 页 `64 KiB` / `128` 扇区 PRDT 分散-聚集 DMA 缓冲），提供 `disk_count()`、`disk_info_at(slot)`、`read_sectors_at` 与 `write_sectors_at`；`block.rs` 新增 `BlockBus::Ahci1` / `Ahci2` / `Ahci3`（`"ahci1"`–`"ahci3"`）并接入 `mount_gcc_fat32()` 与 `mount_ext4_disk()`，使 VMware/物理机挂载第 2 块 SATA 硬盘也能自动识别并挂载 `/opt/gcc`。
+  - `fat32.rs` 扩展至 `MAX_DIR_DEPTH = 16`、`MAX_FAT_FILES = 4096`、`MAX_CLUSTER_HOPS = 524_288`、`MAX_READ_BYTES = 96 MiB` 与 `MAX_READ_BURST_SECTORS = 128`（`64 KiB` 连续簇合并突发读取，失败自动回退 `8` 扇区）；采用迭代 DFS 构建排序索引 `file_index`/`dir_index`，`find_file`/`find_file_mut`/`has_dir` 降至 `O(log N)` 零堆分配二分检索，大幅加速含数千份 C/C++ STL 头文件的工具链读取（新增 `fs::storage_fat32_v88_selftest()`）。
+- **原生 GNU `g++` 13.3.0（C++17/C++20 + `libstdc++`）、4 槽热点驱动缓存与混合 C/C++ `make`（[kernel/src/user/gnu_gcc.rs](../kernel/src/user/gnu_gcc.rs)、[kernel/src/shell.rs](../kernel/src/shell.rs)）**：
+  - 扩展 `GccToolchainInfo` 探测 `g++`、`cc1plus`、`libstdc++.a` 与 `include/c++/<ver>`，新增 `invoke_gxx`、`gxx_version`、`build_gxx_envp`（注入 `CPLUS_INCLUDE_PATH` 且隔离 TinyCC `/disk/sdk/include`）及 `g++`/`c++`/`x86_64-wmos-g++` 命令（支持 `--run`、`-std=c++17`/`-std=c++20`、`-O2`、STL 与 `try`/`catch` 异常）；新增 4 槽 `HOT_BIN_CACHE`（上限 `4 MiB`/槽）常驻小驱动 `gcc`/`g++`/`as`/`ld`/`ar` 并自动绕过大前端 `cc1`/`cc1plus`；`make` 升级支持 `CXX=g++`、`CXXFLAGS`、多轮变量展开、C11+C++20 混合编译链接并将只读 `/opt/gcc/` 源文件的 `.o` 中间产物自动落盘至 `/tmp/wmos_mk_*.o`（新增 `gnu_gxx_cpp20_v88_selftest()` 与聚合自检 `h37_v88`）。
+- **全量 C+C++20 `x86-64-v1` 工具链构建器、宿主机 `g++` 交叉工具链与桌面 `60/60` 布局打磨（[scripts/build-gnu-gcc.sh](../scripts/build-gnu-gcc.sh)、[tools/wmos_gnu_gcc_toolchain.py](../tools/wmos_gnu_gcc_toolchain.py)、[tools/wmos_sdk.py](../tools/wmos_sdk.py)、[kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs)、[docs/GNU_GCC_GUIDE.md](GNU_GCC_GUIDE.md)）**：
+  - `build-gnu-gcc.sh` Stage 2 开启 `--enable-languages=c,c++`，打包并经 `objdump` ISA 门禁校验 `g++`/`cc1plus`/`libstdc++.a`/`libsupc++.a` 与 `include/c++/13.3.0`，宿主机强制通过 GNU C++20（`std::vector`+`std::sort`+`std::unique_ptr`+`try/catch`）与混合 C11+C++20 冒烟验证并随盘内置 `/opt/gcc/examples/cpp20_demo.cpp` 及 `/opt/gcc/examples/mix_proj/`；`wmos_gnu_gcc_toolchain.py` 与 `wmos_sdk.py --compiler g++` 同步支持 `x86_64-wmos-g++` / `aarch64-wmos-g++`；`desktop.rs` 精调 `1280×800` `Media Player` 初始坐标（`x=118..628, y=64..580`），与右侧平铺终端（`x=637..1268`）保持 `9 px` 净间距、零重叠。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
-- **CI 与自动发布工作流（`v87.0.0`，[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 同时编译 `x86_64-unknown-none` 与 `aarch64-unknown-none` 双架构内核、签名版 `dist/WMOS-Launcher.apk`、全部 Ring-3 ELF（含 `dist/exec_gcc_test.elf`）、静态纯 `x86-64-v1` GNU GCC 13.3.0 工具链磁盘（`actions/cache@v4` 缓存 `gnu-gcc-v1/`）与多格式镜像，运行 **10 阶段** `./scripts/verify-qemu.sh`（`[1/10]`–`[10/10]`），并在 `v*` 标签自动发布 **`22` 项** GitHub Release 资产：
-    - 磁盘与引导镜像（9 项）：`dist/wmos.iso`、`dist/wmos.img`、`dist/wmos.qcow2`、`dist/wmos.vmdk`、`dist/wmos.vhd`、`dist/wmos-arm64.img`、`dist/wmos-arm64.iso`、`dist/wmos-gnu-gcc.img`（`v87.0.0`）、`dist/wmos-gnu-gcc-toolchain.tar.gz`（`v87.0.0`）。
+- **CI 与自动发布工作流（`v88.0.0`，[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
+  - 在 `ubuntu-latest` 同时编译 `x86_64-unknown-none` 与 `aarch64-unknown-none` 双架构内核、签名版 `dist/WMOS-Launcher.apk`、全部 Ring-3 ELF（含 `dist/exec_gcc_test.elf`）、静态纯 `x86-64-v1` GNU GCC/G++ 13.3.0 工具链磁盘（`actions/cache@v4` 复用并缓存 `gnu-gcc-v1/`）与多格式镜像，运行 **10 阶段** `./scripts/verify-qemu.sh`（`[1/10]`–`[10/10]`），并在 `v*` 标签自动发布 **`22` 项** GitHub Release 资产：
+    - 磁盘与引导镜像（9 项）：`dist/wmos.iso`、`dist/wmos.img`、`dist/wmos.qcow2`、`dist/wmos.vmdk`、`dist/wmos.vhd`、`dist/wmos-arm64.img`、`dist/wmos-arm64.iso`、`dist/wmos-gnu-gcc.img`（含 `gcc` + `g++` C++20）、`dist/wmos-gnu-gcc-toolchain.tar.gz`（含 `gcc` + `g++` C++20）。
     - 原生 ARM64 与移动端/装机套件（6 项）：`dist/WMOS-Launcher.apk`、`dist/wmos-aarch64.bin`、`dist/wmos-aarch64-avf.tar.gz`、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz`、`dist/wmos_flash_usb.ps1`。
     - 校验清单与实机渲染截图（7 项）：`dist/SHA256SUMS.txt`、`dist/boot-preview.png`、`dist/chrome-preview.png`、`dist/ipados-preview.png`、`dist/ios-preview.png`、`dist/kiosk-preview.png`、`dist/arm64-preview.png`。
-- **QEMU 10 阶段硬件、双架构与原生 GNU GCC 全链路校验（`v87.0.0`，[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
-  - **`[1/9]` Legacy BIOS（`dist/wmos.iso`）**：校验全部内核启动自检标记（含 Wi-Fi/BT、Wasm 等）且无 `PANIC`/`EXCEPTION`。
-  - **`[2/9]` UEFI (OVMF) Boot #1（SMP 4-Core + NVMe + VirtIO-Blk + FAT32 + ext4 + e1000 + TLS 1.3 + IoT Hub）**：实测 `wifi connect`、`keychain`（密文零明文）、`privacy`（`tcc.cfg`）、`wasm run`、Chrome `<canvas>`、零知识云同步、`mkfs.ext4`/`debugfs` 回读、媒体解码与 C 工具链编译运行。
-  - **`[3/9]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：校验 `/disk/bin/myhello.elf`、`/disk/codecs.cfg`、`/disk/ca_roots.cfg`、FAT32 LFN 跨冷重启恢复及 HMAC-SHA256 `:8080` Agent SDK。
-  - **`[4/9]` Cloud/KVM VirtIO-Only Boot（SMP 2-Core，零 AHCI / 零 e1000）**：挂载 `virtio-blk`、`virtio-net` 与 `virtio-gpu-pci`，校验 DHCP/ICMP、`virtio-gpu` 扫描输出刷帧与 2 核 SMP 性能基准。
-  - **`[5/9]` Native Portrait Mobile Boot（`640×960` `bochs-display` UEFI GOP）**：验证竖屏自动切换 iOS 18 灵动岛与 SpringBoard 并抓取 `dist/ios-preview.png`。
-  - **`[6/9]` Bare-Metal PC Hardware 与拔盘 NVMe UEFI 冷启动（含 PCnet32 / VT-x & AMD-V MicroVM）**：挂载 `qemu-xhci` USB 键鼠、`rtl8139` 网卡、源盘 AHCI 与空白 NVMe，完成 `hwcheck` 与 `install nvme --yes` 后彻底拔除源盘仅挂 NVMe 启动 OVMF；并串联 VMware PCnet32 自动 DHCP、硬件 VT-x/AMD-V MicroVM Linux `bzImage` 启动及持久化 `ext4` Rootfs 探测。
-  - **`[7/9]` Native ARM64 Kernel + VirtIO-GPU Desktop（`qemu-system-aarch64 -M virt -cpu cortex-a72`）**：引导 `dist/wmos-aarch64.elf`，交互执行 `uname`/`cpuinfo`/`timer`/`virtio`/`sha256`/`poweroff` 并抓取 `dist/arm64-preview.png`。
-  - **`[8/9]` Real-Log 10-Workload OSS Certification Suite**：运行 `tools/wmos_oss_certify.py` 产出 `dist/oss-cert-report.json` 与 `dist/oss-cert-report.md`。
+- **QEMU 10 阶段硬件、双架构与原生 GNU GCC/G++ 全链路校验（`v88.0.0`，[scripts/verify-qemu.sh](../scripts/verify-qemu.sh)）**：
+  - **`[1/10]` Legacy BIOS（`dist/wmos.iso`）**：校验全部内核启动自检标记（含 Wi-Fi/BT、Wasm 等）且无 `PANIC`/`EXCEPTION`。
+  - **`[2/10]` UEFI (OVMF) Boot #1（SMP 4-Core + NVMe + VirtIO-Blk + FAT32 + ext4 + e1000 + TLS 1.3 + IoT Hub）**：实测 `wifi connect`、`keychain`（密文零明文）、`privacy`（`tcc.cfg`）、`wasm run`、Chrome `<canvas>`、零知识云同步、`mkfs.ext4`/`debugfs` 回读、媒体解码与 C 工具链编译运行。
+  - **`[3/10]` UEFI (OVMF) Boot #2 冷重启持久化与零信任 `:8080`**：校验 `/disk/bin/myhello.elf`、`/disk/codecs.cfg`、`/disk/ca_roots.cfg`、FAT32 LFN 跨冷重启恢复及 HMAC-SHA256 `:8080` Agent SDK。
+  - **`[4/10]` Cloud/KVM VirtIO-Only Boot（SMP 2-Core，零 AHCI / 零 e1000）**：挂载 `virtio-blk`、`virtio-net` 与 `virtio-gpu-pci`，校验 DHCP/ICMP、`virtio-gpu` 扫描输出刷帧与 2 核 SMP 性能基准。
+  - **`[5/10]` Native Portrait Mobile Boot（`640×960` `bochs-display` UEFI GOP）**：验证竖屏自动切换 iOS 18 灵动岛与 SpringBoard 并抓取 `dist/ios-preview.png`。
+  - **`[6/10]` Bare-Metal PC Hardware 与拔盘 NVMe UEFI 冷启动（含 PCnet32 / VT-x & AMD-V MicroVM）**：挂载 `qemu-xhci` USB 键鼠、`rtl8139` 网卡、源盘 AHCI 与空白 NVMe，完成 `hwcheck` 与 `install nvme --yes` 后彻底拔除源盘仅挂 NVMe 启动 OVMF；并串联 VMware PCnet32 自动 DHCP、硬件 VT-x/AMD-V MicroVM Linux `bzImage` 启动及持久化 `ext4` Rootfs 探测。
+  - **`[7/10]` Native ARM64 Kernel + VirtIO-GPU Desktop（`qemu-system-aarch64 -M virt -cpu cortex-a72`）**：引导 `dist/wmos-aarch64.elf`，交互执行 `uname`/`cpuinfo`/`timer`/`virtio`/`sha256`/`poweroff` 并抓取 `dist/arm64-preview.png`。
+  - **`[8/10]` Real-Log 10-Workload OSS Certification Suite**：运行 `tools/wmos_oss_certify.py` 产出 `dist/oss-cert-report.json` 与 `dist/oss-cert-report.md`。
   - **`[9/10]` ARM64 UEFI `BOOTAA64.EFI` 镜像冷启动校验**：使用 `qemu-system-aarch64 -M virt -bios AAVMF` 引导 `dist/wmos-arm64.img`，端到端验证标准 ARM64 UEFI 固件链与 `BOOTAA64.EFI` 引导流程。
-  - **`[10/10]` 原生 GNU GCC 13.3.0 + Binutils 2.44 机上实机编译与执行校验（`v87.0.0`）**：在 `qemu-system-x86_64 -m 768M` UEFI 下双盘挂载 `dist/wmos.img` 与 `dist/wmos-gnu-gcc.img`（自动挂载 `/opt/gcc`），端到端验证 `exec_gcc_test`、`gcc --version`（`13.3.0`）、`gcc --run -O2 -Wall -std=gnu11 /opt/gcc/examples/gnu11_demo.c -lm`（输出 `WMOS_GNU_GCC_SMOKE_OK gnuc=13 ...`）、`gcc -S -O2` 汇编输出、`gcc -c -O2` 目标文件与 GNU `ar rcs` 静态库归档。
+  - **`[10/10]` 原生 GNU GCC/G++ 13.3.0（C11 + C++20 + `libstdc++`）+ Binutils 2.44 + 混合 `make` 机上实机校验（`v88.0.0`）**：在 `qemu-system-x86_64 -m 1024M` UEFI 下双盘挂载 `dist/wmos.img` 与 `dist/wmos-gnu-gcc.img`（自动挂载 `/opt/gcc`），端到端验证 `exec_gcc_test`、`gcc --version`（`13.3.0`）、`gcc --run -O2 -Wall -std=gnu11 /opt/gcc/examples/gnu11_demo.c -lm`、`gcc -S`/`-c`、`ar rcs`、`g++ --version`、`g++ --run -O2 -Wall -std=c++20 /opt/gcc/examples/cpp20_demo.cpp`（输出 `WMOS_GNU_GXX_CPP20_OK gnuc=13 std=202002 sum=55 caught=wmos-cpp20 sorted=1,2,3,4,5`）以及混合 C11+C++20 `make -C /opt/gcc/examples/mix_proj` 与 `run /tmp/mix_demo.elf`（输出 `WMOS_GNU_MIX_MAKE_OK res=42`）。
 
 ---
 

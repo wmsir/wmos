@@ -1,24 +1,31 @@
-//! Native Ring-3 Real GNU GCC + GNU Binutils Driver & Toolchain Discovery (`/opt/gcc`).
+//! Native Ring-3 Real GNU GCC / G++ (C11/C17/C++17/C++20 + libstdc++) + GNU Binutils Driver &
+//! Toolchain Discovery (`/opt/gcc`).
 //!
-//! Discovers a full static musl-backed GNU GCC toolchain tree (mounted via FAT32 `WMOSGCC` at
-//! `/opt/gcc`, or fallback `/disk/gcc` / `/usr`), executes real `gcc` (`cc1`, `as`, `ld`, `ar`,
-//! `nm`, `objdump`, `strip`, `ranlib`, `readelf`) inside Ring-3 with complete `envp` propagation
-//! (`GCC_EXEC_PREFIX`, `COMPILER_PATH`, `LIBRARY_PATH`, `CPATH`, `TMPDIR`, `PATH`), enforces
-//! WMOS-safe static x86-64 linking defaults, and immediately releases multi-MiB ELF buffers
-//! after execution.
+//! Discovers a full static musl-backed GNU GCC/G++ toolchain tree (mounted via FAT32 `WMOSGCC` at
+//! `/opt/gcc`, or fallback `/disk/gcc` / `/usr`), executes real `gcc`, `g++` (`cc1`, `cc1plus`,
+//! `as`, `ld`, `ar`, `nm`, `objdump`, `strip`, `ranlib`, `readelf`) inside Ring-3 with complete
+//! `envp` propagation (`GCC_EXEC_PREFIX`, `COMPILER_PATH`, `LIBRARY_PATH`, `CPATH`,
+//! `CPLUS_INCLUDE_PATH`, `TMPDIR`, `PATH`), enforces WMOS-safe static x86-64 linking defaults,
+//! caches small hot driver binaries (`<= 4 MiB`, 4-slot LRU) across multi-file builds, and
+//! immediately releases large compiler frontend (`cc1`/`cc1plus`) ELF buffers after execution.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::arch::asm;
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::arch::cpu;
 use crate::fs;
 use crate::serial_println;
 use crate::user::cc;
 use crate::user::elf::{self, ExecOutput, SandboxPolicy};
 
-/// Generous Ring-3 syscall ceiling for multi-stage GNU GCC (`gcc` -> `cc1` -> `as` -> `ld`).
+/// Generous Ring-3 syscall ceiling for multi-stage GNU GCC/G++ (`gcc`/`g++` -> `cc1`/`cc1plus` -> `as` -> `ld`).
 const GCC_POLICY: SandboxPolicy = SandboxPolicy {
     max_syscalls: 5_000_000,
     allow_write: true,
@@ -26,13 +33,21 @@ const GCC_POLICY: SandboxPolicy = SandboxPolicy {
 
 const TMP_GCC_RUN_ELF: &str = "/tmp/wmos_gcc_run.elf";
 const TMP_GCC_RUN_FS: &str = "tmp/wmos_gcc_run.elf";
+const TMP_GXX_RUN_ELF: &str = "/tmp/wmos_gxx_run.elf";
+const TMP_GXX_RUN_FS: &str = "tmp/wmos_gxx_run.elf";
+
+/// Maximum number of small toolchain binaries kept in the RAM hot-binary LRU cache.
+pub const HOT_BIN_CACHE_SLOTS: usize = 4;
+/// Maximum single ELF size eligible for the hot-binary cache (`4 MiB`).
+/// Large frontends (`cc1`/`cc1plus`, 24-30 MiB) always bypass the cache and free immediately.
+pub const HOT_BIN_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// Allowlisted GNU Binutils command names dispatched through [`invoke_binutil`].
 pub const BINUTILS_ALLOWLIST: [&str; 8] = [
     "as", "ld", "ar", "nm", "objdump", "strip", "ranlib", "readelf",
 ];
 
-/// Discovered layout of a mounted real GNU GCC + musl + Binutils toolchain tree.
+/// Discovered layout of a mounted real GNU GCC / G++ + musl + libstdc++ + Binutils toolchain tree.
 #[allow(dead_code)]
 #[derive(Clone)]
 pub struct GccToolchainInfo {
@@ -40,6 +55,10 @@ pub struct GccToolchainInfo {
     pub root_fs: String,
     pub gcc_path: String,
     pub cc1_path: Option<String>,
+    pub gxx_path: Option<String>,
+    pub cc1plus_path: Option<String>,
+    pub libstdcxx_path: Option<String>,
+    pub cxx_include_dir: Option<String>,
     pub libexec_dir: Option<String>,
     pub target_triple: String,
     pub gcc_version_dir: String,
@@ -98,6 +117,172 @@ pub struct GccInvocationPlan {
     pub auto_march_added: bool,
 }
 
+struct HotBinEntry {
+    fs_path: String,
+    bytes: Arc<Vec<u8>>,
+    last_used: u64,
+}
+
+struct HotBinCache {
+    slots: [Option<HotBinEntry>; HOT_BIN_CACHE_SLOTS],
+    clock: u64,
+}
+
+impl HotBinCache {
+    const fn new() -> Self {
+        Self {
+            slots: [None, None, None, None],
+            clock: 0,
+        }
+    }
+
+    fn get(&mut self, fs_path: &str) -> Option<Arc<Vec<u8>>> {
+        for slot in self.slots.iter_mut() {
+            if let Some(entry) = slot.as_mut() {
+                if entry.fs_path == fs_path {
+                    self.clock = self.clock.wrapping_add(1);
+                    entry.last_used = self.clock;
+                    return Some(Arc::clone(&entry.bytes));
+                }
+            }
+        }
+        None
+    }
+
+    fn insert_with_limit(
+        &mut self,
+        fs_path: &str,
+        bytes: Arc<Vec<u8>>,
+        max_bytes: usize,
+    ) -> bool {
+        if bytes.len() > max_bytes {
+            return false;
+        }
+        self.clock = self.clock.wrapping_add(1);
+        let stamp = self.clock;
+
+        for slot in self.slots.iter_mut() {
+            if let Some(entry) = slot.as_mut() {
+                if entry.fs_path == fs_path {
+                    entry.bytes = bytes;
+                    entry.last_used = stamp;
+                    return true;
+                }
+            }
+        }
+
+        for slot in self.slots.iter_mut() {
+            if slot.is_none() {
+                *slot = Some(HotBinEntry {
+                    fs_path: String::from(fs_path),
+                    bytes,
+                    last_used: stamp,
+                });
+                return true;
+            }
+        }
+
+        let mut victim_idx = 0usize;
+        let mut oldest = u64::MAX;
+        for (idx, slot) in self.slots.iter().enumerate() {
+            if let Some(entry) = slot.as_ref() {
+                if entry.last_used < oldest {
+                    oldest = entry.last_used;
+                    victim_idx = idx;
+                }
+            }
+        }
+        self.slots[victim_idx] = Some(HotBinEntry {
+            fs_path: String::from(fs_path),
+            bytes,
+            last_used: stamp,
+        });
+        true
+    }
+
+    fn insert(&mut self, fs_path: &str, bytes: Arc<Vec<u8>>) -> bool {
+        self.insert_with_limit(fs_path, bytes, HOT_BIN_CACHE_MAX_BYTES)
+    }
+
+    #[allow(dead_code)]
+    fn contains(&self, fs_path: &str) -> bool {
+        self.slots
+            .iter()
+            .any(|s| s.as_ref().map_or(false, |e| e.fs_path == fs_path))
+    }
+
+    #[allow(dead_code)]
+    fn len(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_some()).count()
+    }
+}
+
+struct HotBinCacheLock {
+    locked: AtomicBool,
+    inner: UnsafeCell<HotBinCache>,
+}
+
+unsafe impl Sync for HotBinCacheLock {}
+
+static HOT_BIN_CACHE: HotBinCacheLock = HotBinCacheLock {
+    locked: AtomicBool::new(false),
+    inner: UnsafeCell::new(HotBinCache::new()),
+};
+
+static HOT_BIN_CACHE_HITS: AtomicU64 = AtomicU64::new(0);
+static HOT_BIN_CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
+
+struct HotBinCacheGuard<'a> {
+    lock: &'a HotBinCacheLock,
+    saved_if: bool,
+}
+
+impl<'a> HotBinCacheGuard<'a> {
+    fn acquire(lock: &'a HotBinCacheLock) -> Self {
+        let rflags: u64;
+        unsafe {
+            asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+        }
+        let saved_if = (rflags & 0x200) != 0;
+        cpu::cli();
+        while lock
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self { lock, saved_if }
+    }
+
+    fn inner_mut(&mut self) -> &mut HotBinCache {
+        unsafe { &mut *self.lock.inner.get() }
+    }
+}
+
+impl Drop for HotBinCacheGuard<'_> {
+    fn drop(&mut self) {
+        self.lock.locked.store(false, Ordering::Release);
+        if self.saved_if {
+            cpu::sti();
+        }
+    }
+}
+
+/// Returns `true` if a binary of `byte_len` bytes fits within the hot-binary cache size guard (`<= 4 MiB`).
+#[allow(dead_code)]
+pub fn hot_bin_cache_accepts_size(byte_len: usize) -> bool {
+    byte_len <= HOT_BIN_CACHE_MAX_BYTES
+}
+
+/// Returns `(hits, misses)` counters for the 4-slot `<= 4 MiB` hot-binary ELF cache.
+pub fn hot_bin_cache_stats() -> (u64, u64) {
+    (
+        HOT_BIN_CACHE_HITS.load(Ordering::Relaxed),
+        HOT_BIN_CACHE_MISSES.load(Ordering::Relaxed),
+    )
+}
+
 fn exec_gcc_binary(
     bin: &[u8],
     args: &[&str],
@@ -113,11 +298,27 @@ fn load_and_exec_binary(
     args: &[&str],
     envp: &[&str],
 ) -> Result<ExecOutput, String> {
-    let bin = fs::read(fs_path)
-        .ok_or_else(|| format!("GNU toolchain binary not found: {}", exe_path))?;
-    let res = exec_gcc_binary(&bin, args, envp, exe_path)
+    let cached = {
+        let mut g = HotBinCacheGuard::acquire(&HOT_BIN_CACHE);
+        g.inner_mut().get(fs_path)
+    };
+    let bin_arc = if let Some(hit) = cached {
+        HOT_BIN_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+        hit
+    } else {
+        HOT_BIN_CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
+        let bin = fs::read(fs_path)
+            .ok_or_else(|| format!("GNU toolchain binary not found: {}", exe_path))?;
+        let arc = Arc::new(bin);
+        if hot_bin_cache_accepts_size(arc.len()) {
+            let mut g = HotBinCacheGuard::acquire(&HOT_BIN_CACHE);
+            let _ = g.inner_mut().insert(fs_path, Arc::clone(&arc));
+        }
+        arc
+    };
+    let res = exec_gcc_binary(&bin_arc, args, envp, exe_path)
         .map_err(|e| format!("Failed to execute {}: {}", exe_path, e));
-    drop(bin);
+    drop(bin_arc);
     res
 }
 
@@ -216,6 +417,57 @@ fn discover_cc1_in_root(root_fs: &str) -> Option<(String, String, String, String
     None
 }
 
+fn discover_cc1plus_in_root(root_fs: &str, libexec_dir: Option<&str>) -> Option<String> {
+    if let Some(dir) = libexec_dir {
+        let direct = format!("{}/cc1plus", dir.trim_start_matches('/'));
+        if let Some(abs) = probe_file_abs(&direct) {
+            return Some(abs);
+        }
+    }
+    for sub in ["libexec", "lib/gcc"] {
+        let base = format!("{}/{}", root_fs, sub);
+        let files = fs::list_files(&base);
+        for f in files {
+            let leaf = f.name.rsplit('/').next().unwrap_or("");
+            if leaf.eq_ignore_ascii_case("cc1plus") {
+                return Some(format!("/{}", f.name.trim_start_matches('/')));
+            }
+        }
+    }
+    None
+}
+
+fn discover_cxx_include_dir(root_fs: &str, target_triple: &str, gcc_version_dir: &str) -> Option<String> {
+    if gcc_version_dir != "unknown" {
+        let p1 = format!("{}/include/c++/{}", root_fs, gcc_version_dir);
+        if fs::is_dir(&p1) {
+            return Some(format!("/{}", p1));
+        }
+        let p2 = format!("{}/{}/include/c++/{}", root_fs, target_triple, gcc_version_dir);
+        if fs::is_dir(&p2) {
+            return Some(format!("/{}", p2));
+        }
+    }
+    let cxx_base = format!("{}/include/c++", root_fs);
+    if fs::is_dir(&cxx_base) {
+        let prefix = format!("{}/", cxx_base);
+        for f in fs::list_files(&cxx_base) {
+            if let Some(rest) = f.name.strip_prefix(&prefix) {
+                if let Some((ver, _)) = rest.split_once('/') {
+                    if !ver.is_empty() {
+                        let cand = format!("{}/{}", cxx_base, ver);
+                        if fs::is_dir(&cand) {
+                            return Some(format!("/{}", cand));
+                        }
+                    }
+                }
+            }
+        }
+        return Some(format!("/{}", cxx_base));
+    }
+    None
+}
+
 fn discover_at_root(root_fs: &str) -> Option<GccToolchainInfo> {
     let gcc_candidates = [
         format!("{}/bin/gcc", root_fs),
@@ -241,6 +493,29 @@ fn discover_at_root(root_fs: &str) -> Option<GccToolchainInfo> {
                 String::from("unknown"),
             ),
         };
+
+    let gxx_candidates = [
+        format!("{}/bin/g++", root_fs),
+        format!("{}/bin/{}-g++", root_fs, target_triple),
+        format!("{}/bin/x86_64-linux-musl-g++", root_fs),
+        format!("{}/bin/x86_64-wmos-g++", root_fs),
+        format!("{}/bin/c++", root_fs),
+        format!("{}/{}/bin/g++", root_fs, target_triple),
+    ];
+    let gxx_path = gxx_candidates.iter().find_map(|p| {
+        let sz = fs::file_size(p)?;
+        if sz >= 64 {
+            Some(format!("/{}", p))
+        } else {
+            None
+        }
+    });
+    let cc1plus_path = discover_cc1plus_in_root(root_fs, libexec_dir.as_deref());
+    let libstdcxx_path = probe_file_abs(&format!("{}/lib/libstdc++.a", root_fs))
+        .or_else(|| probe_file_abs(&format!("{}/{}/lib/libstdc++.a", root_fs, target_triple)))
+        .or_else(|| probe_file_abs(&format!("{}/lib64/libstdc++.a", root_fs)))
+        .or_else(|| probe_file_abs(&format!("{}/{}/lib64/libstdc++.a", root_fs, target_triple)));
+    let cxx_include_dir = discover_cxx_include_dir(root_fs, &target_triple, &gcc_version_dir);
 
     let as_path = probe_tool_in_root(root_fs, &target_triple, "as");
     let ld_path = probe_tool_in_root(root_fs, &target_triple, "ld");
@@ -277,6 +552,10 @@ fn discover_at_root(root_fs: &str) -> Option<GccToolchainInfo> {
         root_fs: String::from(root_fs),
         gcc_path,
         cc1_path,
+        gxx_path,
+        cc1plus_path,
+        libstdcxx_path,
+        cxx_include_dir,
         libexec_dir,
         target_triple,
         gcc_version_dir,
@@ -296,7 +575,7 @@ fn discover_at_root(root_fs: &str) -> Option<GccToolchainInfo> {
     })
 }
 
-/// Discovers a real GNU GCC toolchain under `/opt/gcc`, `/disk/gcc`, or `/usr`.
+/// Discovers a real GNU GCC/G++ toolchain under `/opt/gcc`, `/disk/gcc`, or `/usr`.
 pub fn toolchain_info() -> Option<GccToolchainInfo> {
     for root in ["opt/gcc", "disk/gcc", "usr"] {
         if let Some(info) = discover_at_root(root) {
@@ -309,6 +588,13 @@ pub fn toolchain_info() -> Option<GccToolchainInfo> {
 /// Returns `true` when a real GNU GCC toolchain binary (`bin/gcc`) is available on VFS.
 pub fn is_real_gcc_available() -> bool {
     toolchain_info().is_some()
+}
+
+/// Returns `true` when a real GNU G++ C++17/C++20 toolchain (`bin/g++` + `cc1plus`) is available on VFS.
+pub fn is_real_gxx_available() -> bool {
+    toolchain_info().map_or(false, |tc| {
+        tc.gxx_path.is_some() && tc.cc1plus_path.is_some()
+    })
 }
 
 /// Builds the full POSIX `envp` vector for executing GNU GCC / Binutils inside Ring-3.
@@ -336,7 +622,40 @@ pub fn build_gcc_envp(tc: &GccToolchainInfo) -> Vec<String> {
     ]
 }
 
-/// Formats a human-readable diagnostic report of the real GNU GCC toolchain and TinyCC fallback.
+/// Builds the full POSIX `envp` vector for executing GNU G++ (`cc1plus` + `libstdc++`) inside Ring-3.
+/// Keeps TinyCC's stripped `/disk/sdk/include` out of `CPATH` so musl + libstdc++ headers are never shadowed.
+pub fn build_gxx_envp(tc: &GccToolchainInfo) -> Vec<String> {
+    let compiler_path = match tc.libexec_dir {
+        Some(ref dir) => format!("{}:{}/bin", dir, tc.root),
+        None => format!(
+            "{}/libexec/gcc/{}:{}/bin",
+            tc.root, tc.target_triple, tc.root
+        ),
+    };
+    let cpath = match tc.include_dir {
+        Some(ref inc) => inc.clone(),
+        None => format!("{}/include", tc.root),
+    };
+    let mut env = vec![
+        format!("PATH={}/bin:/disk/bin:/bin", tc.root),
+        String::from("TMPDIR=/tmp"),
+        String::from("HOME=/home/wmos"),
+        format!("GCC_EXEC_PREFIX={}", tc.gcc_exec_prefix),
+        format!("COMPILER_PATH={}", compiler_path),
+        format!("LIBRARY_PATH={}:/disk/sdk", tc.lib_dir),
+        format!("CPATH={}", cpath),
+        String::from("LC_ALL=C"),
+    ];
+    if let Some(ref cxx_inc) = tc.cxx_include_dir {
+        env.push(format!(
+            "CPLUS_INCLUDE_PATH={}:{}/{}:{}/backward",
+            cxx_inc, cxx_inc, tc.target_triple, cxx_inc
+        ));
+    }
+    env
+}
+
+/// Formats a human-readable diagnostic report of the real GNU GCC/G++ toolchain and TinyCC fallback.
 pub fn format_toolchain_status() -> String {
     let mut lines: Vec<String> = Vec::new();
     lines.push(String::from("=== WMOS C/GNU Toolchain Status ==="));
@@ -359,6 +678,7 @@ pub fn format_toolchain_status() -> String {
         ));
     }
 
+    let gxx_ready = is_real_gxx_available();
     if let Some(tc) = toolchain_info() {
         lines.push(format!(
             "GNU GCC  : READY (root={} target={} ver={} files={})",
@@ -368,6 +688,20 @@ pub fn format_toolchain_status() -> String {
         lines.push(format!(
             "  cc1    : {}",
             tc.cc1_path.as_deref().unwrap_or("<missing>")
+        ));
+        lines.push(format!(
+            "GNU G++  : {} | g++={}",
+            if gxx_ready { "READY" } else { "unavailable" },
+            tc.gxx_path.as_deref().unwrap_or("<missing>")
+        ));
+        lines.push(format!(
+            "  cc1plus: {}",
+            tc.cc1plus_path.as_deref().unwrap_or("<missing>")
+        ));
+        lines.push(format!(
+            "  stdcxx : {} | include/c++={}",
+            tc.libstdcxx_path.as_deref().unwrap_or("<missing>"),
+            tc.cxx_include_dir.as_deref().unwrap_or("<missing>")
         ));
         lines.push(format!(
             "  as/ld  : {} | {}",
@@ -393,7 +727,16 @@ pub fn format_toolchain_status() -> String {
         lines.push(String::from(
             "GNU GCC  : unavailable (falling back to TinyCC for 'gcc')",
         ));
+        lines.push(String::from(
+            "GNU G++  : unavailable (g++ / cc1plus / libstdc++.a / include/c++/ require /opt/gcc)",
+        ));
     }
+
+    let (hits, misses) = hot_bin_cache_stats();
+    lines.push(format!(
+        "HotCache : slots={} max=4MiB hits={} misses={}",
+        HOT_BIN_CACHE_SLOTS, hits, misses
+    ));
 
     let tcc_ready = cc::is_available();
     lines.push(format!(
@@ -401,30 +744,62 @@ pub fn format_toolchain_status() -> String {
         if tcc_ready { "READY" } else { "not mounted" }
     ));
     lines.push(format!(
-        "Dispatch : 'gcc' -> {} | 'cc'/'tcc' -> TinyCC",
+        "Dispatch : 'gcc' -> {} | 'g++' -> {} | 'cc'/'tcc' -> TinyCC",
         if is_real_gcc_available() {
             "Real GNU GCC (/opt/gcc)"
         } else {
             "TinyCC fallback (/disk/bin/tcc.elf)"
+        },
+        if gxx_ready {
+            "Real GNU G++ (/opt/gcc/bin/g++)"
+        } else {
+            "not mounted"
         }
     ));
     lines.join("\n")
 }
 
+/// Returns `true` if `tok` has a C++ source file extension (`.cpp`, `.cc`, `.cxx`, `.C`, `.c++`, `.cp`).
+pub fn is_cpp_source_file(tok: &str) -> bool {
+    if tok.ends_with(".C") {
+        return true;
+    }
+    let lower = tok.to_ascii_lowercase();
+    lower.ends_with(".cpp")
+        || lower.ends_with(".cc")
+        || lower.ends_with(".cxx")
+        || lower.ends_with(".c++")
+        || lower.ends_with(".cp")
+}
+
 fn is_source_or_obj_file(tok: &str) -> bool {
+    if tok.ends_with(".C") {
+        return true;
+    }
     let lower = tok.to_ascii_lowercase();
     lower.ends_with(".c")
+        || lower.ends_with(".cpp")
+        || lower.ends_with(".cc")
+        || lower.ends_with(".cxx")
+        || lower.ends_with(".hpp")
+        || lower.ends_with(".hh")
+        || lower.ends_with(".hxx")
         || lower.ends_with(".i")
+        || lower.ends_with(".ii")
         || lower.ends_with(".s")
         || lower.ends_with(".o")
         || lower.ends_with(".a")
         || lower.ends_with(".so")
 }
 
-/// Parses raw GNU GCC shell arguments into a normalized execution plan with WMOS Ring-3 safety flags.
-pub fn prepare_gcc_invocation(raw_args: &[String], cwd: &str) -> GccInvocationPlan {
+fn prepare_compiler_invocation(
+    driver: &str,
+    tmp_run_elf: &str,
+    raw_args: &[String],
+    cwd: &str,
+) -> GccInvocationPlan {
     let mut argv: Vec<String> = Vec::with_capacity(raw_args.len() + 6);
-    argv.push(String::from("gcc"));
+    argv.push(String::from(driver));
 
     let mut input_files: Vec<String> = Vec::new();
     let mut out_path: Option<String> = None;
@@ -543,7 +918,7 @@ pub fn prepare_gcc_invocation(raw_args: &[String], cwd: &str) -> GccInvocationPl
                 argv.push(resolved);
                 i += 2;
             }
-            "-I" | "-L" | "-isystem" | "-include" if i + 1 < raw_args.len() => {
+            "-I" | "-L" | "-isystem" | "-idirafter" | "-include" | "--sysroot" if i + 1 < raw_args.len() => {
                 let resolved = resolve_path_against(cwd, &raw_args[i + 1]);
                 argv.push(String::from(tok));
                 argv.push(resolved);
@@ -600,9 +975,9 @@ pub fn prepare_gcc_invocation(raw_args: &[String], cwd: &str) -> GccInvocationPl
     let is_full_link = !is_query_only && !has_c && !has_s && !has_e && !has_shared && !has_v;
 
     if run_after_compile && out_path.is_none() && !is_query_only {
-        out_path = Some(String::from(TMP_GCC_RUN_ELF));
+        out_path = Some(String::from(tmp_run_elf));
         argv.push(String::from("-o"));
-        argv.push(String::from(TMP_GCC_RUN_ELF));
+        argv.push(String::from(tmp_run_elf));
     } else if out_path.is_none() && !is_query_only && !has_e && !input_files.is_empty() {
         let leaf = input_files[0].rsplit('/').next().unwrap_or("a");
         let stem = leaf.rsplit_once('.').map(|(s, _)| s).unwrap_or(leaf);
@@ -647,6 +1022,16 @@ pub fn prepare_gcc_invocation(raw_args: &[String], cwd: &str) -> GccInvocationPl
         auto_no_pie_added,
         auto_march_added,
     }
+}
+
+/// Parses raw GNU GCC shell arguments into a normalized execution plan with WMOS Ring-3 safety flags.
+pub fn prepare_gcc_invocation(raw_args: &[String], cwd: &str) -> GccInvocationPlan {
+    prepare_compiler_invocation("gcc", TMP_GCC_RUN_ELF, raw_args, cwd)
+}
+
+/// Parses raw GNU G++ shell arguments into a normalized C++17/C++20 execution plan with WMOS Ring-3 safety flags.
+pub fn prepare_gxx_invocation(raw_args: &[String], cwd: &str) -> GccInvocationPlan {
+    prepare_compiler_invocation("g++", TMP_GXX_RUN_ELF, raw_args, cwd)
 }
 
 /// Queries the real GNU GCC version by executing `<root>/bin/gcc --version` in Ring-3.
@@ -790,6 +1175,161 @@ pub fn invoke_gcc(raw_args: &[String], cwd: &str) -> Result<GccInvokeResult, Str
     })
 }
 
+/// Queries the real GNU G++ version by executing `<root>/bin/g++ --version` in Ring-3.
+pub fn gxx_version() -> Result<String, String> {
+    let tc = toolchain_info().ok_or_else(|| {
+        String::from("Real GNU G++ toolchain not mounted (/opt/gcc/bin/g++ not found)")
+    })?;
+    let gxx_path = tc.gxx_path.clone().ok_or_else(|| {
+        String::from("Real GNU G++ binary not found (/opt/gcc/bin/g++ missing)")
+    })?;
+    let env_owned = build_gxx_envp(&tc);
+    let env_refs: Vec<&str> = env_owned.iter().map(|s| s.as_str()).collect();
+    let gxx_fs = gxx_path.trim_start_matches('/');
+    let res = load_and_exec_binary(gxx_fs, &gxx_path, &["g++", "--version"], &env_refs)?;
+    if res.exit_code != 0 {
+        return Err(format!(
+            "g++ --version failed (exit={}): {}",
+            res.exit_code,
+            res.stdout.trim()
+        ));
+    }
+    let first_line = res
+        .stdout
+        .lines()
+        .next()
+        .unwrap_or("g++ (WMOS x86_64-linux-musl)")
+        .trim();
+    serial_println!("[wmos] gnu-gxx version ok {}", first_line);
+    Ok(String::from(first_line))
+}
+
+/// Invokes real GNU G++ (`<root>/bin/g++`) inside Ring-3 with full C++17/C++20 + libstdc++ flags,
+/// `envp` propagation, and optional `--run` execution.
+pub fn invoke_gxx(raw_args: &[String], cwd: &str) -> Result<GccInvokeResult, String> {
+    let tc = toolchain_info().ok_or_else(|| {
+        String::from("Real GNU G++ toolchain not mounted (/opt/gcc/bin/g++ not found)")
+    })?;
+    let gxx_path = tc.gxx_path.clone().ok_or_else(|| {
+        String::from("Real GNU G++ binary not found (/opt/gcc/bin/g++ missing)")
+    })?;
+    let plan = prepare_gxx_invocation(raw_args, cwd);
+    if !plan.is_query_only && tc.cc1plus_path.is_none() {
+        return Err(String::from(
+            "Real GNU G++ C++ compiler frontend (cc1plus) not found under /opt/gcc",
+        ));
+    }
+    let _ = fs::mkdir("tmp");
+
+    let env_owned = build_gxx_envp(&tc);
+    let env_refs: Vec<&str> = env_owned.iter().map(|s| s.as_str()).collect();
+    let mut exec_argv_owned: Vec<String> = Vec::with_capacity(plan.argv.len() + 6);
+    exec_argv_owned.push(gxx_path.clone());
+    if !plan.is_query_only {
+        let has_sysroot = plan
+            .argv
+            .iter()
+            .any(|a| a == "--sysroot" || a.starts_with("--sysroot="));
+        if !has_sysroot {
+            exec_argv_owned.push(format!("--sysroot={}", tc.root));
+        }
+        exec_argv_owned.push(format!("-B{}/bin", tc.root));
+        exec_argv_owned.push(format!("-B{}/lib", tc.root));
+        exec_argv_owned.push(String::from("-idirafter"));
+        exec_argv_owned.push(String::from("/disk/sdk/include"));
+    }
+    for a in plan.argv.iter().skip(1) {
+        exec_argv_owned.push(a.clone());
+    }
+    let arg_refs: Vec<&str> = exec_argv_owned.iter().map(|s| s.as_str()).collect();
+    let gxx_fs = gxx_path.trim_start_matches('/');
+
+    let res = load_and_exec_binary(gxx_fs, &gxx_path, &arg_refs, &env_refs)?;
+    if res.exit_code != 0 {
+        let diag = res.stdout.trim();
+        return Err(if diag.is_empty() {
+            format!("g++ exited with code {}", res.exit_code)
+        } else {
+            String::from(diag)
+        });
+    }
+
+    if plan.is_query_only {
+        let first = res.stdout.lines().next().unwrap_or("g++").trim();
+        serial_println!("[wmos] gnu-gxx version ok {}", first);
+        return Ok(GccInvokeResult {
+            tool: String::from("g++"),
+            exe_path: gxx_path,
+            exit_code: res.exit_code,
+            stdout: res.stdout,
+            out_path: None,
+            out_bytes: 0,
+            run_exec: None,
+        });
+    }
+
+    let out_bytes = match plan.out_path {
+        Some(ref p) => fs::file_size(p.trim_start_matches('/')).unwrap_or(0),
+        None => 0,
+    };
+
+    serial_println!(
+        "[wmos] gnu-gxx compile ok out={} bytes={} exit={}",
+        plan.out_path.as_deref().unwrap_or("<stdout>"),
+        out_bytes,
+        res.exit_code
+    );
+
+    let mut run_exec: Option<ExecOutput> = None;
+    if plan.run_after_compile {
+        let out_abs = plan
+            .out_path
+            .as_deref()
+            .unwrap_or(TMP_GXX_RUN_ELF);
+        let out_fs = out_abs.trim_start_matches('/');
+        let bin = fs::read(out_fs)
+            .ok_or_else(|| format!("Compiled GNU G++ ELF missing before --run: {}", out_abs))?;
+        let prog_name = out_abs.rsplit('/').next().unwrap_or("wmos_gxx_run.elf");
+        let mut exec_argv: Vec<&str> = Vec::with_capacity(1 + plan.run_args.len());
+        exec_argv.push(prog_name);
+        for a in &plan.run_args {
+            exec_argv.push(a.as_str());
+        }
+        let exec_res = elf::run_elf_with_io_and_env(
+            &bin,
+            &exec_argv,
+            &env_refs,
+            &[],
+            SandboxPolicy::default_unrestricted(),
+            true,
+            Some(out_abs),
+        )
+        .map_err(|e| format!("GNU G++ output execution failed: {}", e));
+        drop(bin);
+        if out_abs == TMP_GXX_RUN_ELF {
+            let _ = fs::remove(TMP_GXX_RUN_FS);
+        }
+        let exec = exec_res?;
+        serial_println!(
+            "[wmos] gnu-gxx run ok out={} exit={} bytes={}",
+            out_abs,
+            exec.exit_code,
+            exec.stdout.len()
+        );
+        run_exec = Some(exec);
+    }
+
+    Ok(GccInvokeResult {
+        tool: String::from("g++"),
+        exe_path: gxx_path,
+        exit_code: res.exit_code,
+        stdout: res.stdout,
+        out_path: plan.out_path,
+        out_bytes,
+        run_exec,
+    })
+}
+
 /// Returns `true` if `tool` is an allowlisted GNU Binutils command.
 pub fn is_allowed_binutil(tool: &str) -> bool {
     BINUTILS_ALLOWLIST.contains(&tool)
@@ -890,7 +1430,12 @@ pub fn invoke_binutil(tool: &str, raw_args: &[String], cwd: &str) -> Result<GccI
     })
 }
 
-fn expand_make_vars(raw: &str, vars: &BTreeMap<String, String>) -> String {
+fn expand_make_vars(
+    raw: &str,
+    vars: &BTreeMap<String, String>,
+    drop_unknown: bool,
+    skip_self_key: Option<&str>,
+) -> String {
     let mut out = String::from(raw);
     for _ in 0..4 {
         let mut changed = false;
@@ -904,9 +1449,20 @@ fn expand_make_vars(raw: &str, vars: &BTreeMap<String, String>) -> String {
                     let close = if open == b'(' { b')' } else { b'}' };
                     if let Some(rel_end) = bytes[idx + 2..].iter().position(|&b| b == close) {
                         let key = &out[idx + 2..idx + 2 + rel_end];
-                        if let Some(val) = vars.get(key) {
-                            rebuilt.push_str(val);
+                        let key_up = key.to_ascii_uppercase();
+                        let is_self = skip_self_key.map_or(false, |sk| sk == key_up);
+                        if !is_self {
+                            if let Some(val) = vars.get(key).or_else(|| vars.get(&key_up)) {
+                                rebuilt.push_str(val);
+                                changed = true;
+                                idx = idx + 3 + rel_end;
+                                continue;
+                            }
+                        }
+                        if drop_unknown {
                             changed = true;
+                        } else {
+                            rebuilt.push_str(&out[idx..idx + 3 + rel_end]);
                         }
                         idx = idx + 3 + rel_end;
                         continue;
@@ -928,7 +1484,12 @@ fn expand_make_vars(raw: &str, vars: &BTreeMap<String, String>) -> String {
     out
 }
 
-fn parse_makefile_vars(text: &str, dir_norm: &str) -> BTreeMap<String, String> {
+fn parse_makefile_vars_with_overrides(
+    text: &str,
+    dir_norm: &str,
+    cc_override: Option<&str>,
+    cxx_override: Option<&str>,
+) -> BTreeMap<String, String> {
     let mut vars: BTreeMap<String, String> = BTreeMap::new();
     vars.insert(String::from("CURDIR"), String::from(dir_norm));
 
@@ -951,7 +1512,8 @@ fn parse_makefile_vars(text: &str, dir_norm: &str) -> BTreeMap<String, String> {
         if key.is_empty() || key.contains(' ') || key.contains(':') {
             continue;
         }
-        let expanded = expand_make_vars(val_raw, &vars);
+        let drop_unknown = op == ":=";
+        let expanded = expand_make_vars(val_raw, &vars, drop_unknown, None);
         let key_up = key.to_ascii_uppercase();
         match op {
             "+=" => {
@@ -969,10 +1531,147 @@ fn parse_makefile_vars(text: &str, dir_norm: &str) -> BTreeMap<String, String> {
             }
         }
     }
+
+    if let Some(cc_val) = cc_override.map(str::trim).filter(|s| !s.is_empty()) {
+        vars.insert(String::from("CC"), String::from(cc_val));
+    }
+    if let Some(cxx_val) = cxx_override.map(str::trim).filter(|s| !s.is_empty()) {
+        vars.insert(String::from("CXX"), String::from(cxx_val));
+    }
+
+    let snapshot = vars.clone();
+    let keys: Vec<String> = vars.keys().cloned().collect();
+    for k in keys {
+        if let Some(raw_val) = snapshot.get(&k) {
+            if raw_val.contains('$') {
+                let resolved = expand_make_vars(raw_val, &snapshot, true, Some(&k));
+                vars.insert(k, resolved);
+            }
+        }
+    }
     vars
 }
 
-/// Returns `true` if `<dir_abs>/Makefile` explicitly declares `CC=gcc` (or `x86_64-wmos-gcc`).
+fn parse_makefile_vars(text: &str, dir_norm: &str) -> BTreeMap<String, String> {
+    parse_makefile_vars_with_overrides(text, dir_norm, None, None)
+}
+
+/// Partitioned source lists for mixed C / C++ Makefile builds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MakefileSourcePartition {
+    pub c_sources: Vec<String>,
+    pub cpp_sources: Vec<String>,
+    pub prebuilt_inputs: Vec<String>,
+}
+
+impl MakefileSourcePartition {
+    pub fn has_cpp(&self) -> bool {
+        !self.cpp_sources.is_empty()
+    }
+}
+
+/// Partitions resolved Makefile `SRCS` entries into C/asm sources, C++ sources, and `.o`/`.a` inputs.
+pub fn partition_makefile_sources(srcs: &[String]) -> MakefileSourcePartition {
+    let mut c_sources = Vec::new();
+    let mut cpp_sources = Vec::new();
+    let mut prebuilt_inputs = Vec::new();
+    for src in srcs {
+        let lower = src.to_ascii_lowercase();
+        if lower.ends_with(".o") || lower.ends_with(".a") {
+            prebuilt_inputs.push(src.clone());
+        } else if is_cpp_source_file(src) {
+            cpp_sources.push(src.clone());
+        } else {
+            c_sources.push(src.clone());
+        }
+    }
+    MakefileSourcePartition {
+        c_sources,
+        cpp_sources,
+        prebuilt_inputs,
+    }
+}
+
+fn is_gnu_gxx_name(v: &str) -> bool {
+    let t = v.trim();
+    t.eq_ignore_ascii_case("g++")
+        || t.ends_with("/g++")
+        || t.eq_ignore_ascii_case("c++")
+        || t.ends_with("/c++")
+        || t.eq_ignore_ascii_case("x86_64-wmos-g++")
+}
+
+fn is_gnu_gcc_name(v: &str) -> bool {
+    let t = v.trim();
+    t.eq_ignore_ascii_case("gcc")
+        || t.ends_with("/gcc")
+        || t.eq_ignore_ascii_case("x86_64-wmos-gcc")
+        || is_gnu_gxx_name(t)
+}
+
+fn makefile_vars_request_gxx(vars: &BTreeMap<String, String>) -> bool {
+    if vars.get("CXX").map_or(false, |v| is_gnu_gxx_name(v)) {
+        return true;
+    }
+    if vars.get("CC").map_or(false, |v| is_gnu_gxx_name(v)) {
+        return true;
+    }
+    vars.get("SRCS")
+        .or_else(|| vars.get("SOURCES"))
+        .map_or(false, |raw| raw.split_whitespace().any(is_cpp_source_file))
+}
+
+fn makefile_vars_request_gcc(vars: &BTreeMap<String, String>) -> bool {
+    if makefile_vars_request_gxx(vars) {
+        return true;
+    }
+    vars.get("CC").map_or(false, |v| is_gnu_gcc_name(v))
+}
+
+fn obj_path_for_source(src: &str, srcs: &[String]) -> String {
+    let stem = src.rsplit_once('.').map(|(p, _)| p).unwrap_or(src);
+    let is_cpp = is_cpp_source_file(src);
+    let collides = is_cpp
+        && srcs.iter().any(|other| {
+            other != src
+                && !is_cpp_source_file(other)
+                && !other.to_ascii_lowercase().ends_with(".o")
+                && !other.to_ascii_lowercase().ends_with(".a")
+                && other.rsplit_once('.').map(|(p, _)| p).unwrap_or(other.as_str()) == stem
+        });
+    let suffix = if collides { "_cxx.o" } else { ".o" };
+    // Never write intermediate .o objects into the read-only /opt/gcc toolchain mount
+    if let Some(rel) = stem.strip_prefix("/opt/gcc/") {
+        let mut flat = String::with_capacity(rel.len());
+        for ch in rel.chars() {
+            if ch == '/' || ch == '\\' || ch == ':' {
+                flat.push('_');
+            } else {
+                flat.push(ch);
+            }
+        }
+        return format!("/tmp/wmos_mk_{}{}", flat, suffix);
+    }
+    format!("{}{}", stem, suffix)
+}
+
+/// Returns `true` if `<dir_abs>/Makefile` declares `CXX=g++` or lists `.cpp`/`.cc`/`.cxx` sources.
+pub fn makefile_requests_gxx(dir_abs: &str) -> bool {
+    let dir_clean = dir_abs.trim().trim_end_matches('/');
+    let dir_norm = if dir_clean.is_empty() { "/" } else { dir_clean };
+    let mk_fs = if dir_norm == "/" {
+        String::from("Makefile")
+    } else {
+        format!("{}/Makefile", dir_norm.trim_start_matches('/'))
+    };
+    let Some(text) = fs::read_to_string(&mk_fs) else {
+        return false;
+    };
+    let vars = parse_makefile_vars(&text, dir_norm);
+    makefile_vars_request_gxx(&vars)
+}
+
+/// Returns `true` if `<dir_abs>/Makefile` declares `CC=gcc`, `CXX=g++`, or `.cpp`/`.cc`/`.cxx` sources.
 pub fn makefile_requests_gcc(dir_abs: &str) -> bool {
     let dir_clean = dir_abs.trim().trim_end_matches('/');
     let dir_norm = if dir_clean.is_empty() { "/" } else { dir_clean };
@@ -985,17 +1684,22 @@ pub fn makefile_requests_gcc(dir_abs: &str) -> bool {
         return false;
     };
     let vars = parse_makefile_vars(&text, dir_norm);
-    vars.get("CC").map_or(false, |cc_val| {
-        let v = cc_val.trim();
-        v.eq_ignore_ascii_case("gcc")
-            || v.ends_with("/gcc")
-            || v.eq_ignore_ascii_case("x86_64-wmos-gcc")
-    })
+    makefile_vars_request_gcc(&vars)
 }
 
-/// Builds or cleans a multi-file C project from `<dir_abs>/Makefile` using real GNU GCC (`CC=gcc`)
-/// with `.c -> .o -> .elf` and static `.a` archive (`ar` + `ranlib`) support, or `CC=tcc` fallback.
+/// Builds or cleans a multi-file C / C++ / mixed C+C++ project from `<dir_abs>/Makefile` using
+/// real GNU GCC / G++ (`CC=gcc`, `CXX=g++`), `.c`/`.cpp -> .o -> .elf`, and static `.a` archives.
 pub fn run_gnu_makefile(dir_abs: &str, clean_only: bool) -> Result<GnuMakeResult, String> {
+    run_gnu_makefile_with_overrides(dir_abs, clean_only, None, None)
+}
+
+/// Builds or cleans a multi-file C / C++ Makefile project with optional CLI `CC=` / `CXX=` overrides.
+pub fn run_gnu_makefile_with_overrides(
+    dir_abs: &str,
+    clean_only: bool,
+    cc_override: Option<&str>,
+    cxx_override: Option<&str>,
+) -> Result<GnuMakeResult, String> {
     let dir_clean = dir_abs.trim().trim_end_matches('/');
     let dir_norm = if dir_clean.is_empty() { "/" } else { dir_clean };
     let mk_fs = if dir_norm == "/" {
@@ -1005,7 +1709,7 @@ pub fn run_gnu_makefile(dir_abs: &str, clean_only: bool) -> Result<GnuMakeResult
     };
     let text = fs::read_to_string(&mk_fs)
         .ok_or_else(|| format!("Makefile not found at /{}", mk_fs))?;
-    let vars = parse_makefile_vars(&text, dir_norm);
+    let vars = parse_makefile_vars_with_overrides(&text, dir_norm, cc_override, cxx_override);
 
     let target_raw = vars
         .get("TARGET")
@@ -1026,12 +1730,18 @@ pub fn run_gnu_makefile(dir_abs: &str, clean_only: bool) -> Result<GnuMakeResult
         .split_whitespace()
         .map(|tok| resolve_path_against(dir_norm, tok))
         .collect();
+    let part = partition_makefile_sources(&srcs);
 
     let cc_name = vars
         .get("CC")
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .unwrap_or("gcc");
+    let cxx_name = vars
+        .get("CXX")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("g++");
     let ar_name = vars
         .get("AR")
         .map(|s| s.trim())
@@ -1042,6 +1752,10 @@ pub fn run_gnu_makefile(dir_abs: &str, clean_only: bool) -> Result<GnuMakeResult
         .or_else(|| vars.get("FLAGS"))
         .map(|s| s.split_whitespace().map(String::from).collect())
         .unwrap_or_default();
+    let cxxflags: Vec<String> = vars
+        .get("CXXFLAGS")
+        .map(|s| s.split_whitespace().map(String::from).collect())
+        .unwrap_or_default();
     let ldflags: Vec<String> = vars
         .get("LDFLAGS")
         .map(|s| s.split_whitespace().map(String::from).collect())
@@ -1049,12 +1763,23 @@ pub fn run_gnu_makefile(dir_abs: &str, clean_only: bool) -> Result<GnuMakeResult
 
     let obj_paths: Vec<String> = srcs
         .iter()
-        .filter(|s| s.ends_with(".c") || s.ends_with(".s") || s.ends_with(".S"))
-        .map(|s| {
-            let stem = s.rsplit_once('.').map(|(p, _)| p).unwrap_or(s.as_str());
-            format!("{}.o", stem)
+        .filter(|s| {
+            let low = s.to_ascii_lowercase();
+            low.ends_with(".c") || low.ends_with(".s") || is_cpp_source_file(s)
         })
+        .map(|s| obj_path_for_source(s, &srcs))
         .collect();
+
+    let cxx_declared_gxx = vars.get("CXX").map_or(false, |v| is_gnu_gxx_name(v))
+        || is_gnu_gxx_name(cc_name);
+    let link_with_gxx = part.has_cpp() || (part.c_sources.is_empty() && cxx_declared_gxx);
+    let display_cc = if part.has_cpp() && !part.c_sources.is_empty() {
+        format!("{}+{}", cc_name, cxx_name)
+    } else if link_with_gxx {
+        String::from(cxx_name)
+    } else {
+        String::from(cc_name)
+    };
 
     if clean_only {
         let _ = fs::remove(target.trim_start_matches('/'));
@@ -1064,7 +1789,7 @@ pub fn run_gnu_makefile(dir_abs: &str, clean_only: bool) -> Result<GnuMakeResult
         serial_println!("[wmos] gnu-make clean ok target={}", target);
         return Ok(GnuMakeResult {
             dir: String::from(dir_norm),
-            cc_name: String::from(cc_name),
+            cc_name: display_cc,
             target,
             files: 0,
             out_bytes: 0,
@@ -1075,10 +1800,10 @@ pub fn run_gnu_makefile(dir_abs: &str, clean_only: bool) -> Result<GnuMakeResult
     }
 
     if srcs.is_empty() {
-        return Err(String::from("Makefile missing SRCS=<a.c b.c ...>"));
+        return Err(String::from("Makefile missing SRCS=<a.c b.cpp ...>"));
     }
 
-    if cc_name.eq_ignore_ascii_case("tcc") || cc_name.eq_ignore_ascii_case("cc") {
+    if !link_with_gxx && (cc_name.eq_ignore_ascii_case("tcc") || cc_name.eq_ignore_ascii_case("cc")) {
         let flag_refs: Vec<&str> = cflags.iter().map(|s| s.as_str()).collect();
         let comp = cc::compile_multi(&srcs, &target, &flag_refs)?;
         serial_println!(
@@ -1102,7 +1827,12 @@ pub fn run_gnu_makefile(dir_abs: &str, clean_only: bool) -> Result<GnuMakeResult
 
     if !is_real_gcc_available() {
         return Err(String::from(
-            "Makefile specifies GNU GCC, but /opt/gcc toolchain disk is not mounted",
+            "Makefile specifies GNU GCC/G++, but /opt/gcc toolchain disk is not mounted",
+        ));
+    }
+    if (part.has_cpp() || link_with_gxx) && !is_real_gxx_available() {
+        return Err(String::from(
+            "Makefile requires GNU G++ (C++ sources or CXX=g++), but /opt/gcc/bin/g++ + cc1plus is not mounted",
         ));
     }
 
@@ -1110,22 +1840,33 @@ pub fn run_gnu_makefile(dir_abs: &str, clean_only: bool) -> Result<GnuMakeResult
     let mut link_inputs: Vec<String> = Vec::with_capacity(srcs.len());
 
     for src in &srcs {
-        if src.ends_with(".o") || src.ends_with(".a") {
+        let lower = src.to_ascii_lowercase();
+        if lower.ends_with(".o") || lower.ends_with(".a") {
             link_inputs.push(src.clone());
             continue;
         }
-        let stem = src.rsplit_once('.').map(|(p, _)| p).unwrap_or(src.as_str());
-        let obj = format!("{}.o", stem);
-        let mut comp_args: Vec<String> = Vec::with_capacity(cflags.len() + 4);
-        comp_args.push(String::from("-c"));
-        for fl in &cflags {
-            comp_args.push(fl.clone());
-        }
-        comp_args.push(src.clone());
-        comp_args.push(String::from("-o"));
-        comp_args.push(obj.clone());
-
-        let step = invoke_gcc(&comp_args, dir_norm)?;
+        let obj = obj_path_for_source(src, &srcs);
+        let step = if is_cpp_source_file(src) {
+            let mut comp_args: Vec<String> = Vec::with_capacity(cxxflags.len() + 4);
+            comp_args.push(String::from("-c"));
+            for fl in &cxxflags {
+                comp_args.push(fl.clone());
+            }
+            comp_args.push(src.clone());
+            comp_args.push(String::from("-o"));
+            comp_args.push(obj.clone());
+            invoke_gxx(&comp_args, dir_norm)?
+        } else {
+            let mut comp_args: Vec<String> = Vec::with_capacity(cflags.len() + 4);
+            comp_args.push(String::from("-c"));
+            for fl in &cflags {
+                comp_args.push(fl.clone());
+            }
+            comp_args.push(src.clone());
+            comp_args.push(String::from("-o"));
+            comp_args.push(obj.clone());
+            invoke_gcc(&comp_args, dir_norm)?
+        };
         if !step.stdout.trim().is_empty() {
             if !all_diag.is_empty() {
                 all_diag.push('\n');
@@ -1164,7 +1905,11 @@ pub fn run_gnu_makefile(dir_abs: &str, clean_only: bool) -> Result<GnuMakeResult
         }
         link_args.push(String::from("-o"));
         link_args.push(target.clone());
-        let link_res = invoke_gcc(&link_args, dir_norm)?;
+        let link_res = if link_with_gxx {
+            invoke_gxx(&link_args, dir_norm)?
+        } else {
+            invoke_gcc(&link_args, dir_norm)?
+        };
         if !link_res.stdout.trim().is_empty() {
             if !all_diag.is_empty() {
                 all_diag.push('\n');
@@ -1177,7 +1922,7 @@ pub fn run_gnu_makefile(dir_abs: &str, clean_only: bool) -> Result<GnuMakeResult
         .ok_or_else(|| format!("GNU make target missing after build: {}", target))?;
     serial_println!(
         "[wmos] gnu-make ok cc={} dir={} target={} files={} bytes={}",
-        cc_name,
+        display_cc,
         dir_norm,
         target,
         srcs.len(),
@@ -1186,7 +1931,7 @@ pub fn run_gnu_makefile(dir_abs: &str, clean_only: bool) -> Result<GnuMakeResult
 
     Ok(GnuMakeResult {
         dir: String::from(dir_norm),
-        cc_name: String::from(cc_name),
+        cc_name: display_cc,
         target,
         files: srcs.len(),
         out_bytes,
@@ -1196,7 +1941,7 @@ pub fn run_gnu_makefile(dir_abs: &str, clean_only: bool) -> Result<GnuMakeResult
     })
 }
 
-/// Deterministic kernel boot self-test for the WMOS v87.0.0 GNU GCC driver, flag parser,
+/// Deterministic kernel boot self-test for the WMOS v88.0.0 GNU GCC driver, flag parser,
 /// auto static/no-pie/x86-64 link policy, envp builder, binutils allowlist, and status formatter.
 #[allow(dead_code)]
 pub fn gnu_gcc_driver_v87_selftest() -> bool {
@@ -1292,6 +2037,10 @@ pub fn gnu_gcc_driver_v87_selftest() -> bool {
         root_fs: s("opt/gcc"),
         gcc_path: s("/opt/gcc/bin/gcc"),
         cc1_path: Some(s("/opt/gcc/libexec/gcc/x86_64-linux-musl/13.2.0/cc1")),
+        gxx_path: Some(s("/opt/gcc/bin/g++")),
+        cc1plus_path: Some(s("/opt/gcc/libexec/gcc/x86_64-linux-musl/13.2.0/cc1plus")),
+        libstdcxx_path: Some(s("/opt/gcc/lib/libstdc++.a")),
+        cxx_include_dir: Some(s("/opt/gcc/include/c++/13.2.0")),
         libexec_dir: Some(s("/opt/gcc/libexec/gcc/x86_64-linux-musl/13.2.0")),
         target_triple: s("x86_64-linux-musl"),
         gcc_version_dir: s("13.2.0"),
@@ -1341,4 +2090,237 @@ pub fn gnu_gcc_driver_v87_selftest() -> bool {
     status.contains("WMOS C/GNU Toolchain Status")
         && status.contains("/opt/gcc")
         && status.contains("/disk/bin/tcc.elf")
+}
+
+/// Deterministic kernel boot self-test for the WMOS v88.0.0 GNU G++ C++17/C++20 driver,
+/// mixed C/C++ Makefile expansion & source partitioning, 4-slot `<= 4 MiB` hot-binary LRU cache,
+/// and `g++` toolchain status formatting.
+#[allow(dead_code)]
+pub fn gnu_gxx_cpp20_v88_selftest() -> bool {
+    let s = |v: &str| String::from(v);
+
+    // 1. C++ source & header file extension classification
+    for ext in ["a.cpp", "b.cc", "c.cxx", "d.C", "e.hpp", "f.hh", "g.hxx"] {
+        if !is_source_or_obj_file(ext) {
+            return false;
+        }
+    }
+    if !is_cpp_source_file("a.cpp")
+        || !is_cpp_source_file("b.cc")
+        || !is_cpp_source_file("c.cxx")
+        || !is_cpp_source_file("d.C")
+        || is_cpp_source_file("plain.c")
+        || is_cpp_source_file("hdr.hpp")
+    {
+        return false;
+    }
+
+    // 2. prepare_gxx_invocation: full C++20 link, --run, -c, -S, -E, --version
+    let p_cpp20 = prepare_gxx_invocation(
+        &[
+            s("-std=c++20"),
+            s("-O2"),
+            s("-Wall"),
+            s("main.cpp"),
+            s("-o"),
+            s("demo.elf"),
+        ],
+        "/home/wmos/Code",
+    );
+    if p_cpp20.argv.first().map(|v| v.as_str()) != Some("g++")
+        || !p_cpp20.is_full_link
+        || p_cpp20.is_query_only
+        || !p_cpp20.auto_static_added
+        || !p_cpp20.auto_no_pie_added
+        || !p_cpp20.auto_march_added
+        || p_cpp20.out_path.as_deref() != Some("/home/wmos/Code/demo.elf")
+        || p_cpp20.input_files.as_slice() != [s("/home/wmos/Code/main.cpp")]
+        || !p_cpp20.argv.iter().any(|a| a == "-std=c++20")
+        || !p_cpp20.argv.iter().any(|a| a == "-static")
+        || !p_cpp20.argv.iter().any(|a| a == "-no-pie")
+        || !p_cpp20.argv.iter().any(|a| a == "-march=x86-64")
+    {
+        return false;
+    }
+
+    let p_run = prepare_gxx_invocation(
+        &[s("--run"), s("-std=c++20"), s("-O2"), s("hello.cpp"), s("arg42")],
+        "/tmp",
+    );
+    if !p_run.run_after_compile
+        || !p_run.is_full_link
+        || !p_run.auto_static_added
+        || !p_run.auto_no_pie_added
+        || !p_run.auto_march_added
+        || p_run.out_path.as_deref() != Some(TMP_GXX_RUN_ELF)
+        || p_run.run_args.as_slice() != [s("arg42")]
+    {
+        return false;
+    }
+
+    let p_obj = prepare_gxx_invocation(&[s("-c"), s("-std=c++17"), s("vec.cxx")], "/tmp");
+    if p_obj.is_full_link
+        || p_obj.auto_static_added
+        || p_obj.auto_no_pie_added
+        || !p_obj.auto_march_added
+        || p_obj.out_path.as_deref() != Some("/tmp/vec.o")
+    {
+        return false;
+    }
+
+    let p_asm = prepare_gxx_invocation(&[s("-S"), s("-O2"), s("vec.cc")], "/tmp");
+    if p_asm.is_full_link
+        || p_asm.auto_static_added
+        || !p_asm.auto_march_added
+        || p_asm.out_path.as_deref() != Some("/tmp/vec.s")
+    {
+        return false;
+    }
+
+    let p_ver = prepare_gxx_invocation(&[s("--version")], "/");
+    if !p_ver.is_query_only || p_ver.is_full_link || p_ver.auto_static_added || p_ver.auto_march_added {
+        return false;
+    }
+
+    // 3. build_gxx_envp preserves GCC/G++ env vars + CPLUS_INCLUDE_PATH without /disk/sdk/include in CPATH
+    let mock_tc = GccToolchainInfo {
+        root: s("/opt/gcc"),
+        root_fs: s("opt/gcc"),
+        gcc_path: s("/opt/gcc/bin/gcc"),
+        cc1_path: Some(s("/opt/gcc/libexec/gcc/x86_64-linux-musl/13.3.0/cc1")),
+        gxx_path: Some(s("/opt/gcc/bin/g++")),
+        cc1plus_path: Some(s("/opt/gcc/libexec/gcc/x86_64-linux-musl/13.3.0/cc1plus")),
+        libstdcxx_path: Some(s("/opt/gcc/lib/libstdc++.a")),
+        cxx_include_dir: Some(s("/opt/gcc/include/c++/13.3.0")),
+        libexec_dir: Some(s("/opt/gcc/libexec/gcc/x86_64-linux-musl/13.3.0")),
+        target_triple: s("x86_64-linux-musl"),
+        gcc_version_dir: s("13.3.0"),
+        as_path: Some(s("/opt/gcc/bin/as")),
+        ld_path: Some(s("/opt/gcc/bin/ld")),
+        ar_path: Some(s("/opt/gcc/bin/ar")),
+        ranlib_path: Some(s("/opt/gcc/bin/ranlib")),
+        strip_path: Some(s("/opt/gcc/bin/strip")),
+        objdump_path: Some(s("/opt/gcc/bin/objdump")),
+        nm_path: Some(s("/opt/gcc/bin/nm")),
+        readelf_path: Some(s("/opt/gcc/bin/readelf")),
+        libc_path: Some(s("/opt/gcc/lib/libc.a")),
+        include_dir: Some(s("/opt/gcc/include")),
+        lib_dir: s("/opt/gcc/lib"),
+        gcc_exec_prefix: s("/opt/gcc/lib/gcc/"),
+        file_count: 1024,
+    };
+    let gxx_env = build_gxx_envp(&mock_tc);
+    let has_gxx_env = |needle: &str| gxx_env.iter().any(|e| e == needle);
+    if !has_gxx_env("CPATH=/opt/gcc/include")
+        || !has_gxx_env(
+            "CPLUS_INCLUDE_PATH=/opt/gcc/include/c++/13.3.0:/opt/gcc/include/c++/13.3.0/x86_64-linux-musl:/opt/gcc/include/c++/13.3.0/backward",
+        )
+        || !has_gxx_env("GCC_EXEC_PREFIX=/opt/gcc/lib/gcc/")
+        || !has_gxx_env("LIBRARY_PATH=/opt/gcc/lib:/disk/sdk")
+    {
+        return false;
+    }
+
+    // 4. Mixed C/C++ Makefile variable expansion & source partitioning helper
+    let mk_text = "\
+CC = gcc
+CXX = g++
+CFLAGS = -O2 -Wall $(EXTRA_C)
+CXXFLAGS = $(CFLAGS) -std=c++20 -DCOMPILER=$(CXX)
+EXTRA_C = -DDRIVER=$(CC)
+LDFLAGS = -L$(CURDIR) $(EXTRA_LD)
+EXTRA_LD = -lm
+LDFLAGS += -static
+SRCS = main.cpp helper.c util.cc extra.cxx prebuilt.o
+TARGET = mixed.elf
+";
+    let vars = parse_makefile_vars(mk_text, "/proj");
+    if vars.get("CFLAGS").map(|v| v.as_str()) != Some("-O2 -Wall -DDRIVER=gcc")
+        || vars.get("CXXFLAGS").map(|v| v.as_str())
+            != Some("-O2 -Wall -DDRIVER=gcc -std=c++20 -DCOMPILER=g++")
+        || vars.get("LDFLAGS").map(|v| v.as_str()) != Some("-L/proj -lm -static")
+        || !makefile_vars_request_gxx(&vars)
+        || !makefile_vars_request_gcc(&vars)
+    {
+        return false;
+    }
+    let resolved_srcs: Vec<String> = vars
+        .get("SRCS")
+        .map(|raw| {
+            raw.split_whitespace()
+                .map(|t| resolve_path_against("/proj", t))
+                .collect()
+        })
+        .unwrap_or_default();
+    let part = partition_makefile_sources(&resolved_srcs);
+    if !part.has_cpp()
+        || part.c_sources != vec![s("/proj/helper.c")]
+        || part.cpp_sources
+            != vec![s("/proj/main.cpp"), s("/proj/util.cc"), s("/proj/extra.cxx")]
+        || part.prebuilt_inputs != vec![s("/proj/prebuilt.o")]
+    {
+        return false;
+    }
+    // Makefile with only .cpp in SRCS (no CC/CXX lines) must still request GCC/G++
+    let cpp_only_vars = parse_makefile_vars("SRCS = app.cpp\nTARGET = app.elf\n", "/proj");
+    if !makefile_vars_request_gcc(&cpp_only_vars) || !makefile_vars_request_gxx(&cpp_only_vars) {
+        return false;
+    }
+    // Sources inside read-only /opt/gcc mount must emit intermediate .o files under /tmp
+    let ro_srcs = vec![
+        s("/opt/gcc/examples/mix_proj/math_ops.c"),
+        s("/opt/gcc/examples/mix_proj/main.cpp"),
+    ];
+    if obj_path_for_source(&ro_srcs[0], &ro_srcs) != "/tmp/wmos_mk_examples_mix_proj_math_ops.o"
+        || obj_path_for_source(&ro_srcs[1], &ro_srcs) != "/tmp/wmos_mk_examples_mix_proj_main.o"
+    {
+        return false;
+    }
+
+    // 5. Hot-binary cache size guard (<= 4 MiB accepted, > 4 MiB bypassed) & 4-slot LRU eviction
+    if HOT_BIN_CACHE_SLOTS != 4
+        || HOT_BIN_CACHE_MAX_BYTES != 4 * 1024 * 1024
+        || !hot_bin_cache_accepts_size(1_700_000)
+        || !hot_bin_cache_accepts_size(HOT_BIN_CACHE_MAX_BYTES)
+        || hot_bin_cache_accepts_size(HOT_BIN_CACHE_MAX_BYTES + 1)
+        || hot_bin_cache_accepts_size(28 * 1024 * 1024)
+    {
+        return false;
+    }
+    let mut cache = HotBinCache::new();
+    // Oversized binary (> limit) must be rejected so cc1/cc1plus never pin RAM
+    if cache.insert_with_limit("opt/gcc/libexec/cc1plus", Arc::new(vec![0x7fu8; 17]), 16)
+        || cache.len() != 0
+    {
+        return false;
+    }
+    // Fill all 4 slots: gcc, g++, as, ld
+    if !cache.insert_with_limit("opt/gcc/bin/gcc", Arc::new(vec![1u8; 16]), 16)
+        || !cache.insert_with_limit("opt/gcc/bin/g++", Arc::new(vec![2u8; 16]), 16)
+        || !cache.insert_with_limit("opt/gcc/bin/as", Arc::new(vec![3u8; 16]), 16)
+        || !cache.insert_with_limit("opt/gcc/bin/ld", Arc::new(vec![4u8; 16]), 16)
+        || cache.len() != 4
+    {
+        return false;
+    }
+    // Touch gcc so g++ becomes the least recently used slot
+    if cache.get("opt/gcc/bin/gcc").is_none() {
+        return false;
+    }
+    // Inserting 5th entry (ar) must evict LRU slot (g++) while preserving gcc, as, ld, ar
+    if !cache.insert_with_limit("opt/gcc/bin/ar", Arc::new(vec![5u8; 16]), 16)
+        || cache.len() != 4
+        || cache.contains("opt/gcc/bin/g++")
+        || !cache.contains("opt/gcc/bin/gcc")
+        || !cache.contains("opt/gcc/bin/as")
+        || !cache.contains("opt/gcc/bin/ld")
+        || !cache.contains("opt/gcc/bin/ar")
+    {
+        return false;
+    }
+    let _ = hot_bin_cache_stats();
+
+    // 6. format_toolchain_status() includes g++ line
+    let status = format_toolchain_status();
+    status.contains("WMOS C/GNU Toolchain Status") && status.contains("g++")
 }

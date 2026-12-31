@@ -1,6 +1,6 @@
-# WMOS (`v87.0.0` — Native & Cross GNU GCC 13.3.0 + GNU Binutils 2.44 Compilation Support: Ring-3 `vfork`/`posix_spawn`/`execve` + `/opt/gcc` Auto-Mount + Static `x86-64-v1` `musl` GCC Toolchain Disk & 10-Stage QEMU CI) — Dual-Arch Universal Commercial OS
+# WMOS (`v88.0.0` — Native & Cross GNU GCC/G++ 13.3.0 C11+C++20 + `libstdc++`, Multi-Port SATA AHCI + `O(log N)` Indexed `64 KiB` Burst FAT32, 4-Slot Hot Compiler Driver Cache & 60/60 Desktop Polish) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v87.0.0` 正式支持真 GNU GCC 13.3.0 + GNU Binutils 2.44 原生机上编译与跨平台交叉编译**：内核补齐 `SYS_VFORK`/`SYS_EXECVE`/`CLONE_VFORK`、`Arc` 共享管道与 `O_CLOEXEC`、`envp`/`AT_EXECFN`、唯一 FNV-1a `st_ino`、`/proc/self/exe` `readlink`、`chdir`/`getcwd`、`2 MiB` 栈与 `256 MiB` 动态内存；FAT32 扩展至深度 12 / 2048 文件 / 64 MiB 并自动将 `WMOSGCC` 卷挂载至 `/opt/gcc`；Shell 原生接入真 `gcc`/`as`/`ld`/`ar`/`nm`/`objdump`/`strip`/`ranlib` 与 `make CC=gcc`；随 CI 产出纯 `x86-64-v1` 静态 `musl` GNU GCC 工具链盘 `dist/wmos-gnu-gcc.img` 与 `dist/wmos-gnu-gcc-toolchain.tar.gz`，配套 `tools/wmos_gnu_gcc_toolchain.py`、`tools/wmos_sdk.py --compiler gcc` 与 **10 阶段 QEMU CI**，发布 **22 项 GitHub Release 资产**；完整继承 `v86.0.0` ARM64 UEFI `BOOTAA64.EFI` 双镜像、全量 GB2312 6,763 字库与 `WMOS-Launcher.apk v87.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v88.0.0` 全面升级为原生 + 跨平台完整 GNU `gcc` + `g++` 13.3.0（C11/GNU11 + C++17/C++20 + `libstdc++` + 异常/RTTI）与存储性能硬化版本**：新增多端口 SATA AHCI 4 盘驱动 `ahci`–`ahci3` 与 `O(log N)` 二分索引 / `64 KiB` 连续簇突发读 FAT32（`4096` 文件 / 深度 `16` / `96 MiB` 单文件）；原生接入 `g++`/`c++`/`x86_64-wmos-g++`、`CPLUS_INCLUDE_PATH`、4 槽 `<= 4 MiB` 热点驱动缓存与混合 C11+C++20 `make`；宿主机同步交付 `x86_64-wmos-g++` / `aarch64-wmos-g++` 与 `tools/wmos_sdk.py --compiler g++`；`1280×800` `Media Player` 与右侧平铺终端实现零重叠 `9 px` 净间距；随 **10 阶段 QEMU CI** 实机编译运行 C11、C++20 STL+异常与混合 C/C++ `make` 工程并发布 **22 项 GitHub Release 资产**；完整继承 `v87.0.0` Ring-3 `vfork`/`execve` ABI、`v86.0.0` ARM64 UEFI `BOOTAA64.EFI` 双镜像、全量 GB2312 6,763 字库与 `WMOS-Launcher.apk v88.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -12,7 +12,7 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 - **[docs/DESIGN.md](docs/DESIGN.md)** — 完整系统架构、内存/MMIO 映射、启动时序与串口契约、硬件授权/AI 沙箱/`HTTP :8080`/OTA/Modbus/RTOS WDT/Kiosk/Ring-3 子系统设计、镜像构建及 QEMU 校验体系
 - **[docs/CHANGELOG.md](docs/CHANGELOG.md)** — 版本里程碑与每次变更的代码级追踪记录
-- **[docs/GNU_GCC_GUIDE.md](docs/GNU_GCC_GUIDE.md)** — 原生机上 GNU GCC 13.3.0（`/opt/gcc` 挂载 `wmos-gnu-gcc.img`）与跨平台宿主机 `x86_64-wmos-gcc` / `aarch64-wmos-gcc` 交叉编译指南
+- **[docs/GNU_GCC_GUIDE.md](docs/GNU_GCC_GUIDE.md)** — 原生机上 GNU GCC/G++ 13.3.0（C11 + C++20 + `libstdc++`，`/opt/gcc` 挂载 `wmos-gnu-gcc.img`）与跨平台宿主机 `x86_64-wmos-gcc`/`g++`、`aarch64-wmos-gcc`/`g++` 交叉编译指南
 - **[docs/LINUX_CHROME_MICROVM.md](docs/LINUX_CHROME_MICROVM.md)** — 硬件 VT-x / AMD-V 离线双内核 Linux Chrome MicroVM 架构、`WMFB`/`WMIN` 协议、VMware/BIOS 配置与离线磁盘镜像构建指南
 - **[docs/PC_INSTALL_GUIDE.md](docs/PC_INSTALL_GUIDE.md)** — 旧 Windows PC 制作启动 U 盘（`tools/wmos_flash_usb.ps1`）、关闭 Secure Boot、`hwcheck` 体检与实机硬盘安装指南
 - **[docs/ANDROID_GUIDE.md](docs/ANDROID_GUIDE.md)** — 安卓手机零 Root 安装 `WMOS-Launcher.apk` 与竖屏 iOS 18 真核启动指南
@@ -25,9 +25,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v87.0.0`：原生与跨平台 GNU GCC 13.3.0 + GNU Binutils 2.44 编译支持）
+## 核心特性（`v88.0.0`：原生 GNU `g++` 13.3.0 C++20 + 多端口 AHCI + `O(log N)` 索引 FAT32 + 热点驱动缓存）
 
-- **内核 `vfork`/`posix_spawn`/`execve` ABI、`/opt/gcc` 自动挂载与原生 GNU GCC/Binutils 驱动（`v87.0.0` 新增，`kernel/src/arch/syscall.rs`、`kernel/src/user/{elf,proc,gnu_gcc}.rs`、`kernel/src/fs/{fat32,mod}.rs`、`kernel/src/shell.rs`）**：
+- **多端口 SATA AHCI 4 盘驱动、`O(log N)` 索引 `64 KiB` 突发读 FAT32 与 4 槽热点驱动缓存（`v88.0.0` 新增，`kernel/src/drivers/{ahci,block}.rs`、`kernel/src/fs/{fat32,mod}.rs`、`kernel/src/user/gnu_gcc.rs`）**：
+  - AHCI 支持 `ahci`–`ahci3` 最多 4 块 SATA 硬盘（每槽 `64 KiB` PRDT DMA 缓冲）并打通多 SATA 盘自动挂载 `/opt/gcc`；FAT32 升级为深度 `16` / `4096` 文件 / `96 MiB` 单文件 / `128` 扇区（`64 KiB`）连续簇突发读与零堆分配 `O(log N)` 二分索引，大幅提速 C/C++ STL 头文件检索；`gnu_gcc.rs` 新增 4 槽 `<= 4 MiB` `HOT_BIN_CACHE` 缓存 `gcc`/`g++`/`as`/`ld`/`ar` 并自动绕过 `cc1`/`cc1plus`。
+- **原生与跨平台 GNU `g++` 13.3.0（C++17/C++20 + `libstdc++`）、混合 C11+C++20 `make` 与桌面 `60/60` 布局打磨（`v88.0.0` 新增，`kernel/src/user/gnu_gcc.rs`、`kernel/src/shell.rs`、`kernel/src/gfx/desktop.rs`、`scripts/build-gnu-gcc.sh`、`tools/wmos_{gnu_gcc_toolchain,sdk}.py`）**：
+  - Shell 原生支持 `g++`/`c++`/`x86_64-wmos-g++`（`--run`、`-std=c++17`/`c++20`、STL + `try`/`catch` 异常）及混合 C11+C++20 `make`（自动将只读 `/opt/gcc` 源文件的 `.o` 重定向至 `/tmp`，新增 `h37_v88` 自检）；`build-gnu-gcc.sh` 与 CI 第 10 阶段实机验证 `cpp20_demo.cpp` 与 `mix_proj`；`desktop.rs` 消除 `1280×800` `Media Player` 与右侧终端重叠。
+
+- **内核 `vfork`/`posix_spawn`/`execve` ABI、`/opt/gcc` 自动挂载与原生 GNU GCC/Binutils 驱动（`v87.0.0`，`kernel/src/arch/syscall.rs`、`kernel/src/user/{elf,proc,gnu_gcc}.rs`、`kernel/src/fs/{fat32,mod}.rs`、`kernel/src/shell.rs`）**：
   - 完整实现 `SYS_VFORK`/`SYS_EXECVE`/`CLONE_VFORK`、跨进程共享 `Arc` 管道 + `O_CLOEXEC` EOF、`envp`/`AT_EXECFN`、路径 FNV-1a 唯一 `st_ino`、`/proc/self/exe` `readlink`、`chdir`/`getcwd`、`dup2`/`dup3` `fd 0/1/2` 重定向、`2 MiB` 栈与 `256 MiB` 动态 `mmap`/`brk`；FAT32 支持 12 层目录 / 2048 文件 / 64 MiB 单文件并自动挂载 `WMOSGCC` 卷至 `/opt/gcc`；Shell 接入真 `gcc`/`as`/`ld`/`ar`/`nm`/`objdump`/`strip`/`ranlib` 与 `make CC=gcc`（新增 `h36_v87` 自检）。
 - **静态纯 `x86-64-v1` `musl` GNU GCC 13.3.0 工具链盘、跨平台交叉编译与 10 阶段 QEMU CI（`v87.0.0` 新增，`scripts/build-gnu-gcc.sh`、`user/exec_gcc_test.c`、`tools/wmos_gnu_gcc_toolchain.py`、`tools/wmos_sdk.py`、`docs/GNU_GCC_GUIDE.md`）**：
   - 两阶段 `musl-cross-make` 构建零动态库、零 AVX/SSE4/BMI 的静态原生 GNU GCC 13.3.0 + Binutils 2.44 工具链盘 `dist/wmos-gnu-gcc.img` 与 `dist/wmos-gnu-gcc-toolchain.tar.gz`，CI 第 10 阶段在 QEMU WMOS 内实机编译并运行 GNU C11 `-O2` 程序并发布 **22 项 Release 资产**。

@@ -40,14 +40,16 @@ jobs:
             ffmpeg-v1/out
           key: ${{ runner.os }}-wmos-musl125-ffmpeg71-v1
 
-      - name: Restore cached baseline x86-64-v1 static musl GNU GCC 13.3.0 toolchain
+      - name: Restore cached baseline x86-64-v1 static musl GNU GCC/G++ 13.3.0 toolchain
         id: cache-gnu-gcc
         uses: actions/cache/restore@v4
         with:
           path: |
             gnu-gcc-v1/cross
             gnu-gcc-v1/native
-          key: ${{ runner.os }}-wmos-gnu-gcc-13.3.0-binutils-2.44-v1
+          key: ${{ runner.os }}-wmos-gnu-gcc-cpp-13.3.0-binutils-2.44-v2
+          restore-keys: |
+            ${{ runner.os }}-wmos-gnu-gcc-13.3.0-binutils-2.44-v1
 
       - name: Test cross-arch shared crate (wmos-core)
         working-directory: wmos-core
@@ -89,19 +91,19 @@ jobs:
           chmod +x scripts/build-images.sh scripts/build-gnu-gcc.sh scripts/verify-qemu.sh
           ./scripts/build-images.sh
 
-      - name: Build native static x86-64-v1 GNU GCC 13.3.0 toolchain image
+      - name: Build native static x86-64-v1 GNU GCC/G++ 13.3.0 toolchain image
         run: |
           ./scripts/build-gnu-gcc.sh
           (cd dist && sha256sum wmos-gnu-gcc.img wmos-gnu-gcc-toolchain.tar.gz >> SHA256SUMS.txt)
 
-      - name: Save baseline x86-64-v1 static musl GNU GCC 13.3.0 toolchain cache
+      - name: Save baseline x86-64-v1 static musl GNU GCC/G++ 13.3.0 toolchain cache
         if: steps.cache-gnu-gcc.outputs.cache-hit != 'true' && success()
         uses: actions/cache/save@v4
         with:
           path: |
             gnu-gcc-v1/cross
             gnu-gcc-v1/native
-          key: ${{ runner.os }}-wmos-gnu-gcc-13.3.0-binutils-2.44-v1
+          key: ${{ runner.os }}-wmos-gnu-gcc-cpp-13.3.0-binutils-2.44-v2
 
       - name: Verify Python tooling and SDK syntax
         run: |

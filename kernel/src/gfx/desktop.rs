@@ -5692,7 +5692,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large TrueType RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v87.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v88.0.0", dt.year, dt.month, dt.day);
         if ttf::info().is_some() {
             let dw = ttf::text_width_px(date_buf.as_str(), 15).min(w.saturating_sub(24));
             let dx = w.saturating_sub(dw) / 2;
@@ -9509,7 +9509,7 @@ impl DesktopState {
             (
                 SpotlightAction::AboutWmos,
                 i18n::tr("About This WMOS", "关于本机 WMOS"),
-                i18n::tr("WMOS Sequoia v87.0.0 hardware & system specs", "查看 WMOS Sequoia v87.0.0 硬件规格"),
+                i18n::tr("WMOS Sequoia v88.0.0 hardware & system specs", "查看 WMOS Sequoia v88.0.0 硬件规格"),
                 "about this wmos mac version specs hardware guanyu",
             ),
             (
@@ -11383,7 +11383,7 @@ impl DesktopState {
     }
 
     // ========================================================================
-    // Wave 1 (v87.0.0) Tiling Popover, Merged Tabs, Overlays, DND, Capture,
+    // Wave 1 (v88.0.0) Tiling Popover, Merged Tabs, Overlays, DND, Capture,
     // Clipboard History, and Hot Corners
     // ========================================================================
 
@@ -13006,12 +13006,21 @@ fn compute_initial_windows(
     };
     let r10 = (qx, wy + 22, qw, qh);
 
-    let mw = 756usize.min(ww.saturating_sub(left_strip + 24));
-    let mh = 444usize.min(wh.saturating_sub(24));
-    let mx_w = if ww >= 1000 {
-        wx + left_strip + 26
+    let (mx_w, mw, mh) = if ww >= 1200 {
+        // Side-by-side with right-tiled / default Terminal (x >= 637) while keeping the
+        // left desktop-icon strip (x < 102) and iPadOS stage-rail clamp (x >= 118) clear.
+        let w11 = 510usize.min(ww.saturating_sub(left_strip + 28));
+        let h11 = 516usize.min(wh.saturating_sub(24));
+        (wx + left_strip + 16, w11, h11)
     } else {
-        wx + ww.saturating_sub(mw) / 2
+        let w11 = 756usize.min(ww.saturating_sub(left_strip + 24));
+        let h11 = 444usize.min(wh.saturating_sub(24));
+        let x11 = if ww >= 1000 {
+            wx + left_strip + 26
+        } else {
+            wx + ww.saturating_sub(w11) / 2
+        };
+        (x11, w11, h11)
     };
     let r11 = (mx_w, wy + 18, mw, mh);
 
@@ -14090,7 +14099,7 @@ impl ActivityMonitorState {
         } else {
             let _ = write!(
                 kpi,
-                "WMOS v87.0.0 {} · {}c · {}sw · {:02}:{:02}",
+                "WMOS v88.0.0 {} · {}c · {}sw · {:02}:{:02}",
                 lic.tier.code(),
                 smp_s.online_cpus,
                 pstat.total_switches,
@@ -14666,7 +14675,10 @@ impl ActivityMonitorState {
                     }
                     let bus_col = match d.bus {
                         block::BlockBus::Nvme => Color::rgb(168, 85, 247),
-                        block::BlockBus::Ahci => Color::rgb(56, 189, 248),
+                        block::BlockBus::Ahci
+                        | block::BlockBus::Ahci1
+                        | block::BlockBus::Ahci2
+                        | block::BlockBus::Ahci3 => Color::rgb(56, 189, 248),
                         block::BlockBus::VirtioBlk => Color::rgb(34, 184, 88),
                         block::BlockBus::Usb => Color::rgb(245, 158, 11),
                     };
@@ -15139,7 +15151,7 @@ fn render_terminal_prompt_only(
     draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on, pal);
 }
 
-/// Self-test for v87.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
+/// Self-test for v88.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
 /// Finder file extension associations, and SystemPrefs config round-trip.
 #[allow(dead_code)]
 pub fn desktop_v64_selftest() -> bool {
@@ -15233,7 +15245,7 @@ pub fn desktop_v64_selftest() -> bool {
     }
 }
 
-/// Self-test for v87.0.0 Desktop UX upgrades: Finder `.wapp` classification,
+/// Self-test for v88.0.0 Desktop UX upgrades: Finder `.wapp` classification,
 /// Finder keyboard navigation & live `/` filter, and signed `.wapp` Desktop shortcut pinning.
 #[allow(dead_code)]
 pub fn desktop_v66_ux_selftest() -> bool {
@@ -15458,7 +15470,7 @@ fn cycle_switcher_index(cur: usize, delta: isize, len: usize) -> usize {
     }
 }
 
-/// Self-test for v87.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
+/// Self-test for v88.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
 #[allow(dead_code)]
 pub fn desktop_apple_v67_selftest() -> bool {
     let work = (0usize, 26usize, 1024usize, 674usize);
@@ -15677,7 +15689,7 @@ fn is_ibeam_in_text_pane(win: &Window, idx: usize, mx: usize, my: usize) -> bool
     }
 }
 
-/// Self-test for WMOS v87.0.0 Apple Golden Master polish:
+/// Self-test for WMOS v88.0.0 Apple Golden Master polish:
 /// iPadOS top-center toast placement, global macOS shortcut routing, `CursorStyle::IBeam`
 /// hit detection, and shell-aware Pinyin IME floating bar bounds.
 #[allow(dead_code)]
@@ -15742,7 +15754,7 @@ pub fn desktop_v68_gm_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v87.0.0 Apple Activity Monitor Pro:
+/// Self-test for WMOS v88.0.0 Apple Activity Monitor Pro:
 /// 4-tab switching, rolling 48-sample sparkline ring buffers, merged Ring-3 + Ring-0 process/task
 /// table, and kernel-task Force Quit protection.
 #[allow(dead_code)]
@@ -15852,7 +15864,7 @@ pub fn monitor_v69_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v87.0.0 System Default Text Editor Pro desktop, keyboard, shell,
+/// Self-test for WMOS v88.0.0 System Default Text Editor Pro desktop, keyboard, shell,
 /// and chrome integration.
 #[allow(dead_code)]
 pub fn editor_v70_desktop_selftest() -> bool {
@@ -16035,7 +16047,7 @@ fn draw_cc_sun_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
     }
 }
 
-/// Self-test for WMOS v87.0.0 Apple-Level UI Icon Craft chrome delegations,
+/// Self-test for WMOS v88.0.0 Apple-Level UI Icon Craft chrome delegations,
 /// Trash empty/full states, alias arrow badge, iOS switcher close cross, and Control Center glyphs.
 #[allow(dead_code)]
 pub fn chrome_icons_v71_selftest() -> bool {
@@ -16553,7 +16565,7 @@ fn draw_about_modal_card(
     );
     icons::draw_wmos_emblem(fb, orb_cx.saturating_sub(7), orb_cy.saturating_sub(8), color::WHITE);
 
-    // Bold "WMOS Sequoia" title + "Version 87.0.0 (26M8700)" subtitle
+    // Bold "WMOS Sequoia" title + "Version 88.0.0 (26M8800)" subtitle
     let title = "WMOS Sequoia";
     let tw = ttf::text_width_px(title, 18).min(aw.saturating_sub(24));
     let tx = ax + aw.saturating_sub(tw) / 2;
@@ -16564,7 +16576,7 @@ fn draw_about_modal_card(
         ax + 12,
         ay + 110,
         aw.saturating_sub(24),
-        "Version 87.0.0 (26M8700)",
+        "Version 88.0.0 (26M8800)",
         11,
         pal.text_muted,
     );
@@ -16686,7 +16698,7 @@ fn draw_about_modal_card(
     }
 }
 
-/// Self-test for WMOS v87.0.0 Desktop UX Interactive Polish:
+/// Self-test for WMOS v88.0.0 Desktop UX Interactive Polish:
 /// pure-integer Spotlight calculator, Night Shift + Focus/DND toggle & warm tint,
 /// rubber-band marquee intersection selection, and offscreen `"About This WMOS"` Liquid Glass modal.
 #[allow(dead_code)]
@@ -16800,7 +16812,7 @@ pub fn desktop_ux_v73_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v87.0.0 Window Tiling, Cross-Window Drag & Drop, Rich 20-Slot Clipboard
+/// Self-test for WMOS v88.0.0 Window Tiling, Cross-Window Drag & Drop, Rich 20-Slot Clipboard
 /// History, Screenshot/Recorder Capture Flow, Configurable Hot Corners, and Dynamic Per-App Menus.
 #[allow(dead_code)]
 pub fn desktop_ux_v74_selftest() -> bool {

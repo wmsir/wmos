@@ -78,7 +78,7 @@ static _END_MARKER: RequestsEndMarker = RequestsEndMarker::new();
 pub extern "C" fn kmain() -> ! {
     arch::cpu::cli();
     arch::serial::init();
-    serial_println!("[wmos] boot ok (v87.0.0)");
+    serial_println!("[wmos] boot ok (v88.0.0)");
 
     arch::serial::com2_init();
     serial_println!("[wmos] com2 mcu uart ok");
@@ -541,7 +541,7 @@ pub extern "C" fn kmain() -> ! {
         linux_boot_ok
     );
 
-    // v87.0.0 Commercial Visual Fidelity Selftest: studio 4K/FHD SOF0 JPEGs + n=4 squircle + JPEG box/chroma quality
+    // v88.0.0 Commercial Visual Fidelity Selftest: studio 4K/FHD SOF0 JPEGs + n=4 squircle + JPEG box/chroma quality
     let studio_4k = gfx::wallpaper::STUDIO_SEQUOIA_4K_JPG;
     let studio_silk = gfx::wallpaper::STUDIO_IOS18_SILK_JPG;
     let studio_sonoma = gfx::wallpaper::STUDIO_SONOMA_JPG;
@@ -629,7 +629,7 @@ pub extern "C" fn kmain() -> ! {
         png_gif_ok
     );
 
-    // v87.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
+    // v88.0.0 Commercial Readiness Wave Selftest: WMIN v2 + GlassCache + 0-disk TTF + Intel/Realtek 2.5G NIC matrix
     let microvm_v2_ok = arch::chrome_microvm::microvm_v62_selftest();
     let glass_cache_ok = gfx::fb::glass_cache_selftest();
     let ttf_iso_ok = gfx::ttf::ttf_v62_selftest();
@@ -655,7 +655,7 @@ pub extern "C" fn kmain() -> ! {
         nic_hw_ok
     );
 
-    // v87.0.0 Persistent Linux MicroVM Session Selftest
+    // v88.0.0 Persistent Linux MicroVM Session Selftest
     let microvm_v63_ok = arch::chrome_microvm::microvm_v63_selftest();
     serial_println!(
         "[wmos] h14_v63 selftest {} microvm_session={}",
@@ -668,7 +668,7 @@ pub extern "C" fn kmain() -> ! {
         microvm_v63_ok
     );
 
-    // v87.0.0 Commercial OS Foundation Selftest: MicroVM NAT + Persistent Prefs + Desktop Right-Click/Assoc + Live AppStore + Crash UX
+    // v88.0.0 Commercial OS Foundation Selftest: MicroVM NAT + Persistent Prefs + Desktop Right-Click/Assoc + Live AppStore + Crash UX
     let nat_ok = arch::chrome_microvm::microvm_v64_nat_selftest();
     let prefs_ok = prefs::prefs_selftest();
     let desktop_v64_ok = gfx::desktop::desktop_v64_selftest();
@@ -999,7 +999,7 @@ pub extern "C" fn kmain() -> ! {
         let _ = prefs::load_from_disk();
     }
 
-    // v87.0.0 Deep Integration Selftest: MicroVM NAT Stats/RAM Pref + Boot Net Prefs + Box-Filter Decoders + Desktop/Finder/.wapp UX
+    // v88.0.0 Deep Integration Selftest: MicroVM NAT Stats/RAM Pref + Boot Net Prefs + Box-Filter Decoders + Desktop/Finder/.wapp UX
     let microvm_v66_ok = arch::chrome_microvm::microvm_v66_selftest();
     let net_prefs_ok = net::net_prefs_v66_selftest();
     let img_box_ok = gfx::wallpaper::image_box_v66_selftest();
@@ -1025,7 +1025,7 @@ pub extern "C" fn kmain() -> ! {
         desktop_v66_ok
     );
 
-    // v87.0.0 Apple Release-Grade UI & Micro-Interaction Selftest: Sequoia Chrome/8-Edge Resize/Cursors + 7-Slot Menu/iPadOS/iOS HIG + Desktop Zoom/Snap/Switcher/Spotlight
+    // v88.0.0 Apple Release-Grade UI & Micro-Interaction Selftest: Sequoia Chrome/8-Edge Resize/Cursors + 7-Slot Menu/iPadOS/iOS HIG + Desktop Zoom/Snap/Switcher/Spotlight
     let ui_apple_ok = gfx::ui::ui_apple_v67_selftest();
     let plugin_apple_ok = gfx::plugin::plugin_apple_v67_selftest();
     let desktop_apple_ok = gfx::desktop::desktop_apple_v67_selftest();
@@ -1048,7 +1048,7 @@ pub extern "C" fn kmain() -> ! {
         desktop_apple_ok
     );
 
-    // v87.0.0 Golden Master Daily-Driver Apps, Global Shortcuts & Multi-Surface Polish Selftest
+    // v88.0.0 Golden Master Daily-Driver Apps, Global Shortcuts & Multi-Surface Polish Selftest
     let kbd_v68_ok = drivers::keyboard::keyboard_v68_selftest();
     let daily_apps_ok = gfx::chat::daily_apps_v68_selftest();
     let input_oobe_ok = gfx::vkb::input_oobe_v68_selftest();
@@ -1074,7 +1074,7 @@ pub extern "C" fn kmain() -> ! {
         desktop_gm_ok
     );
 
-    // v87.0.0 Apple Built-In Apps Pro Suite (Calendar/Clock/Reminders, Productivity, Media/Comms, Activity Monitor) Selftest
+    // v88.0.0 Apple Built-In Apps Pro Suite (Calendar/Clock/Reminders, Productivity, Media/Comms, Activity Monitor) Selftest
     let cal_v69_ok = gfx::calendar::calendar_v69_selftest();
     let prod_v69_ok = gfx::apps::productivity_apps_v69_selftest();
     let media_v69_ok = gfx::image_editor::media_comms_v69_selftest();
@@ -1100,7 +1100,7 @@ pub extern "C" fn kmain() -> ! {
         mon_v69_ok
     );
 
-    // v87.0.0 System Default Built-In Text Editor Pro (Multi-Tab, Partial Selection, Syntax, SaveAs/Open, Shell edit/nano/vi)
+    // v88.0.0 System Default Built-In Text Editor Pro (Multi-Tab, Partial Selection, Syntax, SaveAs/Open, Shell edit/nano/vi)
     let ed_core_ok = gfx::apps::text_editor_v70_selftest();
     let ed_desk_ok = gfx::desktop::editor_v70_desktop_selftest();
     serial_println!(
@@ -1116,7 +1116,7 @@ pub extern "C" fn kmain() -> ! {
         ed_desk_ok
     );
 
-    // v87.0.0 Apple-Level Analytical SDF Icon & Micro-Glyph Craft Selftest
+    // v88.0.0 Apple-Level Analytical SDF Icon & Micro-Glyph Craft Selftest
     let sdf_v71_ok = gfx::fb::fb_sdf_v71_selftest();
     let icons_v71_ok = gfx::icons::icons_v71_selftest();
     let chrome_v71_ok = gfx::desktop::chrome_icons_v71_selftest();
@@ -1135,7 +1135,7 @@ pub extern "C" fn kmain() -> ! {
         chrome_v71_ok
     );
 
-    // v87.0.0 Full macOS & Linux Command Line Compatibility Suite Selftest
+    // v88.0.0 Full macOS & Linux Command Line Compatibility Suite Selftest
     let p_v72_ok = shell_compat::parser::parser_v72_selftest();
     let t_v72_ok = shell_compat::text_utils::text_utils_v72_selftest();
     let f_v72_ok = shell_compat::fs_utils::fs_utils_v72_selftest();
@@ -1160,7 +1160,7 @@ pub extern "C" fn kmain() -> ! {
         m_v72_ok
     );
 
-    // v87.0.0 Apple Release-Grade UI Icons, Backgrounds & Interactive UX Selftest
+    // v88.0.0 Apple Release-Grade UI Icons, Backgrounds & Interactive UX Selftest
     let ic_v73_ok = gfx::icons::icons_v73_selftest();
     let wk_v73_ok = gfx::wallpaper::wallpaper_kiosk_v73_selftest();
     let pd_v73_ok = gfx::plugin::plugin_dock_v73_selftest();
@@ -1232,7 +1232,7 @@ pub extern "C" fn kmain() -> ! {
         wc_v76_ok
     );
 
-    // v87.0.0 Chrome-Authentic Browser 2D Layout + PNG RGBA, Built-in MP3/MP4 & Clean Studio Assets Selftest
+    // v88.0.0 Chrome-Authentic Browser 2D Layout + PNG RGBA, Built-in MP3/MP4 & Clean Studio Assets Selftest
     let css_v77_ok = gfx::web_engine::browser_css_v77_selftest();
     let chrome_v77_ok = gfx::browser::browser_chrome_v77_selftest();
     let media_v77_ok = gfx::player::media_builtin_v77_selftest();
@@ -1458,7 +1458,7 @@ pub extern "C" fn kmain() -> ! {
         home_v86_ok
     );
 
-    // v87.0.0: Real GNU GCC 13.3.0 + GNU Binutils 2.44 native & cross compilation support
+    // v88.0.0: Real GNU GCC 13.3.0 + GNU Binutils 2.44 native & cross compilation support
     // (vfork/posix_spawn/execve, shared Arc pipes + O_CLOEXEC, unique FNV-1a st_ino,
     // /proc/self/exe readlink, /opt/gcc FAT32 mount & GNU GCC driver)
     let posix_v87_ok = arch::syscall::posix_execve_gcc_abi_v87_selftest();
@@ -1474,6 +1474,23 @@ pub extern "C" fn kmain() -> ! {
         "h36_v87 selftest failed (posix_execve_abi={} gnu_gcc_driver={})",
         posix_v87_ok,
         gcc_v87_ok
+    );
+
+    // v88.0.0: Full GNU g++ 13.3.0 C++20 + libstdc++, multi-port SATA AHCI (up to 4 drives),
+    // O(log N) indexed FAT32 (4096 files / 96 MiB / 64 KiB burst reads) & 4-slot hot driver cache
+    let fat32_ahci_v88_ok = fs::storage_fat32_v88_selftest();
+    let gxx_v88_ok = user::gnu_gcc::gnu_gxx_cpp20_v88_selftest();
+    serial_println!(
+        "[wmos] h37_v88 selftest {} fat32_idx_ahci={} gnu_gxx_cpp20={}",
+        if fat32_ahci_v88_ok && gxx_v88_ok { "ok" } else { "fail" },
+        if fat32_ahci_v88_ok { "ok" } else { "fail" },
+        if gxx_v88_ok { "ok" } else { "fail" }
+    );
+    assert!(
+        fat32_ahci_v88_ok && gxx_v88_ok,
+        "h37_v88 selftest failed (fat32_idx_ahci={} gnu_gxx_cpp20={})",
+        fat32_ahci_v88_ok,
+        gxx_v88_ok
     );
 
     net::httpd::init();

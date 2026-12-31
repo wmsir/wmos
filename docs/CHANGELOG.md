@@ -18,6 +18,24 @@
 
 ---
 
+## [v88.0.0] - 2026-12-31 (Native & Cross GNU G++ 13.3.0 C++20 + libstdc++, Multi-Port SATA AHCI 4-Disk + O(log N) Indexed 64 KiB Burst FAT32, 4-Slot Hot Compiler Driver Cache, Mixed C11+C++20 make & 60/60 Desktop Layout Polish)
+
+- **变更类型**：`feat` / `perf` / `drivers` / `fs` / `user` / `gfx` / `shell` / `toolchain` / `tools` / `ci` / `docs`
+- **改动文件**：
+  - `P1-MultiPort-AHCI-Indexed-FAT32`：`kernel/src/drivers/{ahci,block}.rs`、`kernel/src/fs/{fat32,mod}.rs`、`kernel/src/gfx/apple_utils.rs`、`kernel/src/shell_compat/linux_sys.rs`
+  - `P2-Native-GXX-CPP20-HotCache`：`kernel/src/user/gnu_gcc.rs`、`kernel/src/shell.rs`
+  - `P3-GXX-Builder-Desktop-Polish`：`scripts/build-gnu-gcc.sh`、`kernel/src/gfx/desktop.rs`
+  - `P4-Host-GXX-SDK-Docs`：`tools/wmos_gnu_gcc_toolchain.py`、`tools/wmos_sdk.py`、`docs/GNU_GCC_GUIDE.md`
+  - 集成、校验与文档：`kernel/src/main.rs`、`scripts/verify-qemu.sh`、`.github/workflows/build.yml`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `88.0.0` / `26M8800`
+- **变更摘要**：
+  - **多端口 SATA AHCI（最多 4 盘）与 `O(log N)` 索引 / `64 KiB` 突发读 FAT32（`ahci.rs`、`block.rs`、`fat32.rs`、`fs/mod.rs`）**：支持 `ahci`/`ahci1`/`ahci2`/`ahci3` 最多 4 块 SATA 硬盘（每槽 16 页 `64 KiB` PRDT DMA 缓冲），挂载第 2 块 SATA 工具链盘自动挂载 `/opt/gcc`；FAT32 扩展至深度 16 / `4096` 文件 / `96 MiB` 单文件 / `128` 扇区（`64 KiB`）连续簇合并突发读，并引入零堆分配 `O(log N)` 二分文件/目录索引加速数千份 C/C++ STL 头文件检索（新增 `storage_fat32_v88_selftest()`）。
+  - **原生 GNU `g++` 13.3.0（C++17/C++20 + `libstdc++`）、4 槽热点驱动缓存与混合 C11+C++20 `make`（`gnu_gcc.rs`、`shell.rs`）**：完整支持 `g++`/`c++`/`x86_64-wmos-g++`（`--run`、`-std=c++17`/`c++20`、`CPLUS_INCLUDE_PATH`、STL 与 `try`/`catch` 异常）；新增 4 槽 `HOT_BIN_CACHE`（上限 `4 MiB`/槽）缓存 `gcc`/`g++`/`as`/`ld`/`ar` 并自动绕过大体积 `cc1`/`cc1plus`；`make` 支持 `CXX=g++`、`CXXFLAGS`、多轮变量展开与只读 `/opt/gcc/` 源文件的 `/tmp/wmos_mk_*.o` 自动重定向（新增 `gnu_gxx_cpp20_v88_selftest()` 与 `h37_v88`）。
+  - **全量 C+C++20 `x86-64-v1` 工具链盘、宿主机 `g++` 交叉工具链与 `1280×800` 桌面布局无重叠精修（`build-gnu-gcc.sh`、`wmos_gnu_gcc_toolchain.py`、`wmos_sdk.py`、`desktop.rs`、`verify-qemu.sh`）**：`build-gnu-gcc.sh` Stage 2 开启 `--enable-languages=c,c++` 并对 `g++`/`cc1plus`/`libstdc++.a` 及 C++20/混合 C+C++ 冒烟程序执行 `objdump` ISA 门禁；`desktop.rs` 精调 `1280×800` `Media Player` 坐标消除与右侧终端的边缘重叠；CI 第 10 阶段升级至 `-m 1024M` 并实机验证 `g++ --version`、`g++ --run -O2 -Wall -std=c++20 /opt/gcc/examples/cpp20_demo.cpp`、`make -C /opt/gcc/examples/mix_proj` 与 `run /tmp/mix_demo.elf`。
+- **验证结果**：
+  - 本地双架构门禁与安全审计验证中（待云端 10 阶段 CI 与 6 屏商业视觉 QA 回填）。
+
+---
+
 ## [v87.0.0] - 2026-12-26 (Real Native & Cross GNU GCC 13.3.0 + GNU Binutils 2.44 Compilation Support: Ring-3 vfork/posix_spawn/execve + Shared Arc Pipes/O_CLOEXEC + Unique FNV-1a st_ino + /proc/self/exe, FAT32 /opt/gcc Auto-Mount & Native gcc/as/ld/ar/make Driver, Static x86-64-v1 musl GCC Toolchain Disk & 10-Stage QEMU CI + 22 Release Assets)
 
 - **变更类型**：`feat` / `arch` / `user` / `fs` / `shell` / `toolchain` / `tools` / `ci` / `docs`

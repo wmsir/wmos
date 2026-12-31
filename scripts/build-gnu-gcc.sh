@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build a 100% real, upstream GNU GCC 13.3.0 + GNU Binutils 2.44 + musl 1.2.5
-# native static pure x86-64-v1 (SSE2-only, zero AVX/AVX2/SSE4/BMI) toolchain
-# packaged into a GPT+FAT32 disk image (dist/wmos-gnu-gcc.img, label WMOSGCC)
-# and tarball (dist/wmos-gnu-gcc-toolchain.tar.gz) for WMOS Ring-3 execution.
+# Build a 100% real, upstream GNU GCC/G++ 13.3.0 (C + C++20 + libstdc++) +
+# GNU Binutils 2.44 + musl 1.2.5 native static pure x86-64-v1 (SSE2-only, zero
+# AVX/AVX2/SSE4/BMI) toolchain packaged into a GPT+FAT32 disk image
+# (dist/wmos-gnu-gcc.img, label WMOSGCC) and tarball
+# (dist/wmos-gnu-gcc-toolchain.tar.gz) for WMOS Ring-3 execution.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -80,7 +81,7 @@ copy_tree_deref() {
         case "${rel}" in
             */install-tools|*/install-tools/*|install-tools|install-tools/*) continue ;;
             */plugin|*/plugin/*|plugin|plugin/*) continue ;;
-            *.la|libc.so|*/libc.so|ld-musl-*|*/ld-musl-*) continue ;;
+            *.la|*-gdb.py|libc.so|*/libc.so|ld-musl-*|*/ld-musl-*) continue ;;
         esac
         if [[ -d "${entry}" ]]; then
             if [[ -L "${entry}" ]]; then
@@ -123,8 +124,8 @@ verify_x64_v1_static_elf() {
         | grep -E '^(v[a-z0-9]+|shrx|shlx|sarx|rorx|mulx|andn|bzhi|bextr|blsi|blsmsk|blsr|lzcnt|popcnt|movbe|pblend[a-z]+|round[sp][sd]|crc32|pcmp[ei]str[im]|pcmpgtq|pinsr[bdq]|pextr[bdq]|pmov[sz]x[a-z]+|pmulld|pmuldq|phadd[a-z]+|phsub[a-z]+|pshufb|palignr|pmaddubsw|pabs[bdw]|psign[bdw])$' || true)"
 
     local bad_insns=""
-    if [[ "${base_name}" == "smoke.elf" ]]; then
-        # Programs compiled BY WMOS GNU GCC must contain ZERO non-x86-64-v1 instructions.
+    if [[ "${base_name}" == "smoke.elf" || "${base_name}" == "cpp20_smoke.elf" || "${base_name}" == "mix_smoke.elf" ]]; then
+        # Programs compiled BY WMOS GNU GCC/G++ must contain ZERO non-x86-64-v1 instructions.
         bad_insns="$(printf '%s\n' "${raw_bad}" | grep -v '^$' | sort | uniq -c | head -n 20 || true)"
     else
         # Upstream GCC 13.3 (libcpp/lex.cc) and Binutils 2.44 (bundled zlib/bfd) compile small
@@ -162,12 +163,16 @@ mkdir -p "${WORK_ROOT}" "${DIST_DIR}"
 
 NATIVE_CACHED=0
 if [[ -x "${NATIVE_DIR}/bin/gcc" \
+   && -x "${NATIVE_DIR}/bin/g++" \
    && -x "${NATIVE_DIR}/libexec/gcc/${TARGET}/${GCC_VER}/cc1" \
+   && -x "${NATIVE_DIR}/libexec/gcc/${TARGET}/${GCC_VER}/cc1plus" \
    && -x "${NATIVE_DIR}/libexec/gcc/${TARGET}/${GCC_VER}/collect2" \
    && -x "${NATIVE_DIR}/bin/as" \
    && -x "${NATIVE_DIR}/bin/ld" \
    && -x "${NATIVE_DIR}/bin/ar" \
-   && -f "${NATIVE_DIR}/lib/libc.a" ]]; then
+   && -f "${NATIVE_DIR}/lib/libc.a" \
+   && -f "${NATIVE_DIR}/lib/libstdc++.a" \
+   && -f "${NATIVE_DIR}/include/c++/${GCC_VER}/iostream" ]]; then
     NATIVE_CACHED=1
 fi
 
@@ -182,31 +187,34 @@ else
     done
     ensure_mcm
 
+    # Pre-fetch official musl-1.2.5.tar.gz over IPv4 with mirror fallbacks (verifying MCM SHA1).
+    # Run BEFORE Stage 1 cache check because Stage 2 (NATIVE=1) also builds musl from MCM sources
+    # even when Stage 1 cross-compiler is restored from cache.
+    mkdir -p "${MCM_DIR}/sources"
+    if [[ ! -f "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz" ]]; then
+        for musl_url in \
+            "https://musl.libc.org/releases/musl-${MUSL_VER}.tar.gz" \
+            "https://sources.buildroot.net/musl/musl-${MUSL_VER}.tar.gz" \
+            "https://distfiles.alpinelinux.org/distfiles/v3.20/musl-${MUSL_VER}.tar.gz" \
+            "https://distfiles.gentoo.org/distfiles/e5/musl-${MUSL_VER}.tar.gz"; do
+            echo "[wmos-gcc] Fetching musl-${MUSL_VER}.tar.gz from ${musl_url}"
+            if wget -4 -c --tries=3 --timeout=25 -O "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz.tmp" "${musl_url}"; then
+                mv "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz.tmp" "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz"
+                if (cd "${MCM_DIR}/sources" && sha1sum -c "../hashes/musl-${MUSL_VER}.tar.gz.sha1"); then
+                    break
+                fi
+                rm -f "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz"
+            else
+                rm -f "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz.tmp"
+            fi
+        done
+    fi
+
     if [[ -x "${CROSS_DIR}/bin/${TARGET}-g++" \
        && -x "${CROSS_DIR}/bin/${TARGET}-gcc" \
        && -f "${CROSS_DIR}/${TARGET}/lib/libc.a" ]]; then
         echo "[wmos-gcc] Stage 1 cross-compiler cache hit -> ${CROSS_DIR}"
     else
-        # Pre-fetch official musl-1.2.5.tar.gz over IPv4 with mirror fallbacks (verifying MCM SHA1)
-        mkdir -p "${MCM_DIR}/sources"
-        if [[ ! -f "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz" ]]; then
-            for musl_url in \
-                "https://musl.libc.org/releases/musl-${MUSL_VER}.tar.gz" \
-                "https://sources.buildroot.net/musl/musl-${MUSL_VER}.tar.gz" \
-                "https://distfiles.alpinelinux.org/distfiles/v3.20/musl-${MUSL_VER}.tar.gz" \
-                "https://distfiles.gentoo.org/distfiles/e5/musl-${MUSL_VER}.tar.gz"; do
-                echo "[wmos-gcc] Fetching musl-${MUSL_VER}.tar.gz from ${musl_url}"
-                if wget -4 -c --tries=3 --timeout=25 -O "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz.tmp" "${musl_url}"; then
-                    mv "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz.tmp" "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz"
-                    if (cd "${MCM_DIR}/sources" && sha1sum -c "../hashes/musl-${MUSL_VER}.tar.gz.sha1"); then
-                        break
-                    fi
-                    rm -f "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz"
-                else
-                    rm -f "${MCM_DIR}/sources/musl-${MUSL_VER}.tar.gz.tmp"
-                fi
-            done
-        fi
         echo "[wmos-gcc] Building Stage 1 cross-compiler (GCC ${GCC_VER} + Binutils ${BINUTILS_VER} + musl ${MUSL_VER}) -> ${CROSS_DIR}"
         rm -rf "${CROSS_DIR}" "${MCM_DIR}/build"
         cat > "${MCM_DIR}/config.mak" <<EOF
@@ -238,7 +246,7 @@ EOF
         exit 1
     fi
 
-    echo "[wmos-gcc] Building Stage 2 native static pure x86-64-v1 GCC ${GCC_VER} -> ${NATIVE_DIR}"
+    echo "[wmos-gcc] Building Stage 2 native static pure x86-64-v1 GCC/G++ ${GCC_VER} (C + C++20 + libstdc++) -> ${NATIVE_DIR}"
     rm -rf "${NATIVE_DIR}" "${MCM_DIR}/build"
     cat > "${MCM_DIR}/config.mak" <<EOF
 NATIVE = 1
@@ -250,7 +258,7 @@ MUSL_VER = ${MUSL_VER}
 LINUX_VER = ${LINUX_VER}
 DL_CMD = wget -4 -c --tries=5 --timeout=30 -O
 BINUTILS_CONFIG += --disable-gprofng --disable-nls --disable-shared --disable-plugins --disable-gold --disable-gdb --disable-gdbserver --disable-sim --without-zstd --without-debuginfod
-GCC_CONFIG += --enable-languages=c --disable-multilib --disable-nls --disable-libsanitizer --disable-libgomp --disable-libquadmath --disable-libvtv --disable-libitm --disable-libatomic --disable-decimal-float --disable-fixed-point --disable-plugin --disable-lto --disable-shared --with-arch=x86-64 --with-tune=generic --with-native-system-header-dir=/include --with-build-sysroot=${CROSS_DIR}/${TARGET}
+GCC_CONFIG += --enable-languages=c,c++ --disable-multilib --disable-nls --disable-libsanitizer --disable-libgomp --disable-libquadmath --disable-libvtv --disable-libitm --disable-libatomic --disable-decimal-float --disable-fixed-point --disable-plugin --disable-lto --disable-shared --with-arch=x86-64 --with-tune=generic --with-native-system-header-dir=/include --with-build-sysroot=${CROSS_DIR}/${TARGET}
 COMMON_CONFIG += CC="${TARGET}-gcc -static --static" CXX="${TARGET}-g++ -static --static" CFLAGS="-g0 -Os ${BASELINE_X64_V1}" CXXFLAGS="-g0 -Os ${BASELINE_X64_V1}" CFLAGS_FOR_TARGET="-g0 -Os ${BASELINE_X64_V1}" CXXFLAGS_FOR_TARGET="-g0 -Os ${BASELINE_X64_V1}" LDFLAGS="-s -static"
 MUSL_CONFIG += --disable-shared --enable-static CFLAGS="-g0 -Os ${BASELINE_X64_V1}"
 EOF
@@ -266,17 +274,40 @@ EOF
     if [[ ! -e "${NATIVE_DIR}/bin/gcc" && -e "${NATIVE_DIR}/bin/${TARGET}-gcc" ]]; then
         cp -L "${NATIVE_DIR}/bin/${TARGET}-gcc" "${NATIVE_DIR}/bin/gcc"
     fi
+    if [[ ! -e "${NATIVE_DIR}/bin/g++" && -e "${NATIVE_DIR}/bin/${TARGET}-g++" ]]; then
+        cp -L "${NATIVE_DIR}/bin/${TARGET}-g++" "${NATIVE_DIR}/bin/g++"
+    fi
+    if [[ ! -e "${NATIVE_DIR}/bin/g++" && -e "${NATIVE_DIR}/bin/c++" ]]; then
+        cp -L "${NATIVE_DIR}/bin/c++" "${NATIVE_DIR}/bin/g++"
+    fi
     if [[ ! -e "${NATIVE_DIR}/bin/ld" && -e "${NATIVE_DIR}/bin/ld.bfd" ]]; then
         cp -L "${NATIVE_DIR}/bin/ld.bfd" "${NATIVE_DIR}/bin/ld"
     fi
 
-    for bin_name in gcc as ld ar ranlib strip nm objdump readelf; do
+    # Normalize libstdc++/libsupc++ archive & header layout if installed under lib64 or ${TARGET}
+    for cxx_lib in libstdc++.a libsupc++.a; do
+        if [[ ! -f "${NATIVE_DIR}/lib/${cxx_lib}" ]]; then
+            for alt_dir in "${NATIVE_DIR}/lib64" "${NATIVE_DIR}/${TARGET}/lib" "${NATIVE_DIR}/${TARGET}/lib64"; do
+                if [[ -f "${alt_dir}/${cxx_lib}" ]]; then
+                    mkdir -p "${NATIVE_DIR}/lib"
+                    cp -L "${alt_dir}/${cxx_lib}" "${NATIVE_DIR}/lib/${cxx_lib}"
+                    break
+                fi
+            done
+        fi
+    done
+    if [[ ! -d "${NATIVE_DIR}/include/c++/${GCC_VER}" && -d "${NATIVE_DIR}/${TARGET}/include/c++/${GCC_VER}" ]]; then
+        mkdir -p "${NATIVE_DIR}/include/c++"
+        copy_tree_deref "${NATIVE_DIR}/${TARGET}/include/c++/${GCC_VER}" "${NATIVE_DIR}/include/c++/${GCC_VER}"
+    fi
+
+    for bin_name in gcc g++ as ld ar ranlib strip nm objdump readelf; do
         if [[ -e "${NATIVE_DIR}/bin/${bin_name}" ]]; then
             materialize_regular_file "${NATIVE_DIR}/bin/${bin_name}"
             strip --strip-all "${NATIVE_DIR}/bin/${bin_name}" 2>/dev/null || true
         fi
     done
-    for libexec_name in cc1 collect2; do
+    for libexec_name in cc1 cc1plus collect2; do
         libexec_path="${NATIVE_DIR}/libexec/gcc/${TARGET}/${GCC_VER}/${libexec_name}"
         if [[ -e "${libexec_path}" ]]; then
             materialize_regular_file "${libexec_path}"
@@ -296,6 +327,7 @@ EOF
         "${NATIVE_DIR}/lib/gcc/${TARGET}/${GCC_VER}/plugin"
     rm -f \
         "${NATIVE_DIR}/bin/ld.bfd" \
+        "${NATIVE_DIR}/bin/c++" \
         "${NATIVE_DIR}/bin/${TARGET}-"* \
         "${NATIVE_DIR}/bin/cpp" \
         "${NATIVE_DIR}/bin/gcov" \
@@ -313,6 +345,7 @@ EOF
         "${NATIVE_DIR}/bin/size" \
         "${NATIVE_DIR}/bin/strings"
     find "${NATIVE_DIR}" -name '*.la' -delete || true
+    find "${NATIVE_DIR}" -name '*-gdb.py' -delete || true
 fi
 
 # ==============================================================================
@@ -326,7 +359,7 @@ mkdir -p \
     "${STAGE_DIR}/lib" \
     "${STAGE_DIR}/include"
 
-REQUIRED_BINS=(gcc as ld ar ranlib strip nm objdump)
+REQUIRED_BINS=(gcc g++ as ld ar ranlib strip nm objdump)
 for bin_name in "${REQUIRED_BINS[@]}"; do
     src_bin="${NATIVE_DIR}/bin/${bin_name}"
     if [[ ! -f "${src_bin}" ]]; then
@@ -342,7 +375,7 @@ if [[ -f "${NATIVE_DIR}/bin/readelf" ]]; then
     strip --strip-all "${STAGE_DIR}/bin/readelf" 2>/dev/null || true
 fi
 
-for libexec_name in cc1 collect2; do
+for libexec_name in cc1 cc1plus collect2; do
     src_exec="${NATIVE_DIR}/libexec/gcc/${TARGET}/${GCC_VER}/${libexec_name}"
     if [[ ! -f "${src_exec}" ]]; then
         echo "ERROR: required GCC internal binary missing: ${src_exec}" >&2
@@ -355,6 +388,17 @@ done
 copy_tree_deref "${NATIVE_DIR}/lib" "${STAGE_DIR}/lib"
 copy_tree_deref "${NATIVE_DIR}/include" "${STAGE_DIR}/include"
 
+for req_lib in libc.a libstdc++.a libsupc++.a; do
+    if [[ ! -f "${STAGE_DIR}/lib/${req_lib}" ]]; then
+        echo "ERROR: required static library missing in staging tree: ${STAGE_DIR}/lib/${req_lib}" >&2
+        exit 1
+    fi
+done
+if [[ ! -d "${STAGE_DIR}/include/c++/${GCC_VER}" || ! -f "${STAGE_DIR}/include/c++/${GCC_VER}/iostream" ]]; then
+    echo "ERROR: required libstdc++ headers missing in staging tree: ${STAGE_DIR}/include/c++/${GCC_VER}" >&2
+    exit 1
+fi
+
 # Stage WMOS native SDK headers and static library (if built)
 for hdr in "${REPO_ROOT}/user/sdk/include"/wmos*.h; do
     if [[ -f "${hdr}" ]]; then
@@ -364,6 +408,30 @@ done
 if [[ -f "${DIST_DIR}/sdk/libwmos.a" ]]; then
     cp -L "${DIST_DIR}/sdk/libwmos.a" "${STAGE_DIR}/lib/libwmos.a"
 fi
+
+# Prune optional legacy libstdc++ header subtrees ONLY if total regular files exceed 3,600
+# (keeps all standard C++11/14/17/20 headers + bits/ + x86_64-linux-musl/bits/ 100% intact
+# while guaranteeing ample headroom below WMOS MAX_FAT_FILES = 4096).
+STAGED_FILES_PRE="$(find "${STAGE_DIR}" -type f | wc -l | tr -d ' ')"
+echo "[wmos-gcc] Staged regular file count (pre-prune): ${STAGED_FILES_PRE}"
+if (( STAGED_FILES_PRE > 3600 )); then
+    for opt_cxx_dir in \
+        "${STAGE_DIR}/include/c++/${GCC_VER}/ext/pb_ds" \
+        "${STAGE_DIR}/include/c++/${GCC_VER}/tr1" \
+        "${STAGE_DIR}/include/c++/${GCC_VER}/tr2" \
+        "${STAGE_DIR}/include/c++/${GCC_VER}/experimental"; do
+        if [[ -d "${opt_cxx_dir}" ]]; then
+            echo "[wmos-gcc] Pruning optional legacy C++ headers: ${opt_cxx_dir#"${STAGE_DIR}/"}"
+            rm -rf "${opt_cxx_dir}"
+            STAGED_FILES_CUR="$(find "${STAGE_DIR}" -type f | wc -l | tr -d ' ')"
+            if (( STAGED_FILES_CUR <= 3600 )); then
+                break
+            fi
+        fi
+    done
+fi
+STAGED_FILES_POST="$(find "${STAGE_DIR}" -type f | wc -l | tr -d ' ')"
+echo "[wmos-gcc] Staged regular file count: ${STAGED_FILES_POST} (WMOS FAT32 cap: MAX_FAT_FILES=4096)"
 
 chmod -R u+rwX,go+rX "${STAGE_DIR}"
 
@@ -380,7 +448,9 @@ echo "[wmos-gcc] Staged tree size: $(du -sh "${STAGE_DIR}" | awk '{print $1}')"
 # ==============================================================================
 echo "[wmos-gcc] Running mandatory x86-64-v1 ISA and static ELF64 verification gate..."
 verify_x64_v1_static_elf "${STAGE_DIR}/bin/gcc"
+verify_x64_v1_static_elf "${STAGE_DIR}/bin/g++"
 verify_x64_v1_static_elf "${STAGE_DIR}/libexec/gcc/${TARGET}/${GCC_VER}/cc1"
+verify_x64_v1_static_elf "${STAGE_DIR}/libexec/gcc/${TARGET}/${GCC_VER}/cc1plus"
 verify_x64_v1_static_elf "${STAGE_DIR}/libexec/gcc/${TARGET}/${GCC_VER}/collect2"
 verify_x64_v1_static_elf "${STAGE_DIR}/bin/as"
 verify_x64_v1_static_elf "${STAGE_DIR}/bin/ld"
@@ -459,31 +529,187 @@ mkdir -p "${STAGE_DIR}/examples"
 cp "${SMOKE_DIR}/smoke.c" "${STAGE_DIR}/examples/gnu11_demo.c"
 
 # ==============================================================================
+# Stage 5b: Mandatory Host GNU C++20 & Mixed C11+C++20 Smoke-Test
+# ==============================================================================
+echo "[wmos-gcc] Running mandatory host GNU C++20 smoke-test..."
+GXX_VER_LINE="$("${STAGE_DIR}/bin/g++" --version | head -n 1)"
+echo "[wmos-gcc] C++ driver version: ${GXX_VER_LINE}"
+if ! grep -qF "${GCC_VER}" <<<"${GXX_VER_LINE}"; then
+    echo "ERROR: expected G++ ${GCC_VER} in --version output, got: ${GXX_VER_LINE}" >&2
+    exit 1
+fi
+
+cat > "${SMOKE_DIR}/cpp20_demo.cpp" <<'CPPEOF'
+#if !defined(__cplusplus) || !defined(__GNUC__)
+#error "Expected real GNU G++ compiler"
+#endif
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <memory>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+struct AccBox {
+    std::vector<int> vals;
+};
+
+int main() {
+    auto box = std::make_unique<AccBox>();
+    box->vals = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+    int sum = std::accumulate(box->vals.begin(), box->vals.end(), 0);
+
+    std::vector<int> nums = { 5, 2, 4, 1, 3 };
+    std::sort(nums.begin(), nums.end(), [](int a, int b) { return a < b; });
+
+    std::string caught;
+    try {
+        throw std::runtime_error("wmos-cpp20");
+    } catch (const std::runtime_error& e) {
+        caught = e.what();
+    }
+
+    int root = static_cast<int>(std::floor(std::sqrt(144.0) + 0.5));
+    std::cout << "WMOS_GNU_GXX_CPP20_OK gnuc=" << __GNUC__
+              << " std=" << __cplusplus
+              << " sum=" << sum
+              << " caught=" << caught
+              << " sorted=";
+    for (std::size_t i = 0; i < nums.size(); ++i) {
+        if (i > 0) {
+            std::cout << ',';
+        }
+        std::cout << nums[i];
+    }
+    std::cout << '\n';
+
+    bool ok = (sum == 55)
+        && (caught == "wmos-cpp20")
+        && (root == 12)
+        && (nums.size() == 5 && nums[0] == 1 && nums[4] == 5);
+    return ok ? 0 : 1;
+}
+CPPEOF
+
+env -i PATH="${STAGE_DIR}/bin" TMPDIR="${SMOKE_DIR}" \
+    "${STAGE_DIR}/bin/g++" \
+    --sysroot="${STAGE_DIR}" \
+    -static -O2 -Wall -Wextra -std=c++20 \
+    "${SMOKE_DIR}/cpp20_demo.cpp" -o "${SMOKE_DIR}/cpp20_smoke.elf" -lm
+
+verify_x64_v1_static_elf "${SMOKE_DIR}/cpp20_smoke.elf"
+
+CPP20_SMOKE_OUT="$("${SMOKE_DIR}/cpp20_smoke.elf")"
+EXPECTED_CPP20="WMOS_GNU_GXX_CPP20_OK gnuc=13 std=202002 sum=55 caught=wmos-cpp20 sorted=1,2,3,4,5"
+echo "[wmos-gcc] C++20 smoke output: ${CPP20_SMOKE_OUT}"
+if [[ "${CPP20_SMOKE_OUT}" != "${EXPECTED_CPP20}" ]]; then
+    echo "ERROR: C++20 smoke test output mismatch" >&2
+    echo "  expected: ${EXPECTED_CPP20}" >&2
+    echo "  actual:   ${CPP20_SMOKE_OUT}" >&2
+    exit 1
+fi
+echo "[wmos-gcc] Host GNU C++20 smoke-test PASS"
+cp "${SMOKE_DIR}/cpp20_demo.cpp" "${STAGE_DIR}/examples/cpp20_demo.cpp"
+
+# Stage 2-file mixed C11 + C++20 make project and verify compile/link/run on host
+MIX_STAGE_DIR="${STAGE_DIR}/examples/mix_proj"
+mkdir -p "${MIX_STAGE_DIR}"
+
+cat > "${MIX_STAGE_DIR}/math_ops.c" <<'MIXCEOF'
+int wmos_mix_fma(int a, int b, int c) {
+    return a * b + c;
+}
+MIXCEOF
+
+cat > "${MIX_STAGE_DIR}/main.cpp" <<'MIXCPPEOF'
+#include <iostream>
+#include <vector>
+
+extern "C" int wmos_mix_fma(int, int, int);
+
+int main() {
+    std::vector<int> vals = { 1, 2, 3, 4 };
+    int sum = 0;
+    for (int v : vals) {
+        sum = wmos_mix_fma(1, v, sum);
+    }
+    int res = wmos_mix_fma(4, 8, sum);
+    std::cout << "WMOS_GNU_MIX_MAKE_OK res=" << res << '\n';
+    return (res == 42) ? 0 : 1;
+}
+MIXCPPEOF
+
+cat > "${MIX_STAGE_DIR}/Makefile" <<'MIXMKEOF'
+CXX=g++
+CC=gcc
+CFLAGS=-O2 -Wall
+CXXFLAGS=-O2 -Wall -std=c++20
+TARGET=/tmp/mix_demo.elf
+SRCS=math_ops.c main.cpp
+MIXMKEOF
+
+echo "[wmos-gcc] Running mandatory host mixed C11+C++20 link smoke-test..."
+env -i PATH="${STAGE_DIR}/bin" TMPDIR="${SMOKE_DIR}" \
+    "${STAGE_DIR}/bin/gcc" \
+    --sysroot="${STAGE_DIR}" \
+    -O2 -Wall -Wextra -c "${MIX_STAGE_DIR}/math_ops.c" -o "${SMOKE_DIR}/math_ops.o"
+env -i PATH="${STAGE_DIR}/bin" TMPDIR="${SMOKE_DIR}" \
+    "${STAGE_DIR}/bin/g++" \
+    --sysroot="${STAGE_DIR}" \
+    -O2 -Wall -Wextra -std=c++20 -c "${MIX_STAGE_DIR}/main.cpp" -o "${SMOKE_DIR}/main.o"
+env -i PATH="${STAGE_DIR}/bin" TMPDIR="${SMOKE_DIR}" \
+    "${STAGE_DIR}/bin/g++" \
+    --sysroot="${STAGE_DIR}" \
+    -static "${SMOKE_DIR}/math_ops.o" "${SMOKE_DIR}/main.o" -o "${SMOKE_DIR}/mix_smoke.elf"
+
+verify_x64_v1_static_elf "${SMOKE_DIR}/mix_smoke.elf"
+
+MIX_SMOKE_OUT="$("${SMOKE_DIR}/mix_smoke.elf")"
+EXPECTED_MIX="WMOS_GNU_MIX_MAKE_OK res=42"
+echo "[wmos-gcc] Mixed C11+C++20 smoke output: ${MIX_SMOKE_OUT}"
+if [[ "${MIX_SMOKE_OUT}" != "${EXPECTED_MIX}" ]]; then
+    echo "ERROR: mixed C11+C++20 smoke test output mismatch" >&2
+    echo "  expected: ${EXPECTED_MIX}" >&2
+    echo "  actual:   ${MIX_SMOKE_OUT}" >&2
+    exit 1
+fi
+echo "[wmos-gcc] Host mixed C11+C++20 smoke-test PASS"
+
+# ==============================================================================
 # Stage 6: Write Manifest & Build FAT32 Disk Image (WMOSGCC) + Tarball
 # ==============================================================================
 MANIFEST_PATH="${STAGE_DIR}/WMOS_GCC_MANIFEST.txt"
 {
-    echo "WMOS Real GNU GCC Native Toolchain Manifest"
-    echo "==========================================="
+    echo "WMOS Real GNU GCC/G++ Native Toolchain Manifest"
+    echo "==============================================="
     echo "Target:       ${TARGET}"
-    echo "GCC:          ${GCC_VER} (C / GNU11 / C17 / C2x)"
+    echo "GCC/G++:      ${GCC_VER} (C11 / GNU11 / C17 / C2x + C++11 / C++17 / C++20 + libstdc++)"
     echo "Binutils:     ${BINUTILS_VER} (as, ld, ar, ranlib, strip, nm, objdump)"
     echo "C Library:    musl ${MUSL_VER} (static libc.a / libm.a)"
+    echo "C++ Library:  libstdc++ / libsupc++ ${GCC_VER} (static libstdc++.a / libsupc++.a)"
     echo "Kernel UAPI:  linux-${LINUX_VER}"
     echo "ISA Profile:  x86-64-v1 (SSE2-only, zero AVX/AVX2/SSE4/BMI)"
     echo "ELF Linking:  100% static musl ELF64 (zero PT_INTERP)"
     echo "Volume Label: WMOSGCC"
-    echo "Driver:       ${GCC_VER_LINE}"
-    echo "Smoke Test:   ${SMOKE_OUT}"
+    echo "C Driver:     ${GCC_VER_LINE}"
+    echo "C++ Driver:   ${GXX_VER_LINE}"
+    echo "C11 Smoke:    ${SMOKE_OUT}"
+    echo "C++20 Smoke:  ${CPP20_SMOKE_OUT}"
+    echo "Mix Smoke:    ${MIX_SMOKE_OUT}"
     echo "Staged Size:  $(du -sh "${STAGE_DIR}" | awk '{print $1}')"
+    echo "Staged Files: $(find "${STAGE_DIR}" -type f | wc -l | tr -d ' ')"
     echo ""
-    echo "Core Toolchain Binaries (SHA-256):"
+    echo "Core Toolchain Binaries & Static Libraries (SHA-256):"
     (
         cd "${STAGE_DIR}"
         for rel_bin in \
-            bin/gcc bin/as bin/ld bin/ar bin/ranlib bin/strip bin/nm bin/objdump bin/readelf \
+            bin/gcc bin/g++ bin/as bin/ld bin/ar bin/ranlib bin/strip bin/nm bin/objdump bin/readelf \
             "libexec/gcc/${TARGET}/${GCC_VER}/cc1" \
-            "libexec/gcc/${TARGET}/${GCC_VER}/collect2"; do
+            "libexec/gcc/${TARGET}/${GCC_VER}/cc1plus" \
+            "libexec/gcc/${TARGET}/${GCC_VER}/collect2" \
+            lib/libc.a lib/libstdc++.a lib/libsupc++.a; do
             if [[ -f "${rel_bin}" ]]; then
                 sha256sum "${rel_bin}"
             fi
@@ -494,7 +720,7 @@ MANIFEST_PATH="${STAGE_DIR}/WMOS_GCC_MANIFEST.txt"
 USED_KB="$(du -sk "${STAGE_DIR}" | awk '{print $1}')"
 FILE_COUNT="$(find "${STAGE_DIR}" -type f | wc -l | tr -d ' ')"
 USED_MB="$(( (USED_KB + FILE_COUNT * 4 + 1023) / 1024 ))"
-IMG_MB="$(( ((USED_MB + 24 + 15) / 16) * 16 ))"
+IMG_MB="$(( ((USED_MB + 32 + 15) / 16) * 16 ))"
 if (( IMG_MB < 96 )); then
     IMG_MB=96
 fi
@@ -539,14 +765,24 @@ echo "[wmos-gcc] Verifying GPT & FAT32 contents via sgdisk/mdir..."
 sgdisk -v "${IMG_TMP}" >/dev/null
 for fat_check in \
     "::/bin/gcc" \
+    "::/bin/g++" \
     "::/bin/as" \
     "::/bin/ld" \
     "::/bin/ar" \
     "::/libexec/gcc/${TARGET}/${GCC_VER}/cc1" \
+    "::/libexec/gcc/${TARGET}/${GCC_VER}/cc1plus" \
     "::/libexec/gcc/${TARGET}/${GCC_VER}/collect2" \
     "::/lib/libc.a" \
+    "::/lib/libstdc++.a" \
+    "::/lib/libsupc++.a" \
     "::/include/stdio.h" \
+    "::/include/c++/${GCC_VER}/iostream" \
     "::/include/wmos.h" \
+    "::/examples/gnu11_demo.c" \
+    "::/examples/cpp20_demo.cpp" \
+    "::/examples/mix_proj/Makefile" \
+    "::/examples/mix_proj/math_ops.c" \
+    "::/examples/mix_proj/main.cpp" \
     "::/WMOS_GCC_MANIFEST.txt"; do
     mdir -i "${IMG_TMP}@@1M" "${fat_check}" >/dev/null
 done
