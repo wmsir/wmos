@@ -51,6 +51,7 @@ const SYS_READV: u64 = 19;
 const SYS_WRITEV_OR_LEGACY_GETPID: u64 = 20;
 const SYS_ACCESS: u64 = 21;
 const SYS_PIPE: u64 = 22;
+const SYS_SELECT: u64 = 23;
 const SYS_SCHED_YIELD: u64 = 24;
 const SYS_MREMAP: u64 = 25;
 const SYS_MADVISE: u64 = 28;
@@ -142,6 +143,7 @@ const SYS_SYMLINKAT: u64 = 266;
 const SYS_READLINKAT: u64 = 267;
 const SYS_FCHMODAT: u64 = 268;
 const SYS_FACCESSAT: u64 = 269;
+const SYS_PSELECT6: u64 = 270;
 const SYS_PPOLL: u64 = 271;
 const SYS_SET_ROBUST_LIST: u64 = 273;
 const SYS_GET_ROBUST_LIST: u64 = 274;
@@ -188,7 +190,13 @@ const MSG_CTRUNC: i32 = 0x08;
 
 const POLLIN: u16 = 0x0001;
 const POLLOUT: u16 = 0x0004;
+const POLLERR: u16 = 0x0008;
 const POLLHUP: u16 = 0x0010;
+const POLLNVAL: u16 = 0x0020;
+const STATX_BASIC_STATS: u32 = 0x0000_07FF;
+const STATX_BTIME: u32 = 0x0000_0800;
+const STATX__RESERVED: u32 = 0x8000_0000;
+const MAX_FUTEX_WAIT_MS: u64 = 250;
 const EPOLL_CTL_ADD: u64 = 1;
 const EPOLL_CTL_DEL: u64 = 2;
 const EPOLL_CTL_MOD: u64 = 3;
@@ -585,6 +593,43 @@ pub struct LinuxCmsgHdr {
     pub cmsg_type: i32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinuxStatxTimestamp {
+    pub tv_sec: i64,
+    pub tv_nsec: u32,
+    pub reserved: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinuxStatx {
+    pub stx_mask: u32,
+    pub stx_blksize: u32,
+    pub stx_attributes: u64,
+    pub stx_nlink: u32,
+    pub stx_uid: u32,
+    pub stx_gid: u32,
+    pub stx_mode: u16,
+    pub __spare0: u16,
+    pub stx_ino: u64,
+    pub stx_size: u64,
+    pub stx_blocks: u64,
+    pub stx_attributes_mask: u64,
+    pub stx_atime: LinuxStatxTimestamp,
+    pub stx_btime: LinuxStatxTimestamp,
+    pub stx_ctime: LinuxStatxTimestamp,
+    pub stx_mtime: LinuxStatxTimestamp,
+    pub stx_rdev_major: u32,
+    pub stx_rdev_minor: u32,
+    pub stx_dev_major: u32,
+    pub stx_dev_minor: u32,
+    pub stx_mnt_id: u64,
+    pub stx_dio_mem_align: u32,
+    pub stx_dio_offset_align: u32,
+    pub __spare3: [u64; 12],
+}
+
 const _: () = assert!(size_of::<IoSqringOffsets>() == 40);
 const _: () = assert!(size_of::<IoCqringOffsets>() == 40);
 const _: () = assert!(size_of::<IoUringParams>() == 120);
@@ -595,6 +640,8 @@ const _: () = assert!(size_of::<LinuxTimespec>() == 16);
 const _: () = assert!(size_of::<LinuxItimerspec>() == 32);
 const _: () = assert!(size_of::<LinuxMsgHdr>() == 56);
 const _: () = assert!(size_of::<LinuxCmsgHdr>() == 16);
+const _: () = assert!(size_of::<LinuxStatxTimestamp>() == 16);
+const _: () = assert!(size_of::<LinuxStatx>() == 256);
 const O_WRONLY: u64 = 0x1;
 const O_RDWR: u64 = 0x2;
 const O_CREAT: u64 = 0x40;
@@ -677,7 +724,19 @@ impl SyscallRegs {
 enum UserThreadState {
     Runnable,
     BlockedFutex(u64),
+    BlockedFutexTimed(u64, u64),
     Exited,
+}
+
+impl UserThreadState {
+    #[inline]
+    fn is_blocked_on_futex(self, uaddr: u64) -> bool {
+        matches!(
+            self,
+            UserThreadState::BlockedFutex(a) | UserThreadState::BlockedFutexTimed(a, _)
+                if a == uaddr
+        )
+    }
 }
 
 struct UserThreadSlot {
@@ -1277,6 +1336,7 @@ pub fn format_proc_net_netlink() -> String {
 static MONO_LAST_TICK: AtomicU64 = AtomicU64::new(0);
 static MONO_TICK_BASE_TSC: AtomicU64 = AtomicU64::new(0);
 static MONO_LAST_NS: AtomicU64 = AtomicU64::new(0);
+static REALTIME_BOOT_OFFSET_NS: AtomicU64 = AtomicU64::new(0);
 
 fn monotonic_now_ns() -> u64 {
     let tick = pit::ticks();
@@ -1305,6 +1365,28 @@ fn monotonic_now_ns() -> u64 {
             Err(obs) => prev = obs,
         }
     }
+}
+
+#[inline]
+fn monotonic_now_ms() -> u64 {
+    monotonic_now_ns() / 1_000_000
+}
+
+fn realtime_now_ns() -> u64 {
+    let mono = monotonic_now_ns();
+    let mut offset = REALTIME_BOOT_OFFSET_NS.load(Ordering::Acquire);
+    if offset == 0 {
+        let rtc_ns = (rtc::unix_timestamp().max(0) as u64).saturating_mul(1_000_000_000);
+        let cand = rtc_ns.saturating_sub(mono).max(1);
+        let _ = REALTIME_BOOT_OFFSET_NS.compare_exchange(
+            0,
+            cand,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        offset = REALTIME_BOOT_OFFSET_NS.load(Ordering::Acquire);
+    }
+    offset.saturating_add(mono)
 }
 
 pub(crate) struct UserRuntime {
@@ -2812,17 +2894,68 @@ fn write_linux_stat(buf_ptr: u64, mode: u32, size: u64, ino: u64) -> i64 {
     0
 }
 
-fn handle_sys_fstat(rt: &UserRuntime, fd: u64, stat_ptr: u64) -> i64 {
+fn write_linux_statx(
+    statx_ptr: u64,
+    mode: u32,
+    size: u64,
+    ino: u64,
+    uid: u32,
+    gid: u32,
+) -> i64 {
+    if !verify_user_write_range(statx_ptr, 256, 256) {
+        return EFAULT;
+    }
+    let eff_ino = if ino == 0 { 1 } else { ino };
+    let nlink: u32 = if (mode & 0o170000) == 0o040000 { 2 } else { 1 };
+    let now_ns = realtime_now_ns();
+    let ts = LinuxStatxTimestamp {
+        tv_sec: (now_ns / 1_000_000_000) as i64,
+        tv_nsec: (now_ns % 1_000_000_000) as u32,
+        reserved: 0,
+    };
+    let stx = LinuxStatx {
+        stx_mask: STATX_BASIC_STATS | STATX_BTIME,
+        stx_blksize: 4096,
+        stx_attributes: 0,
+        stx_nlink: nlink,
+        stx_uid: uid,
+        stx_gid: gid,
+        stx_mode: (mode & 0xFFFF) as u16,
+        __spare0: 0,
+        stx_ino: eff_ino,
+        stx_size: size,
+        stx_blocks: (size + 511) / 512,
+        stx_attributes_mask: 0,
+        stx_atime: ts,
+        stx_btime: ts,
+        stx_ctime: ts,
+        stx_mtime: ts,
+        stx_rdev_major: 0,
+        stx_rdev_minor: 0,
+        stx_dev_major: 0,
+        stx_dev_minor: 1,
+        stx_mnt_id: 1,
+        stx_dio_mem_align: 0,
+        stx_dio_offset_align: 0,
+        __spare3: [0u64; 12],
+    };
+    unsafe {
+        core::ptr::write_unaligned(statx_ptr as *mut LinuxStatx, stx);
+    }
+    0
+}
+
+fn resolve_stat_meta_fd(rt: &UserRuntime, fd: u64) -> Result<(u32, u64, u64), i64> {
     if fd < 3 && rt.stdio_redir[fd as usize].is_none() {
         let ino = match fd {
             0 => path_ino_fnv1a("/dev/tty0"),
             1 => path_ino_fnv1a("/dev/tty1"),
             _ => path_ino_fnv1a("/dev/tty2"),
         };
-        return write_linux_stat(stat_ptr, 0o020666, 0, ino); // S_IFCHR
+        return Ok((0o020666, 0, ino)); // S_IFCHR
     }
     let Some(f) = get_open_file(rt, fd) else {
-        return EBADF;
+        return Err(EBADF);
     };
     let path_ino = |fallback: &str| {
         f.path
@@ -2831,25 +2964,91 @@ fn handle_sys_fstat(rt: &UserRuntime, fd: u64, stat_ptr: u64) -> i64 {
             .unwrap_or_else(|| path_ino_fnv1a(fallback))
     };
     match &f.kind {
-        OpenFileKind::Buffer(b) => write_linux_stat(stat_ptr, 0o100444, b.len() as u64, path_ino("/anon_ro")),
+        OpenFileKind::Buffer(b) => Ok((0o100444, b.len() as u64, path_ino("/anon_ro"))),
         OpenFileKind::WriteFile(wf) => {
             let (sz, ino) = wf.with_lock(|w| (w.buf.len() as u64, path_ino_fnv1a(&w.path)));
-            write_linux_stat(stat_ptr, 0o100644, sz, ino)
+            Ok((0o100644, sz, ino))
         }
         OpenFileKind::Memfd(mid) => {
             let sz = rt.memfds.get(*mid).map_or(0, |m| m.data.len() as u64);
             let ino = 0x4D46_4400_0000_0000u64 | ((*mid as u64) + 1);
-            write_linux_stat(stat_ptr, 0o100666, sz, ino)
+            Ok((0o100666, sz, ino))
         }
-        OpenFileKind::Dir { .. } => write_linux_stat(stat_ptr, 0o040755, 0, path_ino("/")),
+        OpenFileKind::Dir { .. } => Ok((0o040755, 0, path_ino("/"))),
         OpenFileKind::PipeRead(p) | OpenFileKind::PipeWrite(p) => {
-            write_linux_stat(stat_ptr, 0o010600, 0, (Arc::as_ptr(p) as u64).max(1))
+            Ok((0o010600, 0, (Arc::as_ptr(p) as u64).max(1)))
         }
         OpenFileKind::UnixSocket(sid) => {
             let ino = 0x5558_0000_0000_0000u64 | ((*sid as u64) + 1);
-            write_linux_stat(stat_ptr, 0o140777, 0, ino)
+            Ok((0o140777, 0, ino))
         }
-        _ => write_linux_stat(stat_ptr, 0o020666, 0, path_ino("/dev/chr")),
+        _ => Ok((0o020666, 0, path_ino("/dev/chr"))),
+    }
+}
+
+fn resolve_stat_meta_at(
+    rt: &UserRuntime,
+    dirfd: i32,
+    path_ptr: u64,
+    nofollow: bool,
+    flags: u64,
+) -> Result<(u32, u64, u64), i64> {
+    let Some(raw) = read_user_cstr(path_ptr, MAX_USER_PATH_LEN) else {
+        return Err(EFAULT);
+    };
+    if raw.is_empty() && (flags & AT_EMPTY_PATH) != 0 {
+        if dirfd < 0 {
+            return Err(EBADF);
+        }
+        return resolve_stat_meta_fd(rt, dirfd as u64);
+    }
+    if raw == "/dev/null" || raw == "/dev/urandom" || raw == "/dev/random" || raw == "/dev/zero" {
+        return Ok((0o020666, 0, path_ino_fnv1a(&raw)));
+    }
+    let norm = resolve_user_path_at(rt, dirfd, &raw)?;
+    if is_proc_self_exe(rt, &norm) {
+        if nofollow {
+            return Ok((
+                0o120777,
+                rt.exe_path.len() as u64,
+                path_ino_fnv1a("proc/self/exe"),
+            ));
+        }
+        let exe_norm = resolve_user_path(&rt.exe_path).unwrap_or_default();
+        let sz = fs::file_size(&exe_norm).unwrap_or(0) as u64;
+        return Ok((0o100755, sz, path_ino_fnv1a(&exe_norm)));
+    }
+    if norm.is_empty() || fs::is_dir(&norm) {
+        let ino = if norm.is_empty() {
+            path_ino_fnv1a("/")
+        } else {
+            path_ino_fnv1a(&norm)
+        };
+        return Ok((0o040755, 0, ino));
+    }
+    for slot in rt.files.iter().flatten() {
+        if let OpenFileKind::WriteFile(wf) = &slot.kind {
+            if let Some(live_sz) = wf.with_lock(|w| {
+                if w.path == norm {
+                    Some(w.buf.len() as u64)
+                } else {
+                    None
+                }
+            }) {
+                return Ok((0o100644, live_sz, path_ino_fnv1a(&norm)));
+            }
+        }
+    }
+    if let Some(sz) = fs::file_size(&norm) {
+        return Ok((0o100644, sz as u64, path_ino_fnv1a(&norm)));
+    }
+    Err(ENOENT)
+}
+
+fn handle_sys_fstat(rt: &UserRuntime, fd: u64, stat_ptr: u64) -> i64 {
+    match resolve_stat_meta_fd(rt, fd) {
+        Ok((mode, size, ino)) => write_linux_stat(stat_ptr, mode, size, ino),
+        Err(e) => e,
     }
 }
 
@@ -2861,47 +3060,31 @@ fn handle_sys_stat_at(
     nofollow: bool,
     flags: u64,
 ) -> i64 {
-    let Some(raw) = read_user_cstr(path_ptr, MAX_USER_PATH_LEN) else {
+    match resolve_stat_meta_at(rt, dirfd, path_ptr, nofollow, flags) {
+        Ok((mode, size, ino)) => write_linux_stat(stat_ptr, mode, size, ino),
+        Err(e) => e,
+    }
+}
+
+fn handle_sys_statx(
+    rt: &UserRuntime,
+    dirfd: i32,
+    path_ptr: u64,
+    flags: u64,
+    mask: u32,
+    statx_ptr: u64,
+) -> i64 {
+    if (mask & STATX__RESERVED) != 0 {
+        return EINVAL;
+    }
+    if !verify_user_write_range(statx_ptr, 256, 256) {
         return EFAULT;
-    };
-    if raw.is_empty() && (flags & AT_EMPTY_PATH) != 0 {
-        if dirfd < 0 {
-            return EBADF;
-        }
-        return handle_sys_fstat(rt, dirfd as u64, stat_ptr);
     }
-    if raw == "/dev/null" || raw == "/dev/urandom" || raw == "/dev/random" || raw == "/dev/zero" {
-        return write_linux_stat(stat_ptr, 0o020666, 0, path_ino_fnv1a(&raw));
+    let nofollow = (flags & AT_SYMLINK_NOFOLLOW) != 0;
+    match resolve_stat_meta_at(rt, dirfd, path_ptr, nofollow, flags) {
+        Ok((mode, size, ino)) => write_linux_statx(statx_ptr, mode, size, ino, rt.uid, rt.gid),
+        Err(e) => e,
     }
-    let norm = match resolve_user_path_at(rt, dirfd, &raw) {
-        Ok(n) => n,
-        Err(e) => return e,
-    };
-    if is_proc_self_exe(rt, &norm) {
-        if nofollow {
-            return write_linux_stat(
-                stat_ptr,
-                0o120777,
-                rt.exe_path.len() as u64,
-                path_ino_fnv1a("proc/self/exe"),
-            );
-        }
-        let exe_norm = resolve_user_path(&rt.exe_path).unwrap_or_default();
-        let sz = fs::file_size(&exe_norm).unwrap_or(0) as u64;
-        return write_linux_stat(stat_ptr, 0o100755, sz, path_ino_fnv1a(&exe_norm));
-    }
-    if norm.is_empty() || fs::is_dir(&norm) {
-        let ino = if norm.is_empty() {
-            path_ino_fnv1a("/")
-        } else {
-            path_ino_fnv1a(&norm)
-        };
-        return write_linux_stat(stat_ptr, 0o040755, 0, ino);
-    }
-    if let Some(sz) = fs::file_size(&norm) {
-        return write_linux_stat(stat_ptr, 0o100644, sz as u64, path_ino_fnv1a(&norm));
-    }
-    ENOENT
 }
 
 fn handle_sys_access_at(rt: &UserRuntime, dirfd: i32, path_ptr: u64) -> i64 {
@@ -2942,6 +3125,9 @@ fn handle_sys_unlink_at(rt: &UserRuntime, dirfd: i32, path_ptr: u64, allow_write
     }
     if !check_tcc_file_access(&rt.app_id, &norm) {
         return EACCES;
+    }
+    if fs::is_dir(&norm) {
+        return EISDIR;
     }
     match fs::remove(&norm) {
         Ok(()) => {
@@ -3349,6 +3535,9 @@ fn handle_sys_rmdir_at(rt: &UserRuntime, dirfd: i32, path_ptr: u64, allow_write:
     if !check_tcc_file_access(&rt.app_id, &norm) {
         return EACCES;
     }
+    if !fs::is_dir(&norm) && fs::file_size(&norm).is_some() {
+        return ENOTDIR;
+    }
     match fs::rmdir(&norm) {
         Ok(()) => {
             notify_vfs_inotify(&norm, IN_DELETE | IN_ISDIR, 0);
@@ -3482,6 +3671,24 @@ fn handle_sys_lseek(rt: &mut UserRuntime, fd: u64, offset: i64, whence: u64) -> 
             w.pos = next as usize;
             w.pos as i64
         }),
+        Some(OpenFileKind::Dir { entries }) => {
+            let dir_len = entries.len();
+            let Some(f) = get_open_file_mut(rt, fd) else {
+                return EBADF;
+            };
+            let base: i64 = match whence {
+                0 => 0,
+                1 => f.pos as i64,
+                2 => dir_len as i64,
+                _ => return EINVAL,
+            };
+            let next = base.saturating_add(offset);
+            if next < 0 {
+                return EINVAL;
+            }
+            f.pos = (next as usize).min(dir_len);
+            f.pos as i64
+        }
         _ => EBADF,
     }
 }
@@ -3729,21 +3936,12 @@ fn handle_sys_clock_gettime(clk_id: u64, ts_ptr: u64) -> i64 {
     if !verify_user_write_range(ts_ptr, 16, 16) {
         return EFAULT;
     }
-    let ticks = pit::ticks();
-    let (sec, nsec) = match clk_id {
-        0 => {
-            // CLOCK_REALTIME backed by real hardware CMOS RTC
-            let s = rtc::unix_timestamp();
-            let ns = ((ticks % pit::HZ) * 1_000_000_000 / pit::HZ) as i64;
-            (s, ns)
-        }
-        _ => {
-            // CLOCK_MONOTONIC backed by 100 Hz PIT
-            let s = (ticks / pit::HZ) as i64;
-            let ns = ((ticks % pit::HZ) * 1_000_000_000 / pit::HZ) as i64;
-            (s, ns)
-        }
+    let now_ns = match clk_id {
+        0 => realtime_now_ns(),
+        _ => monotonic_now_ns(),
     };
+    let sec = (now_ns / 1_000_000_000) as i64;
+    let nsec = (now_ns % 1_000_000_000) as i64;
     unsafe {
         *(ts_ptr as *mut i64) = sec;
         *((ts_ptr + 8) as *mut i64) = nsec;
@@ -3801,9 +3999,9 @@ fn handle_sys_gettimeofday(tv_ptr: u64) -> i64 {
     if !verify_user_write_range(tv_ptr, 16, 16) {
         return EFAULT;
     }
-    let ticks = pit::ticks();
-    let sec = rtc::unix_timestamp();
-    let usec = ((ticks % pit::HZ) * 1_000_000 / pit::HZ) as i64;
+    let now_ns = realtime_now_ns();
+    let sec = (now_ns / 1_000_000_000) as i64;
+    let usec = ((now_ns % 1_000_000_000) / 1_000) as i64;
     unsafe {
         *(tv_ptr as *mut i64) = sec;
         *((tv_ptr + 8) as *mut i64) = usec;
@@ -4309,7 +4507,7 @@ fn handle_sys_uname(buf_ptr: u64) -> i64 {
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v90.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v91.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
@@ -4466,10 +4664,7 @@ fn fd_ready_mask(rt: &UserRuntime, fd: i32) -> u16 {
                 0
             }
         }
-        OpenFileKind::Buffer(buf) => {
-            if f.pos < buf.len() { POLLIN } else { 0 }
-        }
-        OpenFileKind::WriteFile(_) => POLLIN | POLLOUT,
+        OpenFileKind::Buffer(_) | OpenFileKind::WriteFile(_) => POLLIN | POLLOUT,
         OpenFileKind::StdinDup => {
             if rt.stdin_pos < rt.stdin.len() { POLLIN } else { 0 }
         }
@@ -4688,23 +4883,178 @@ fn handle_sys_poll(rt: &UserRuntime, fds_ptr: u64, nfds: u64) -> i64 {
     if nfds == 0 {
         return 0;
     }
-    if nfds > 64 || !verify_user_write_range(fds_ptr, nfds * 8, 512) {
+    let max_fds = MAX_OPEN_FDS as u64;
+    if nfds > max_fds || !verify_user_write_range(fds_ptr, nfds * 8, max_fds * 8) {
         return EFAULT;
     }
     let mut ready = 0i64;
     for i in 0..nfds {
         let base = fds_ptr + i * 8;
-        let fd = unsafe { *(base as *const i32) };
-        let events = unsafe { *((base + 4) as *const u16) };
-        let mask = fd_ready_mask(rt, fd);
-        let revents = (mask & events) | (mask & POLLHUP);
+        let fd = unsafe { core::ptr::read_unaligned(base as *const i32) };
+        let events = unsafe { core::ptr::read_unaligned((base + 4) as *const u16) };
+        let revents = if fd < 0 {
+            0
+        } else if !is_valid_fd(rt, fd as u64) {
+            POLLNVAL
+        } else {
+            let mask = fd_ready_mask(rt, fd);
+            (mask & events) | (mask & (POLLERR | POLLHUP))
+        };
         unsafe {
-            *((base + 6) as *mut u16) = revents;
+            core::ptr::write_unaligned((base + 6) as *mut u16, revents);
         }
         if revents != 0 {
             ready += 1;
         }
     }
+    ready
+}
+
+fn handle_sys_select(
+    rt: &UserRuntime,
+    nfds_raw: i32,
+    readfds_ptr: u64,
+    writefds_ptr: u64,
+    exceptfds_ptr: u64,
+    timeout_ptr: u64,
+    is_pselect: bool,
+) -> i64 {
+    const MAX_SELECT_FDS: usize = 1024;
+    const MAX_SELECT_WORDS: usize = MAX_SELECT_FDS / 64;
+    if nfds_raw < 0 || (nfds_raw as usize) > MAX_SELECT_FDS {
+        return EINVAL;
+    }
+    let nfds = nfds_raw as usize;
+    let nwords = nfds.div_ceil(64);
+    let nbytes = (nwords * 8) as u64;
+
+    let mut wait_ms: u64 = 0;
+    if timeout_ptr != 0 {
+        if !verify_user_range(timeout_ptr, 16, 16) {
+            return EFAULT;
+        }
+        let sec = unsafe { core::ptr::read_unaligned(timeout_ptr as *const i64) };
+        let sub = unsafe { core::ptr::read_unaligned((timeout_ptr + 8) as *const i64) };
+        if sec < 0 || sub < 0 || (is_pselect && sub >= 1_000_000_000) {
+            return EINVAL;
+        }
+        let sub_ms = if is_pselect {
+            (sub as u64) / 1_000_000
+        } else {
+            (sub as u64) / 1_000
+        };
+        wait_ms = (sec as u64).saturating_mul(1000).saturating_add(sub_ms);
+    }
+
+    let mut in_r = [0u64; MAX_SELECT_WORDS];
+    let mut in_w = [0u64; MAX_SELECT_WORDS];
+    let mut in_e = [0u64; MAX_SELECT_WORDS];
+    if nbytes > 0 {
+        if readfds_ptr != 0 {
+            if !verify_user_write_range(readfds_ptr, nbytes, (MAX_SELECT_WORDS * 8) as u64) {
+                return EFAULT;
+            }
+            for (i, w) in in_r.iter_mut().take(nwords).enumerate() {
+                *w = unsafe { core::ptr::read_unaligned((readfds_ptr + (i as u64) * 8) as *const u64) };
+            }
+        }
+        if writefds_ptr != 0 {
+            if !verify_user_write_range(writefds_ptr, nbytes, (MAX_SELECT_WORDS * 8) as u64) {
+                return EFAULT;
+            }
+            for (i, w) in in_w.iter_mut().take(nwords).enumerate() {
+                *w = unsafe { core::ptr::read_unaligned((writefds_ptr + (i as u64) * 8) as *const u64) };
+            }
+        }
+        if exceptfds_ptr != 0 {
+            if !verify_user_write_range(exceptfds_ptr, nbytes, (MAX_SELECT_WORDS * 8) as u64) {
+                return EFAULT;
+            }
+            for (i, w) in in_e.iter_mut().take(nwords).enumerate() {
+                *w = unsafe { core::ptr::read_unaligned((exceptfds_ptr + (i as u64) * 8) as *const u64) };
+            }
+        }
+    }
+
+    let scan_once = |out_r: &mut [u64; MAX_SELECT_WORDS],
+                     out_w: &mut [u64; MAX_SELECT_WORDS],
+                     out_e: &mut [u64; MAX_SELECT_WORDS]|
+     -> Result<i64, i64> {
+        for i in 0..nwords {
+            out_r[i] = 0;
+            out_w[i] = 0;
+            out_e[i] = 0;
+        }
+        let mut total = 0i64;
+        for fd in 0..nfds {
+            let word = fd / 64;
+            let bit = 1u64 << (fd % 64);
+            let want_r = (in_r[word] & bit) != 0;
+            let want_w = (in_w[word] & bit) != 0;
+            let want_e = (in_e[word] & bit) != 0;
+            if !(want_r || want_w || want_e) {
+                continue;
+            }
+            if !is_valid_fd(rt, fd as u64) {
+                return Err(EBADF);
+            }
+            let mask = fd_ready_mask(rt, fd as i32);
+            if want_r && (mask & (POLLIN | POLLHUP | POLLERR)) != 0 {
+                out_r[word] |= bit;
+                total += 1;
+            }
+            if want_w && (mask & (POLLOUT | POLLHUP | POLLERR)) != 0 {
+                out_w[word] |= bit;
+                total += 1;
+            }
+            if want_e && (mask & POLLERR) != 0 {
+                out_e[word] |= bit;
+                total += 1;
+            }
+        }
+        Ok(total)
+    };
+
+    let mut out_r = [0u64; MAX_SELECT_WORDS];
+    let mut out_w = [0u64; MAX_SELECT_WORDS];
+    let mut out_e = [0u64; MAX_SELECT_WORDS];
+    let mut ready = match scan_once(&mut out_r, &mut out_w, &mut out_e) {
+        Ok(n) => n,
+        Err(e) => return e,
+    };
+
+    if ready == 0 && timeout_ptr != 0 && wait_ms > 0 && pit::ticks() > 0 {
+        let deadline_ms = monotonic_now_ms().saturating_add(wait_ms.min(MAX_FUTEX_WAIT_MS));
+        let _ = bounded_wait_until_ms(deadline_ms, None);
+        if let Ok(n) = scan_once(&mut out_r, &mut out_w, &mut out_e) {
+            ready = n;
+        }
+    }
+
+    if nbytes > 0 {
+        if readfds_ptr != 0 {
+            for (i, &w) in out_r.iter().take(nwords).enumerate() {
+                unsafe {
+                    core::ptr::write_unaligned((readfds_ptr + (i as u64) * 8) as *mut u64, w);
+                }
+            }
+        }
+        if writefds_ptr != 0 {
+            for (i, &w) in out_w.iter().take(nwords).enumerate() {
+                unsafe {
+                    core::ptr::write_unaligned((writefds_ptr + (i as u64) * 8) as *mut u64, w);
+                }
+            }
+        }
+        if exceptfds_ptr != 0 {
+            for (i, &w) in out_e.iter().take(nwords).enumerate() {
+                unsafe {
+                    core::ptr::write_unaligned((exceptfds_ptr + (i as u64) * 8) as *mut u64, w);
+                }
+            }
+        }
+    }
+
     ready
 }
 
@@ -4795,6 +5145,70 @@ fn handle_sys_epoll_wait(rt: &UserRuntime, epfd: u64, events_ptr: u64, maxevents
     count as i64
 }
 
+fn promote_expired_timed_futex_waiters(rt: &mut UserRuntime, now_ms: u64) -> usize {
+    let mut promoted = 0usize;
+    for slot in rt.threads.iter_mut() {
+        if let UserThreadState::BlockedFutexTimed(_, deadline_ms) = slot.state {
+            if now_ms >= deadline_ms {
+                slot.state = UserThreadState::Runnable;
+                slot.regs.rax = ETIMEDOUT as u64;
+                promoted = promoted.saturating_add(1);
+            }
+        }
+    }
+    promoted
+}
+
+fn bounded_wait_until_ms(deadline_ms: u64, watch_uaddr: Option<(u64, u32)>) -> bool {
+    let now = monotonic_now_ms();
+    if now >= deadline_ms {
+        return false;
+    }
+    let target_ms = deadline_ms.min(now.saturating_add(MAX_FUTEX_WAIT_MS));
+
+    // Before pit::init() arms hardware IRQ0 (e.g., boot selftests), pit::ticks() == 0;
+    // never execute sti+hlt when timer interrupts are not running.
+    if pit::ticks() == 0 {
+        task::yield_now();
+        if let Some((uaddr, expected)) = watch_uaddr {
+            if unsafe { read_volatile(uaddr as *const u32) } != expected {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    let was_preempt = task::preempt_stats().enabled;
+    let max_iters = (target_ms.saturating_sub(now) / 10)
+        .saturating_mul(4)
+        .saturating_add(16)
+        .min(128);
+    let mut iters = 0u64;
+    while monotonic_now_ms() < target_ms && iters < max_iters {
+        if let Some((uaddr, expected)) = watch_uaddr {
+            if unsafe { read_volatile(uaddr as *const u32) } != expected {
+                return true;
+            }
+        }
+        if was_preempt {
+            task::set_preempt_enabled(false);
+        }
+        cpu::sti_and_hlt();
+        cpu::cli();
+        if was_preempt {
+            task::set_preempt_enabled(true);
+        }
+        task::yield_now();
+        iters = iters.saturating_add(1);
+    }
+    if let Some((uaddr, expected)) = watch_uaddr {
+        if unsafe { read_volatile(uaddr as *const u32) } != expected {
+            return true;
+        }
+    }
+    false
+}
+
 fn find_next_runnable_thread_idx(rt: &UserRuntime) -> Option<usize> {
     let n = rt.threads.len();
     if n <= 1 {
@@ -4816,6 +5230,7 @@ fn switch_to_next_runnable_thread(
     save_ret: i64,
     new_state: UserThreadState,
 ) -> Option<i64> {
+    let _ = promote_expired_timed_futex_waiters(rt, monotonic_now_ms());
     let next_idx = find_next_runnable_thread_idx(rt)?;
     let cur_idx = rt.active_thread_idx;
     if cur_idx >= rt.threads.len() || cur_idx == next_idx {
@@ -4853,7 +5268,11 @@ fn maybe_cooperative_thread_yield(
     regs: &mut SyscallRegs,
     completed_ret: i64,
 ) -> i64 {
-    if rt.threads.len() <= 1 || find_next_runnable_thread_idx(rt).is_none() {
+    if rt.threads.len() <= 1 {
+        return completed_ret;
+    }
+    let _ = promote_expired_timed_futex_waiters(rt, monotonic_now_ms());
+    if find_next_runnable_thread_idx(rt).is_none() {
         return completed_ret;
     }
     rt.thread_syscall_budget = rt.thread_syscall_budget.saturating_add(1);
@@ -4880,7 +5299,7 @@ fn wake_futex_waiters(rt: &mut UserRuntime, uaddr: u64, max_wake: u32) -> u32 {
             break;
         }
         let idx = (cur + step) % n;
-        if rt.threads[idx].state == UserThreadState::BlockedFutex(uaddr) {
+        if rt.threads[idx].state.is_blocked_on_futex(uaddr) {
             rt.threads[idx].state = UserThreadState::Runnable;
             rt.threads[idx].regs.rax = 0;
             woken = woken.saturating_add(1);
@@ -4904,8 +5323,8 @@ fn handle_sys_futex(
     a6_val3: u64,
 ) -> i64 {
     use crate::user::futex::{
-        FUTEX_CMD_MASK, FUTEX_CMP_REQUEUE, FUTEX_REQUEUE, FUTEX_WAIT, FUTEX_WAIT_BITSET,
-        FUTEX_WAKE, FUTEX_WAKE_BITSET,
+        FUTEX_CLOCK_REALTIME, FUTEX_CMD_MASK, FUTEX_CMP_REQUEUE, FUTEX_REQUEUE, FUTEX_WAIT,
+        FUTEX_WAIT_BITSET, FUTEX_WAKE, FUTEX_WAKE_BITSET,
     };
 
     if uaddr == 0 || !verify_user_range(uaddr, 4, 4) {
@@ -4918,6 +5337,59 @@ fn handle_sys_futex(
     let cmd = op & FUTEX_CMD_MASK;
     match cmd {
         FUTEX_WAIT | FUTEX_WAIT_BITSET => {
+            let timed_spec: Option<(u64, u64)> = if a4_timeout_or_val2 != 0 {
+                if !verify_user_range(a4_timeout_or_val2, 16, 16) {
+                    return EFAULT;
+                }
+                let tv_sec = unsafe { core::ptr::read_unaligned(a4_timeout_or_val2 as *const i64) };
+                let tv_nsec =
+                    unsafe { core::ptr::read_unaligned((a4_timeout_or_val2 + 8) as *const i64) };
+                if tv_sec < 0 || tv_nsec < 0 || tv_nsec >= 1_000_000_000 {
+                    return EINVAL;
+                }
+                let start_ns = monotonic_now_ns();
+                let start_ms = start_ns / 1_000_000;
+                if cmd == FUTEX_WAIT_BITSET {
+                    let target_ns = (tv_sec as u64)
+                        .saturating_mul(1_000_000_000)
+                        .saturating_add(tv_nsec as u64);
+                    let clock_now_ns = if (op & FUTEX_CLOCK_REALTIME) != 0 {
+                        realtime_now_ns()
+                    } else {
+                        start_ns
+                    };
+                    let rel_ns = target_ns.saturating_sub(clock_now_ns);
+                    let wait_ms = rel_ns / 1_000_000;
+                    let dl_ms = if wait_ms == 0 && rel_ns == 0 {
+                        start_ms
+                    } else {
+                        start_ns
+                            .saturating_add(rel_ns)
+                            .saturating_add(999_999)
+                            / 1_000_000
+                    };
+                    Some((wait_ms, dl_ms))
+                } else {
+                    let wait_ms = (tv_sec as u64)
+                        .saturating_mul(1000)
+                        .saturating_add((tv_nsec as u64) / 1_000_000);
+                    let rel_ns = (tv_sec as u64)
+                        .saturating_mul(1_000_000_000)
+                        .saturating_add(tv_nsec as u64);
+                    let dl_ms = if wait_ms == 0 {
+                        start_ms
+                    } else {
+                        start_ns
+                            .saturating_add(rel_ns)
+                            .saturating_add(999_999)
+                            / 1_000_000
+                    };
+                    Some((wait_ms, dl_ms))
+                }
+            } else {
+                None
+            };
+
             let cur = unsafe { read_volatile(uaddr as *const u32) };
             if cur != val {
                 crate::user::futex::record_contention();
@@ -4926,7 +5398,36 @@ fn handle_sys_futex(
             let has_other_waiter = rt
                 .threads
                 .iter()
-                .any(|t| t.state == UserThreadState::BlockedFutex(uaddr));
+                .any(|t| t.state.is_blocked_on_futex(uaddr));
+
+            let _ = promote_expired_timed_futex_waiters(rt, monotonic_now_ms());
+
+            if let Some((wait_ms, deadline_ms)) = timed_spec {
+                if wait_ms > 0 && find_next_runnable_thread_idx(rt).is_some() {
+                    if let Some(next_rax) = switch_to_next_runnable_thread(
+                        rt,
+                        regs,
+                        0,
+                        UserThreadState::BlockedFutexTimed(uaddr, deadline_ms),
+                    ) {
+                        crate::user::futex::record_wait(has_other_waiter);
+                        return next_rax;
+                    }
+                }
+                crate::user::futex::record_wait(has_other_waiter);
+                if wait_ms == 0 {
+                    task::yield_now();
+                    if unsafe { read_volatile(uaddr as *const u32) } != val {
+                        return 0;
+                    }
+                    return ETIMEDOUT;
+                }
+                if bounded_wait_until_ms(deadline_ms, Some((uaddr, val))) {
+                    return 0;
+                }
+                return ETIMEDOUT;
+            }
+
             if let Some(next_rax) = switch_to_next_runnable_thread(
                 rt,
                 regs,
@@ -4938,11 +5439,7 @@ fn handle_sys_futex(
             }
             crate::user::futex::record_wait(has_other_waiter);
             task::yield_now();
-            if a4_timeout_or_val2 != 0 {
-                ETIMEDOUT
-            } else {
-                EAGAIN
-            }
+            EAGAIN
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => {
             if val == 0 {
@@ -4976,17 +5473,33 @@ fn handle_sys_futex(
             let mut requeued: u32 = 0;
             for step in 1..n {
                 let idx = (cur_idx + step) % n;
-                if rt.threads[idx].state == UserThreadState::BlockedFutex(uaddr) {
-                    if woken < val {
-                        rt.threads[idx].state = UserThreadState::Runnable;
-                        rt.threads[idx].regs.rax = 0;
-                        woken = woken.saturating_add(1);
-                    } else if requeued < requeue_limit {
-                        rt.threads[idx].state = UserThreadState::BlockedFutex(a5_uaddr2);
-                        requeued = requeued.saturating_add(1);
-                    } else {
-                        break;
+                match rt.threads[idx].state {
+                    UserThreadState::BlockedFutex(a) if a == uaddr => {
+                        if woken < val {
+                            rt.threads[idx].state = UserThreadState::Runnable;
+                            rt.threads[idx].regs.rax = 0;
+                            woken = woken.saturating_add(1);
+                        } else if requeued < requeue_limit {
+                            rt.threads[idx].state = UserThreadState::BlockedFutex(a5_uaddr2);
+                            requeued = requeued.saturating_add(1);
+                        } else {
+                            break;
+                        }
                     }
+                    UserThreadState::BlockedFutexTimed(a, dl) if a == uaddr => {
+                        if woken < val {
+                            rt.threads[idx].state = UserThreadState::Runnable;
+                            rt.threads[idx].regs.rax = 0;
+                            woken = woken.saturating_add(1);
+                        } else if requeued < requeue_limit {
+                            rt.threads[idx].state =
+                                UserThreadState::BlockedFutexTimed(a5_uaddr2, dl);
+                            requeued = requeued.saturating_add(1);
+                        } else {
+                            break;
+                        }
+                    }
+                    _ => {}
                 }
             }
             if woken > 0 {
@@ -5714,6 +6227,30 @@ fn handle_sys_exit_thread(rt: &mut UserRuntime, regs: &mut SyscallRegs, exit_cod
         switch_to_next_runnable_thread(rt, regs, exit_code, UserThreadState::Exited)
     {
         return next_rax;
+    }
+
+    // If another thread is parked in BlockedFutexTimed, wait for its earliest deadline and resume it
+    // instead of terminating the whole process prematurely.
+    let mut earliest_dl: Option<u64> = None;
+    for (idx, slot) in rt.threads.iter().enumerate() {
+        if idx == rt.active_thread_idx {
+            continue;
+        }
+        if let UserThreadState::BlockedFutexTimed(_, dl) = slot.state {
+            earliest_dl = Some(match earliest_dl {
+                Some(cur_min) => cur_min.min(dl),
+                None => dl,
+            });
+        }
+    }
+    if let Some(dl) = earliest_dl {
+        let _ = bounded_wait_until_ms(dl, None);
+        let _ = promote_expired_timed_futex_waiters(rt, monotonic_now_ms().max(dl));
+        if let Some(next_rax) =
+            switch_to_next_runnable_thread(rt, regs, exit_code, UserThreadState::Exited)
+        {
+            return next_rax;
+        }
     }
 
     if let Some(slot) = rt.threads.get_mut(rt.active_thread_idx) {
@@ -7868,6 +8405,8 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
             handle_sys_stat_at(rt, a1 as i32, a2, a3, (a4 & AT_SYMLINK_NOFOLLOW) != 0, a4)
         }
         SYS_POLL | SYS_PPOLL => handle_sys_poll(rt, a1, a2),
+        SYS_SELECT => handle_sys_select(rt, a1 as i32, a2, a3, a4, a5, false),
+        SYS_PSELECT6 => handle_sys_select(rt, a1 as i32, a2, a3, a4, a5, true),
         SYS_LSEEK => handle_sys_lseek(rt, a1, a2 as i64, a3),
         SYS_MMAP => handle_sys_mmap(rt, a1, a2, a3, a4, a5 as i64, a6),
         SYS_MPROTECT => handle_sys_mprotect(rt, a1, a2, a3),
@@ -8182,7 +8721,8 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
         }
         SYS_TKILL => handle_sys_tgkill(rt, regs, 0, a1 as i32, a2, false),
         SYS_TGKILL => handle_sys_tgkill(rt, regs, a1 as i32, a2 as i32, a3, true),
-        SYS_STATX | SYS_RSEQ => ENOSYS,
+        SYS_STATX => handle_sys_statx(rt, a1 as i32, a2, a3, a4 as u32, a5),
+        SYS_RSEQ => ENOSYS,
         other => {
             serial_println!("[wmos] user unhandled syscall={}", other);
             ENOSYS
@@ -8389,7 +8929,7 @@ pub fn abort_user_from_fault(code: i64) -> ! {
 }
 
 // ============================================================================
-// Wave 3 (v90.0.0) End-to-End Linux ABI Expansion Self-Test
+// Wave 3 (v91.0.0) End-to-End Linux ABI Expansion Self-Test
 // ============================================================================
 
 #[allow(dead_code)]
@@ -8454,7 +8994,7 @@ fn write_u_cstr(addr: u64, s: &[u8]) {
     }
 }
 
-/// Runs the Wave 3 (`v90.0.0`) Linux ABI expansion verification across `io_uring`,
+/// Runs the Wave 3 (`v91.0.0`) Linux ABI expansion verification across `io_uring`,
 /// `inotify`, `memfd_create` + file sealing + `AF_UNIX` `SCM_RIGHTS`, `AF_NETLINK`
 /// (`RTM_GETLINK` / `RTM_GETADDR`), `eventfd2` / `signalfd4` / `timerfd`, and `/proc/sys`.
 #[allow(dead_code)]
@@ -9532,7 +10072,7 @@ pub fn linux_abi_v80_selftest() -> bool {
     all_ok
 }
 
-/// Runs the WMOS `v90.0.0` GNU GCC Ring-3 Linux/POSIX ABI self-test verifying:
+/// Runs the WMOS `v91.0.0` GNU GCC Ring-3 Linux/POSIX ABI self-test verifying:
 /// unique FNV-1a `st_ino` hashing & `O_EXCL`, per-process `cwd` + `dirfd` path resolution,
 /// shared `Arc<PipeLock>` `O_CLOEXEC` EOF & `dup2`/`dup3` `stdio_redir`, `umask`,
 /// `/proc/self/exe` `readlink`/`readlinkat`, `statfs`, `getrusage`, `times`, and `prlimit64`.
@@ -9873,7 +10413,7 @@ pub fn posix_execve_gcc_abi_v87_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 5 (v90.0.0) Ring-3 POSIX Threads & Futex Cooperative Context Self-Test
+// Wave 5 (v91.0.0) Ring-3 POSIX Threads & Futex Cooperative Context Self-Test
 // ============================================================================
 
 #[allow(dead_code)]
@@ -10433,6 +10973,711 @@ pub fn posix_pthreads_futex_v89_selftest() -> bool {
             rr_regs_ok,
             futex_requeue_ok,
             cleartid_reclaim_ok
+        );
+    }
+    all_ok
+}
+
+/// Deterministic kernel boot self-test verifying `SYS_STATX (332)`, C++20 `<filesystem>` VFS ops
+/// (`mkdirat`/`getdents64`/`rename`/`unlinkat(AT_REMOVEDIR)`), timed `FUTEX_WAIT`/`FUTEX_WAIT_BITSET`
+/// (`BlockedFutexTimed` wake + auto-expire to `ETIMEDOUT`), pipe-aware `SYS_POLL`, and
+/// `SYS_SELECT (23)` / `SYS_PSELECT6 (270)` `fd_set` bitmask filtering.
+#[allow(dead_code)]
+pub fn posix_statx_fs_chrono_v91_selftest() -> bool {
+    use crate::user::futex::{
+        FUTEX_PRIVATE_FLAG, FUTEX_WAIT, FUTEX_WAIT_BITSET, FUTEX_WAKE,
+    };
+
+    let Ok(mut user_space) = UserAddressSpace::create_user_space() else {
+        return false;
+    };
+    const SCRATCH_BASE: u64 = 0x0000_0000_1100_0000;
+    for p in 0..6u64 {
+        if user_space
+            .ensure_user_page(SCRATCH_BASE + p * PAGE_SIZE, true)
+            .is_err()
+        {
+            return false;
+        }
+    }
+
+    const PATH_ROOT_VA: u64 = SCRATCH_BASE + 0x000;
+    const PATH_SUB_VA: u64 = SCRATCH_BASE + 0x060;
+    const PATH_ALPHA_VA: u64 = SCRATCH_BASE + 0x0C0;
+    const PATH_BETA_VA: u64 = SCRATCH_BASE + 0x120;
+    const PATH_GAMMA_VA: u64 = SCRATCH_BASE + 0x180;
+    const PATH_EMPTY_VA: u64 = SCRATCH_BASE + 0x1E0;
+    const DATA_VA: u64 = SCRATCH_BASE + 0x200;
+    const STATX_VA: u64 = SCRATCH_BASE + 0x300;
+    const DIRENT_VA: u64 = SCRATCH_BASE + 0x500;
+    const FUTEX_A: u64 = SCRATCH_BASE + 0x900;
+    const FUTEX_B: u64 = SCRATCH_BASE + 0x904;
+    const TS_VA: u64 = SCRATCH_BASE + 0x920;
+    const PIPE_FDS_VA: u64 = SCRATCH_BASE + 0x960;
+    const POLLFD_VA: u64 = SCRATCH_BASE + 0x980;
+    const RFDS_VA: u64 = SCRATCH_BASE + 0x9C0;
+    const WFDS_VA: u64 = SCRATCH_BASE + 0x9E0;
+    const EFDS_VA: u64 = SCRATCH_BASE + 0xA00;
+    const TV_VA: u64 = SCRATCH_BASE + 0xA20;
+    const TLS_0: u64 = SCRATCH_BASE + 0xB00;
+    const TLS_1: u64 = SCRATCH_BASE + 0xC00;
+    const TLS_2: u64 = SCRATCH_BASE + 0xD00;
+    const STACK_0: u64 = SCRATCH_BASE + 0x1F00;
+    const STACK_1: u64 = SCRATCH_BASE + 0x2F00;
+    const STACK_2: u64 = SCRATCH_BASE + 0x3F00;
+
+    let _ = fs::remove_tree("tmp/wmos_v91_st");
+
+    let cur_user = auth::current_user();
+    let mut rt = Box::new(UserRuntime::new_for_process(
+        9100,
+        1,
+        cur_user.uid,
+        cur_user.gid,
+        &mut user_space as *mut UserAddressSpace,
+        0x0000_0000_1300_0000,
+        &[],
+        false,
+    ));
+
+    let rflags: u64;
+    unsafe {
+        asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+    }
+    let saved_if = (rflags & 0x200) != 0;
+    cpu::cli();
+    let caller_cr3 = vmm::kernel_cr3();
+
+    let mut saved_fx = Box::new(crate::arch::cpu::Ring3FxSaveArea::default_user_state());
+    cpu::fxsave64_to(&mut saved_fx);
+    let prev_fs_base = unsafe { rdmsr(IA32_FS_BASE) };
+
+    let cr3_guard = unsafe {
+        let g = SelftestCr3Guard {
+            caller_cr3,
+            prev_runtime_ptr: USER_RUNTIME_PTR.load(Ordering::Acquire),
+            prev_policy: *ACTIVE_POLICY.0.get(),
+            prev_syscall_count: SYSCALL_COUNT.load(Ordering::Acquire),
+            saved_if,
+        };
+        *ACTIVE_POLICY.0.get() = SandboxPolicy::default_unrestricted();
+        SYSCALL_COUNT.store(0, Ordering::Release);
+        vmm::write_cr3(user_space.pml4_phys());
+        USER_RUNTIME_PTR.store(&mut *rt as *mut UserRuntime as usize, Ordering::Release);
+        g
+    };
+    let cpu_guard = ThreadSelftestCpuGuard {
+        prev_fs_base,
+        saved_fx,
+    };
+
+    let write_u_cstr = |dst: u64, s: &[u8]| unsafe {
+        copy_nonoverlapping(s.as_ptr(), dst as *mut u8, s.len());
+        *((dst + s.len() as u64) as *mut u8) = 0;
+    };
+
+    let mut regs = SyscallRegs::zeroed();
+    regs.rcx = 0x0040_2000;
+    regs.user_rsp = STACK_0;
+
+    // 1. SYS_STATX (332) 256-byte struct serialization + directory/rename/unlinkat(AT_REMOVEDIR)
+    write_u_cstr(PATH_ROOT_VA, b"/tmp/wmos_v91_st");
+    write_u_cstr(PATH_SUB_VA, b"/tmp/wmos_v91_st/sub");
+    write_u_cstr(PATH_ALPHA_VA, b"/tmp/wmos_v91_st/sub/alpha.txt");
+    write_u_cstr(PATH_BETA_VA, b"/tmp/wmos_v91_st/sub/beta.txt");
+    write_u_cstr(PATH_GAMMA_VA, b"/tmp/wmos_v91_st/sub/gamma.txt");
+    write_u_cstr(PATH_EMPTY_VA, b"");
+
+    let mk1 = dispatch_with_regs(
+        &mut regs,
+        SYS_MKDIRAT,
+        (AT_FDCWD as i64) as u64,
+        PATH_ROOT_VA,
+        0o755,
+        0,
+        0,
+        0,
+    );
+    let mk2 = dispatch_with_regs(
+        &mut regs,
+        SYS_MKDIRAT,
+        (AT_FDCWD as i64) as u64,
+        PATH_SUB_VA,
+        0o755,
+        0,
+        0,
+        0,
+    );
+
+    let alpha_data = b"wmos-cpp20-fs91\n";
+    let beta_data = b"0123456789abcdef0123456\n";
+    let fd_a = dispatch_with_regs(
+        &mut regs,
+        SYS_OPENAT,
+        (AT_FDCWD as i64) as u64,
+        PATH_ALPHA_VA,
+        O_WRONLY | O_CREAT | O_TRUNC,
+        0o644,
+        0,
+        0,
+    );
+    let mut write_ok = fd_a >= 3;
+    if fd_a >= 3 {
+        unsafe {
+            copy_nonoverlapping(alpha_data.as_ptr(), DATA_VA as *mut u8, alpha_data.len());
+        }
+        write_ok &= dispatch_with_regs(
+            &mut regs,
+            SYS_WRITE,
+            fd_a as u64,
+            DATA_VA,
+            alpha_data.len() as u64,
+            0,
+            0,
+            0,
+        ) == alpha_data.len() as i64;
+        let _ = dispatch_with_regs(&mut regs, SYS_CLOSE, fd_a as u64, 0, 0, 0, 0, 0);
+    }
+
+    let fd_b = dispatch_with_regs(
+        &mut regs,
+        SYS_OPENAT,
+        (AT_FDCWD as i64) as u64,
+        PATH_BETA_VA,
+        O_WRONLY | O_CREAT | O_TRUNC,
+        0o644,
+        0,
+        0,
+    );
+    write_ok &= fd_b >= 3;
+    if fd_b >= 3 {
+        unsafe {
+            copy_nonoverlapping(beta_data.as_ptr(), DATA_VA as *mut u8, beta_data.len());
+        }
+        write_ok &= dispatch_with_regs(
+            &mut regs,
+            SYS_WRITE,
+            fd_b as u64,
+            DATA_VA,
+            beta_data.len() as u64,
+            0,
+            0,
+            0,
+        ) == beta_data.len() as i64;
+        let _ = dispatch_with_regs(&mut regs, SYS_CLOSE, fd_b as u64, 0, 0, 0, 0, 0);
+    }
+
+    let stx_alpha_rc = dispatch_with_regs(
+        &mut regs,
+        SYS_STATX,
+        (AT_FDCWD as i64) as u64,
+        PATH_ALPHA_VA,
+        0,
+        STATX_BASIC_STATS as u64,
+        STATX_VA,
+        0,
+    );
+    let stx_alpha = unsafe { core::ptr::read_unaligned(STATX_VA as *const LinuxStatx) };
+
+    let stx_dir_rc = dispatch_with_regs(
+        &mut regs,
+        SYS_STATX,
+        (AT_FDCWD as i64) as u64,
+        PATH_SUB_VA,
+        0,
+        STATX_BASIC_STATS as u64,
+        STATX_VA,
+        0,
+    );
+    let stx_dir = unsafe { core::ptr::read_unaligned(STATX_VA as *const LinuxStatx) };
+
+    let fd_b_ro = dispatch_with_regs(
+        &mut regs,
+        SYS_OPENAT,
+        (AT_FDCWD as i64) as u64,
+        PATH_BETA_VA,
+        0,
+        0,
+        0,
+        0,
+    );
+    let stx_empty_rc = if fd_b_ro >= 3 {
+        let rc = dispatch_with_regs(
+            &mut regs,
+            SYS_STATX,
+            fd_b_ro as u64,
+            PATH_EMPTY_VA,
+            AT_EMPTY_PATH,
+            STATX_BASIC_STATS as u64,
+            STATX_VA,
+            0,
+        );
+        let _ = dispatch_with_regs(&mut regs, SYS_CLOSE, fd_b_ro as u64, 0, 0, 0, 0, 0);
+        rc
+    } else {
+        -1
+    };
+    let stx_beta = unsafe { core::ptr::read_unaligned(STATX_VA as *const LinuxStatx) };
+
+    let stx_bad_mask = dispatch_with_regs(
+        &mut regs,
+        SYS_STATX,
+        (AT_FDCWD as i64) as u64,
+        PATH_ALPHA_VA,
+        0,
+        STATX__RESERVED as u64,
+        STATX_VA,
+        0,
+    );
+
+    let dir_fd = dispatch_with_regs(
+        &mut regs,
+        SYS_OPENAT,
+        (AT_FDCWD as i64) as u64,
+        PATH_SUB_VA,
+        O_DIRECTORY,
+        0,
+        0,
+        0,
+    );
+    let mut reg_entries = 0usize;
+    let mut saw_dot = false;
+    let mut saw_dotdot = false;
+    let mut gd_eof_ok = false;
+    if dir_fd >= 3 {
+        let n = dispatch_with_regs(&mut regs, SYS_GETDENTS64, dir_fd as u64, DIRENT_VA, 1024, 0, 0, 0);
+        if n > 0 {
+            let mut off = 0usize;
+            while off + 19 < n as usize {
+                let p = (DIRENT_VA as usize + off) as *const u8;
+                let reclen = unsafe { core::ptr::read_unaligned(p.add(16) as *const u16) } as usize;
+                let dtype = unsafe { *p.add(18) };
+                if reclen < 20 || off + reclen > n as usize {
+                    break;
+                }
+                let mut name_len = 0usize;
+                while off + 19 + name_len < off + reclen && unsafe { *p.add(19 + name_len) } != 0 {
+                    name_len += 1;
+                }
+                let name_slice = unsafe { core::slice::from_raw_parts(p.add(19), name_len) };
+                if name_slice == b"." && dtype == 4 {
+                    saw_dot = true;
+                } else if name_slice == b".." && dtype == 4 {
+                    saw_dotdot = true;
+                } else if dtype == 8 {
+                    reg_entries += 1;
+                }
+                off += reclen;
+            }
+        }
+        gd_eof_ok =
+            dispatch_with_regs(&mut regs, SYS_GETDENTS64, dir_fd as u64, DIRENT_VA, 1024, 0, 0, 0)
+                == 0;
+        let _ = dispatch_with_regs(&mut regs, SYS_CLOSE, dir_fd as u64, 0, 0, 0, 0, 0);
+    }
+
+    let ren_rc = dispatch_with_regs(&mut regs, SYS_RENAME, PATH_BETA_VA, PATH_GAMMA_VA, 0, 0, 0, 0);
+    let stx_gamma_rc = dispatch_with_regs(
+        &mut regs,
+        SYS_STATX,
+        (AT_FDCWD as i64) as u64,
+        PATH_GAMMA_VA,
+        0,
+        STATX_BASIC_STATS as u64,
+        STATX_VA,
+        0,
+    );
+    let stx_beta_gone = dispatch_with_regs(
+        &mut regs,
+        SYS_STATX,
+        (AT_FDCWD as i64) as u64,
+        PATH_BETA_VA,
+        0,
+        STATX_BASIC_STATS as u64,
+        STATX_VA,
+        0,
+    );
+    let unlink_dir_eisdir = dispatch_with_regs(
+        &mut regs,
+        SYS_UNLINKAT,
+        (AT_FDCWD as i64) as u64,
+        PATH_SUB_VA,
+        0,
+        0,
+        0,
+        0,
+    );
+    let rmdir_nonempty = dispatch_with_regs(
+        &mut regs,
+        SYS_UNLINKAT,
+        (AT_FDCWD as i64) as u64,
+        PATH_SUB_VA,
+        AT_REMOVEDIR,
+        0,
+        0,
+        0,
+    );
+    let unl_a = dispatch_with_regs(
+        &mut regs,
+        SYS_UNLINKAT,
+        (AT_FDCWD as i64) as u64,
+        PATH_ALPHA_VA,
+        0,
+        0,
+        0,
+        0,
+    );
+    let unl_g = dispatch_with_regs(
+        &mut regs,
+        SYS_UNLINKAT,
+        (AT_FDCWD as i64) as u64,
+        PATH_GAMMA_VA,
+        0,
+        0,
+        0,
+        0,
+    );
+    let rmd_sub = dispatch_with_regs(
+        &mut regs,
+        SYS_UNLINKAT,
+        (AT_FDCWD as i64) as u64,
+        PATH_SUB_VA,
+        AT_REMOVEDIR,
+        0,
+        0,
+        0,
+    );
+    let rmd_root = dispatch_with_regs(
+        &mut regs,
+        SYS_UNLINKAT,
+        (AT_FDCWD as i64) as u64,
+        PATH_ROOT_VA,
+        AT_REMOVEDIR,
+        0,
+        0,
+        0,
+    );
+    let root_gone = dispatch_with_regs(
+        &mut regs,
+        SYS_STATX,
+        (AT_FDCWD as i64) as u64,
+        PATH_ROOT_VA,
+        0,
+        STATX_BASIC_STATS as u64,
+        STATX_VA,
+        0,
+    );
+
+    let statx_ok = mk1 == 0
+        && mk2 == 0
+        && write_ok
+        && stx_alpha_rc == 0
+        && (stx_alpha.stx_mask & STATX_BASIC_STATS) == STATX_BASIC_STATS
+        && stx_alpha.stx_blksize == 4096
+        && stx_alpha.stx_mode == 0o100644
+        && stx_alpha.stx_size == 16
+        && stx_alpha.stx_ino != 0
+        && stx_alpha.stx_blocks == 1
+        && stx_dir_rc == 0
+        && (stx_dir.stx_mode & 0o170000) == 0o040000
+        && stx_dir.stx_nlink == 2
+        && stx_empty_rc == 0
+        && stx_beta.stx_size == 24
+        && stx_beta.stx_ino != 0
+        && stx_bad_mask == EINVAL
+        && saw_dot
+        && saw_dotdot
+        && reg_entries == 2
+        && gd_eof_ok
+        && ren_rc == 0
+        && stx_gamma_rc == 0
+        && stx_beta_gone == ENOENT
+        && unlink_dir_eisdir == EISDIR
+        && rmdir_nonempty == ENOTEMPTY
+        && unl_a == 0
+        && unl_g == 0
+        && rmd_sub == 0
+        && rmd_root == 0
+        && root_gone == ENOENT;
+
+    // 2. BlockedFutexTimed(uaddr, deadline): wake-on-futex-wake AND auto-expire-to-ETIMEDOUT
+    let _ = dispatch_with_regs(&mut regs, SYS_ARCH_PRCTL, ARCH_SET_FS, TLS_0, 0, 0, 0, 0);
+    let t_flags = CLONE_VM | CLONE_THREAD | CLONE_SETTLS;
+    let tid1 = dispatch_with_regs(&mut regs, SYS_CLONE, t_flags, STACK_1, 0, 0, TLS_1, 0);
+    let tid2 = dispatch_with_regs(&mut regs, SYS_CLONE, t_flags, STACK_2, 0, 0, TLS_2, 0);
+
+    unsafe {
+        write_volatile(FUTEX_A as *mut u32, 42u32);
+        write_volatile(FUTEX_B as *mut u32, 7u32);
+        core::ptr::write_unaligned(TS_VA as *mut i64, -1);
+        core::ptr::write_unaligned((TS_VA + 8) as *mut i64, 0);
+    }
+    let bad_ts_rc = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_A,
+        FUTEX_WAIT | FUTEX_PRIVATE_FLAG,
+        42,
+        TS_VA,
+        0,
+        0,
+    );
+
+    // Relative 5s timeout -> T0 parks in BlockedFutexTimed(FUTEX_A, dl), T1 wakes T0 with rax=0
+    unsafe {
+        core::ptr::write_unaligned(TS_VA as *mut i64, 5);
+        core::ptr::write_unaligned((TS_VA + 8) as *mut i64, 0);
+    }
+    let _ = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_A,
+        FUTEX_WAIT | FUTEX_PRIVATE_FLAG,
+        42,
+        TS_VA,
+        0,
+        0,
+    );
+    let t0_timed_parked = rt.active_tid == tid1 as u32
+        && matches!(rt.threads[0].state, UserThreadState::BlockedFutexTimed(a, dl) if a == FUTEX_A && dl > monotonic_now_ms());
+    let wake_t0 = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_A,
+        FUTEX_WAKE | FUTEX_PRIVATE_FLAG,
+        1,
+        0,
+        0,
+        0,
+    );
+    let t0_woken_ok = wake_t0 == 1
+        && rt.threads[0].state == UserThreadState::Runnable
+        && rt.threads[0].regs.rax == 0;
+
+    // Absolute FUTEX_WAIT_BITSET -> T1 parks in BlockedFutexTimed(FUTEX_B, dl), then expires to ETIMEDOUT
+    let abs_future_ns = monotonic_now_ns().saturating_add(5_000_000_000);
+    unsafe {
+        core::ptr::write_unaligned(TS_VA as *mut i64, (abs_future_ns / 1_000_000_000) as i64);
+        core::ptr::write_unaligned((TS_VA + 8) as *mut i64, (abs_future_ns % 1_000_000_000) as i64);
+    }
+    let _ = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_B,
+        FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG,
+        7,
+        TS_VA,
+        0,
+        0xFFFF_FFFF,
+    );
+    let t1_timed_parked = rt.active_tid == tid2 as u32
+        && matches!(rt.threads[1].state, UserThreadState::BlockedFutexTimed(a, dl) if a == FUTEX_B && dl > monotonic_now_ms());
+
+    // Simulate deadline reached (now_ms >= deadline) and verify switch_to_next_runnable_thread promotes T1 with ETIMEDOUT
+    rt.threads[1].state = UserThreadState::BlockedFutexTimed(FUTEX_B, monotonic_now_ms());
+    let y_t2_to_t0 = dispatch_with_regs(&mut regs, SYS_SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+    let t1_promoted_etimedout = y_t2_to_t0 == 0
+        && rt.active_tid == 9100
+        && rt.threads[1].state == UserThreadState::Runnable
+        && rt.threads[1].regs.rax == ETIMEDOUT as u64;
+    let y_t0_to_t1 = dispatch_with_regs(&mut regs, SYS_SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+    let t1_resumed_etimedout = y_t0_to_t1 == ETIMEDOUT && rt.active_tid == tid1 as u32;
+
+    // Exit T1 and T2 cleanly back to T0, then verify solo zero-timeout returns ETIMEDOUT
+    let _ = dispatch_with_regs(&mut regs, SYS_EXIT, 0, 0, 0, 0, 0, 0);
+    let _ = dispatch_with_regs(&mut regs, SYS_EXIT, 0, 0, 0, 0, 0, 0);
+    unsafe {
+        core::ptr::write_unaligned(TS_VA as *mut i64, 0);
+        core::ptr::write_unaligned((TS_VA + 8) as *mut i64, 0);
+    }
+    let solo_to = dispatch_with_regs(
+        &mut regs,
+        SYS_FUTEX,
+        FUTEX_A,
+        FUTEX_WAIT | FUTEX_PRIVATE_FLAG,
+        42,
+        TS_VA,
+        0,
+        0,
+    );
+
+    let futex_timed_ok = tid1 == 9101
+        && tid2 == 9102
+        && bad_ts_rc == EINVAL
+        && t0_timed_parked
+        && t0_woken_ok
+        && t1_timed_parked
+        && t1_promoted_etimedout
+        && t1_resumed_etimedout
+        && rt.active_tid == 9100
+        && solo_to == ETIMEDOUT;
+
+    // 3. Pipe-aware SYS_POLL (POLLIN/POLLOUT/POLLHUP) + regular file + SYS_SELECT / SYS_PSELECT6
+    let p_rc = dispatch_with_regs(&mut regs, SYS_PIPE2, PIPE_FDS_VA, 0, 0, 0, 0, 0);
+    let rfd = unsafe { core::ptr::read_unaligned(PIPE_FDS_VA as *const i32) };
+    let wfd = unsafe { core::ptr::read_unaligned((PIPE_FDS_VA + 4) as *const i32) };
+    let mut poll_select_ok = p_rc == 0 && rfd >= 3 && wfd >= 3;
+
+    if poll_select_ok {
+        let nfds = (rfd.max(wfd) + 1) as u64;
+        unsafe {
+            // pollfd[0] = (rfd, POLLIN), pollfd[1] = (wfd, POLLOUT)
+            core::ptr::write_unaligned(POLLFD_VA as *mut i32, rfd);
+            core::ptr::write_unaligned((POLLFD_VA + 4) as *mut u16, POLLIN);
+            core::ptr::write_unaligned((POLLFD_VA + 6) as *mut u16, 0);
+            core::ptr::write_unaligned((POLLFD_VA + 8) as *mut i32, wfd);
+            core::ptr::write_unaligned((POLLFD_VA + 12) as *mut u16, POLLOUT);
+            core::ptr::write_unaligned((POLLFD_VA + 14) as *mut u16, 0);
+            core::ptr::write_unaligned(TV_VA as *mut i64, 0);
+            core::ptr::write_unaligned((TV_VA + 8) as *mut i64, 0);
+        }
+        let poll1 = dispatch_with_regs(&mut regs, SYS_POLL, POLLFD_VA, 2, 0, 0, 0, 0);
+        let r_rev1 = unsafe { core::ptr::read_unaligned((POLLFD_VA + 6) as *const u16) };
+        let w_rev1 = unsafe { core::ptr::read_unaligned((POLLFD_VA + 14) as *const u16) };
+
+        let rbit = 1u64 << (rfd as u32);
+        let wbit = 1u64 << (wfd as u32);
+        unsafe {
+            core::ptr::write_unaligned(RFDS_VA as *mut u64, rbit);
+            core::ptr::write_unaligned(WFDS_VA as *mut u64, wbit);
+            core::ptr::write_unaligned(EFDS_VA as *mut u64, rbit | wbit);
+        }
+        let sel1 = dispatch_with_regs(
+            &mut regs,
+            SYS_SELECT,
+            nfds,
+            RFDS_VA,
+            WFDS_VA,
+            EFDS_VA,
+            TV_VA,
+            0,
+        );
+        let sel1_r = unsafe { core::ptr::read_unaligned(RFDS_VA as *const u64) };
+        let sel1_w = unsafe { core::ptr::read_unaligned(WFDS_VA as *const u64) };
+        let sel1_e = unsafe { core::ptr::read_unaligned(EFDS_VA as *const u64) };
+
+        // Write 2 bytes to pipe -> both rfd (POLLIN) and wfd (POLLOUT) ready
+        unsafe {
+            copy_nonoverlapping(b"hi".as_ptr(), DATA_VA as *mut u8, 2);
+        }
+        let pw = dispatch_with_regs(&mut regs, SYS_WRITE, wfd as u64, DATA_VA, 2, 0, 0, 0);
+        let poll2 = dispatch_with_regs(&mut regs, SYS_POLL, POLLFD_VA, 2, 0, 0, 0, 0);
+        let r_rev2 = unsafe { core::ptr::read_unaligned((POLLFD_VA + 6) as *const u16) };
+        let w_rev2 = unsafe { core::ptr::read_unaligned((POLLFD_VA + 14) as *const u16) };
+
+        unsafe {
+            core::ptr::write_unaligned(RFDS_VA as *mut u64, rbit);
+            core::ptr::write_unaligned(WFDS_VA as *mut u64, wbit);
+        }
+        let psel2 = dispatch_with_regs(
+            &mut regs,
+            SYS_PSELECT6,
+            nfds,
+            RFDS_VA,
+            WFDS_VA,
+            0,
+            TV_VA,
+            0,
+        );
+        let psel2_r = unsafe { core::ptr::read_unaligned(RFDS_VA as *const u64) };
+        let psel2_w = unsafe { core::ptr::read_unaligned(WFDS_VA as *const u64) };
+
+        // Close write end and drain pipe -> POLLHUP on rfd, still readable in select
+        let _ = dispatch_with_regs(&mut regs, SYS_CLOSE, wfd as u64, 0, 0, 0, 0, 0);
+        let _ = dispatch_with_regs(&mut regs, SYS_READ, rfd as u64, DATA_VA, 8, 0, 0, 0);
+        let poll3 = dispatch_with_regs(&mut regs, SYS_POLL, POLLFD_VA, 1, 0, 0, 0, 0);
+        let r_rev3 = unsafe { core::ptr::read_unaligned((POLLFD_VA + 6) as *const u16) };
+
+        unsafe {
+            core::ptr::write_unaligned(RFDS_VA as *mut u64, rbit);
+        }
+        let sel3 = dispatch_with_regs(
+            &mut regs,
+            SYS_SELECT,
+            (rfd + 1) as u64,
+            RFDS_VA,
+            0,
+            0,
+            TV_VA,
+            0,
+        );
+        let sel3_r = unsafe { core::ptr::read_unaligned(RFDS_VA as *const u64) };
+
+        // Closed wfd in select must return EBADF
+        unsafe {
+            core::ptr::write_unaligned(WFDS_VA as *mut u64, wbit);
+        }
+        let sel_ebadf = dispatch_with_regs(&mut regs, SYS_SELECT, nfds, 0, WFDS_VA, 0, TV_VA, 0);
+        let _ = dispatch_with_regs(&mut regs, SYS_CLOSE, rfd as u64, 0, 0, 0, 0, 0);
+
+        // Regular file read-only Buffer must report POLLIN | POLLOUT
+        let _ = fs::write("tmp/wmos_v91_reg.txt", b"ok");
+        write_u_cstr(PATH_ALPHA_VA, b"/tmp/wmos_v91_reg.txt");
+        let reg_fd = dispatch_with_regs(
+            &mut regs,
+            SYS_OPENAT,
+            (AT_FDCWD as i64) as u64,
+            PATH_ALPHA_VA,
+            0,
+            0,
+            0,
+            0,
+        );
+        let reg_rev = if reg_fd >= 3 {
+            unsafe {
+                core::ptr::write_unaligned(POLLFD_VA as *mut i32, reg_fd as i32);
+                core::ptr::write_unaligned((POLLFD_VA + 4) as *mut u16, POLLIN | POLLOUT);
+                core::ptr::write_unaligned((POLLFD_VA + 6) as *mut u16, 0);
+            }
+            let _ = dispatch_with_regs(&mut regs, SYS_POLL, POLLFD_VA, 1, 0, 0, 0, 0);
+            let rev = unsafe { core::ptr::read_unaligned((POLLFD_VA + 6) as *const u16) };
+            let _ = dispatch_with_regs(&mut regs, SYS_CLOSE, reg_fd as u64, 0, 0, 0, 0, 0);
+            rev
+        } else {
+            0
+        };
+        let _ = fs::remove("tmp/wmos_v91_reg.txt");
+
+        poll_select_ok = poll1 == 1
+            && r_rev1 == 0
+            && w_rev1 == POLLOUT
+            && sel1 == 1
+            && sel1_r == 0
+            && sel1_w == wbit
+            && sel1_e == 0
+            && pw == 2
+            && poll2 == 2
+            && r_rev2 == POLLIN
+            && w_rev2 == POLLOUT
+            && psel2 == 2
+            && psel2_r == rbit
+            && psel2_w == wbit
+            && poll3 == 1
+            && r_rev3 == POLLHUP
+            && sel3 == 1
+            && sel3_r == rbit
+            && sel_ebadf == EBADF
+            && reg_rev == (POLLIN | POLLOUT);
+    }
+
+    let _ = rt.finish_and_take_stdout();
+    drop(cpu_guard);
+    drop(cr3_guard);
+    drop(rt);
+    drop(user_space);
+    let _ = fs::remove_tree("tmp/wmos_v91_st");
+
+    let all_ok = statx_ok && futex_timed_ok && poll_select_ok;
+    if all_ok {
+        serial_println!(
+            "[wmos] posix_statx_fs_chrono_v91 selftest ok statx=ok futex_timed=ok poll_select=ok"
+        );
+    } else {
+        serial_println!(
+            "[wmos] posix_statx_fs_chrono_v91 selftest fail statx={} futex_timed={} poll_select={}",
+            statx_ok,
+            futex_timed_ok,
+            poll_select_ok
         );
     }
     all_ok

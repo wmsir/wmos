@@ -104,7 +104,7 @@ pub fn render(fb: &mut Framebuffer, summary: &BootSummary) {
     );
 
     // Subtle frosted version badge
-    let ver_str = "v90.0.0";
+    let ver_str = "v91.0.0";
     let ver_tw = ttf::text_width_px(ver_str, 11);
     let ver_w = ver_tw + 16;
     let ver_x = 38 + title_w + 12;
@@ -843,9 +843,9 @@ fn resolve_signage_copy(snap: &fleet::FleetSignage, has_ttf: bool) -> (String, S
         || snap.body.trim().is_empty();
     if legacy_or_default {
         let title = if has_ttf {
-            String::from("WMOS 90 \u{2014} Commercial Spatial & Edge OS")
+            String::from("WMOS 91 \u{2014} Commercial Spatial & Edge OS")
         } else {
-            String::from("WMOS 90 - Commercial Spatial & Edge OS")
+            String::from("WMOS 91 - Commercial Spatial & Edge OS")
         };
         let body = String::from(
             "Unified macOS Sequoia, iPadOS 18 & iOS 18 continuity with zero-trust edge telemetry.",
@@ -1132,7 +1132,7 @@ fn wrap_text_px(text: &str, px_size: u16, max_w: usize, max_lines: usize) -> Vec
     lines
 }
 
-/// Self-test verifying `v90.0.0` Kiosk renders cleanly on an offscreen `1280x800` framebuffer
+/// Self-test verifying `v91.0.0` Kiosk renders cleanly on an offscreen `1280x800` framebuffer
 /// with rich visual variance and uniform frosted-glass luminance balance across all 4 left-column tiles.
 #[allow(dead_code)]
 pub fn kiosk_v73_selftest() -> bool {
@@ -1271,7 +1271,7 @@ fn measure_icon_region_signature(
     (hash, distinct.len(), max_l.saturating_sub(min_l))
 }
 
-/// Self-test verifying `v90.0.0` Kiosk hierarchical SF Symbol overhaul:
+/// Self-test verifying `v91.0.0` Kiosk hierarchical SF Symbol overhaul:
 /// confirms `kiosk_v73_selftest()` remains green and verifies crisp, distinct antialiased SF
 /// Symbols render in the header protection badge, `LOCAL TIME` card, all 4 left telemetry tiles,
 /// all 4 right capability badges, `COMMERCIAL GA` pill, and bottom 3-stat telemetry strip.

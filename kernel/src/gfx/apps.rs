@@ -6605,25 +6605,131 @@ struct FinderItem {
     size: usize,
 }
 
-const FINDER_SIDEBAR_W: usize = 96;
-const FINDER_CRUMB_H: usize = 20;
+const FINDER_SIDEBAR_W: usize = 114;
+const FINDER_SIDEBAR_ROW_H: usize = 18;
+const FINDER_SIDEBAR_ROW_STEP: usize = 19;
+const FINDER_CRUMB_H: usize = 22;
 const FINDER_COL_HDR_H: usize = 18;
 const FINDER_PREVIEW_H: usize = 44;
 const FINDER_STATUS_H: usize = 20;
 const FINDER_INSPECTOR_W: usize = 166;
-const FINDER_SIDEBAR_ITEMS: [(&str, &str); 11] = [
-    ("All Root", ""),
-    ("Desktop", "home/wmos/Desktop"),
-    ("Home", "home/wmos"),
-    ("Documents", "home/wmos/Documents"),
-    ("Pictures", "home/wmos/Pictures"),
-    ("Movies", "home/wmos/Movies"),
-    ("Downloads", "home/wmos/Downloads"),
-    ("Apps", "Applications"),
-    ("Disk", "disk"),
-    ("USB Drive", "usb"),
-    ("Trash", ".Trash"),
+
+#[derive(Clone, Copy)]
+struct FinderSidebarItem {
+    label: &'static str,
+    label_zh: &'static str,
+    target: &'static str,
+    symbol: icons::SfSymbolKind,
+    icon_color: Color,
+    is_location: bool,
+}
+
+#[derive(Clone, Copy)]
+struct FinderSidebarRow {
+    idx: usize,
+    y: usize,
+    item: FinderSidebarItem,
+}
+
+const FINDER_FAVORITES_ITEMS: [FinderSidebarItem; 7] = [
+    FinderSidebarItem {
+        label: "Recents",
+        label_zh: "最近项目",
+        target: "",
+        symbol: icons::SfSymbolKind::ClockDial,
+        icon_color: Color::rgb(0, 122, 255),
+        is_location: false,
+    },
+    FinderSidebarItem {
+        label: "Desktop",
+        label_zh: "桌面",
+        target: "home/wmos/Desktop",
+        symbol: icons::SfSymbolKind::AirPlay,
+        icon_color: Color::rgb(0, 122, 255),
+        is_location: false,
+    },
+    FinderSidebarItem {
+        label: "Documents",
+        label_zh: "文稿",
+        target: "home/wmos/Documents",
+        symbol: icons::SfSymbolKind::HomeOutline,
+        icon_color: Color::rgb(0, 122, 255),
+        is_location: false,
+    },
+    FinderSidebarItem {
+        label: "Downloads",
+        label_zh: "下载",
+        target: "home/wmos/Downloads",
+        symbol: icons::SfSymbolKind::Globe,
+        icon_color: Color::rgb(0, 122, 255),
+        is_location: false,
+    },
+    FinderSidebarItem {
+        label: "Pictures",
+        label_zh: "图片",
+        target: "home/wmos/Pictures",
+        symbol: icons::SfSymbolKind::Sparkles,
+        icon_color: Color::rgb(50, 173, 230),
+        is_location: false,
+    },
+    FinderSidebarItem {
+        label: "Music",
+        label_zh: "音乐",
+        target: "home/wmos/Music",
+        symbol: icons::SfSymbolKind::SpeakerWave,
+        icon_color: Color::rgb(255, 45, 85),
+        is_location: false,
+    },
+    FinderSidebarItem {
+        label: "Videos",
+        label_zh: "影片",
+        target: "home/wmos/Movies",
+        symbol: icons::SfSymbolKind::Sliders,
+        icon_color: Color::rgb(88, 86, 214),
+        is_location: false,
+    },
 ];
+
+const FINDER_LOC_DISK: FinderSidebarItem = FinderSidebarItem {
+    label: "Disk",
+    label_zh: "系统磁盘",
+    target: "disk",
+    symbol: icons::SfSymbolKind::CubeTransparent,
+    icon_color: Color::rgb(0, 122, 255),
+    is_location: true,
+};
+const FINDER_LOC_USB: FinderSidebarItem = FinderSidebarItem {
+    label: "USB",
+    label_zh: "USB 优盘",
+    target: "usb",
+    symbol: icons::SfSymbolKind::AntennaWaves,
+    icon_color: Color::rgb(52, 199, 89),
+    is_location: true,
+};
+const FINDER_LOC_GCC: FinderSidebarItem = FinderSidebarItem {
+    label: "/opt/gcc",
+    label_zh: "GCC 工具链",
+    target: "opt/gcc",
+    symbol: icons::SfSymbolKind::CpuChip,
+    icon_color: Color::rgb(255, 149, 0),
+    is_location: true,
+};
+const FINDER_LOC_EXT4: FinderSidebarItem = FinderSidebarItem {
+    label: "/ext4",
+    label_zh: "ext4 磁盘",
+    target: "ext4",
+    symbol: icons::SfSymbolKind::LockShield,
+    icon_color: Color::rgb(99, 102, 241),
+    is_location: true,
+};
+const FINDER_LOC_TRASH: FinderSidebarItem = FinderSidebarItem {
+    label: "Trash",
+    label_zh: "废纸篓",
+    target: ".Trash",
+    symbol: icons::SfSymbolKind::ArrowRefresh,
+    icon_color: Color::rgb(142, 142, 147),
+    is_location: true,
+};
 
 pub struct FilesApp {
     cwd: String,
@@ -6726,6 +6832,45 @@ impl FilesApp {
         ])
     }
 
+    /// Builds dynamic Finder sidebar rows (Favorites + Locations, including `/opt/gcc` and `/ext4`
+    /// when mounted) so rendering, hover tracking, and click hit-testing share exact coordinates.
+    fn sidebar_rows(sb_y: usize, status_y: usize) -> (usize, Vec<FinderSidebarRow>) {
+        let mut rows = Vec::with_capacity(12);
+        let mut cur_y = sb_y + 17;
+        let mut idx = 0usize;
+        for &item in &FINDER_FAVORITES_ITEMS {
+            if cur_y + FINDER_SIDEBAR_ROW_H > status_y {
+                return (cur_y, rows);
+            }
+            rows.push(FinderSidebarRow { idx, y: cur_y, item });
+            idx += 1;
+            cur_y += FINDER_SIDEBAR_ROW_STEP;
+        }
+        let loc_hdr_y = cur_y + 3;
+        cur_y = loc_hdr_y + 15;
+
+        let mut locs: Vec<FinderSidebarItem> = Vec::with_capacity(5);
+        locs.push(FINDER_LOC_DISK);
+        locs.push(FINDER_LOC_USB);
+        if fs::has_gcc_disk() {
+            locs.push(FINDER_LOC_GCC);
+        }
+        if fs::is_ext4_mounted() {
+            locs.push(FINDER_LOC_EXT4);
+        }
+        locs.push(FINDER_LOC_TRASH);
+
+        for item in locs {
+            if cur_y + FINDER_SIDEBAR_ROW_H > status_y {
+                break;
+            }
+            rows.push(FinderSidebarRow { idx, y: cur_y, item });
+            idx += 1;
+            cur_y += FINDER_SIDEBAR_ROW_STEP;
+        }
+        (loc_hdr_y, rows)
+    }
+
     fn item_type_label(item: &FinderItem) -> &'static str {
         if item.is_app {
             return "App Bundle";
@@ -6754,8 +6899,14 @@ impl FilesApp {
             "Executable"
         } else if low.ends_with(".cfg") || low.ends_with(".json") || low.ends_with(".toml") {
             "Config"
-        } else if low.ends_with(".rs") || low.ends_with(".sh") {
+        } else if low.ends_with(".h") || low.ends_with(".hpp") {
+            "C/C++ Header"
+        } else if low.ends_with(".c") || low.ends_with(".cpp") || low.ends_with(".rs") || low.ends_with(".sh") {
             "Source"
+        } else if item.full_path.starts_with("opt/gcc/") {
+            "GCC Toolchain"
+        } else if item.full_path.starts_with("ext4/") {
+            "ext4 File"
         } else if item.is_disk {
             "FAT32 File"
         } else {
@@ -6776,7 +6927,10 @@ impl FilesApp {
     }
 
     fn item_is_readonly(item: &FinderItem) -> bool {
-        is_disk_readonly_path(&item.full_path) || (item.is_disk && fs::is_disk_readonly())
+        is_disk_readonly_path(&item.full_path)
+            || item.full_path == "opt/gcc"
+            || item.full_path.starts_with("opt/gcc/")
+            || (item.is_disk && fs::is_disk_readonly())
     }
 
     fn list_area_width(&self, ew: usize) -> usize {
@@ -6850,7 +7004,12 @@ impl FilesApp {
     }
 
     fn create_new_folder(&mut self, enter_rename: bool) -> bool {
-        if self.cwd == "disk" || self.cwd == "usb" || self.cwd == ".Trash" {
+        if self.cwd == "disk"
+            || self.cwd == "usb"
+            || self.cwd == ".Trash"
+            || self.cwd == "opt/gcc"
+            || self.cwd.starts_with("opt/gcc/")
+        {
             return false;
         }
         loop {
@@ -7113,9 +7272,10 @@ impl FilesApp {
         };
         for (idx, (lbl, target)) in segs.into_iter().enumerate() {
             if idx > 0 {
-                cx += 12;
+                cx += 11;
             }
-            let sw = (ttf::text_width_px(&lbl, 11) + 10).clamp(24, 96);
+            let icon_pad = if idx == 0 { 16usize } else { 0usize };
+            let sw = (ttf::text_width_px(&lbl, 11) + 12 + icon_pad).clamp(28, 108);
             if cx + 16 >= limit {
                 break;
             }
@@ -7162,13 +7322,11 @@ impl FilesApp {
     pub fn update_hover(&mut self, win: &Window, mx: usize, my: usize) -> bool {
         let (ox, oy, _cw, _ch, ex, ew, crumb_y, ey, eh, _py, status_y) = Self::layout_rects(win);
         let sb_top = oy + TOOLBAR_H + 1;
-        let new_sb = if mx >= ox && mx < ox + FINDER_SIDEBAR_W && my >= sb_top + 18 && my < status_y {
-            let row = (my - (sb_top + 18)) / 20;
-            if row < FINDER_SIDEBAR_ITEMS.len() {
-                Some(row)
-            } else {
-                None
-            }
+        let new_sb = if mx >= ox && mx < ox + FINDER_SIDEBAR_W && my >= sb_top && my < status_y {
+            let (_, rows) = Self::sidebar_rows(sb_top, status_y);
+            rows.iter()
+                .find(|r| my >= r.y && my < r.y + FINDER_SIDEBAR_ROW_H)
+                .map(|r| r.idx)
         } else {
             None
         };
@@ -7597,6 +7755,65 @@ impl FilesApp {
                     size: entry.size,
                 });
             }
+        } else if self.cwd == "opt/gcc" || self.cwd.starts_with("opt/gcc/") {
+            let prefix = format!("{}/", self.cwd);
+            let mut seen_dirs: Vec<String> = Vec::new();
+            for entry in fs::list_gcc() {
+                if let Some(rest) = entry.name.strip_prefix(&prefix) {
+                    if let Some((seg, _)) = rest.split_once('/') {
+                        if !seg.is_empty() && !seen_dirs.iter().any(|d| d == seg) {
+                            seen_dirs.push(String::from(seg));
+                            self.all_entries.push(FinderItem {
+                                name: String::from(seg),
+                                full_path: format!("{}{}", prefix, seg),
+                                is_disk: true,
+                                is_dir: true,
+                                is_app: false,
+                                is_img: false,
+                                is_lnk: false,
+                                size: 0,
+                            });
+                        }
+                    } else if !rest.is_empty() {
+                        let is_img = wallpaper::is_image_path(rest);
+                        self.all_entries.push(FinderItem {
+                            name: String::from(rest),
+                            full_path: entry.name,
+                            is_disk: true,
+                            is_dir: false,
+                            is_app: false,
+                            is_img,
+                            is_lnk: false,
+                            size: entry.size,
+                        });
+                    }
+                }
+            }
+        } else if self.cwd == "ext4" || self.cwd.starts_with("ext4/") {
+            let rel = self
+                .cwd
+                .strip_prefix("ext4")
+                .unwrap_or("")
+                .trim_start_matches('/');
+            if let Ok(entries) = fs::ext4_list_dir(rel) {
+                for entry in entries {
+                    if entry.name == "." || entry.name == ".." {
+                        continue;
+                    }
+                    let full_path = format!("{}/{}", self.cwd, entry.name);
+                    let is_img = !entry.is_dir && wallpaper::is_image_path(&entry.name);
+                    self.all_entries.push(FinderItem {
+                        name: entry.name,
+                        full_path,
+                        is_disk: true,
+                        is_dir: entry.is_dir,
+                        is_app: false,
+                        is_img,
+                        is_lnk: false,
+                        size: entry.size,
+                    });
+                }
+            }
         } else if self.cwd == ".Trash" {
             for entry in fs::list_trash() {
                 let fp = format!(".Trash/{}", entry.name);
@@ -7622,6 +7839,29 @@ impl FilesApp {
                 self.all_entries.push(FinderItem {
                     name: String::from("disk"),
                     full_path: String::from("disk"),
+                    is_disk: true,
+                    is_dir: true,
+                    is_app: false,
+                    is_img: false,
+                    is_lnk: false,
+                    size: 0,
+                });
+                if fs::is_ext4_mounted() {
+                    self.all_entries.push(FinderItem {
+                        name: String::from("ext4"),
+                        full_path: String::from("ext4"),
+                        is_disk: true,
+                        is_dir: true,
+                        is_app: false,
+                        is_img: false,
+                        is_lnk: false,
+                        size: 0,
+                    });
+                }
+            } else if self.cwd == "opt" && fs::has_gcc_disk() {
+                self.all_entries.push(FinderItem {
+                    name: String::from("gcc"),
+                    full_path: String::from("opt/gcc"),
                     is_disk: true,
                     is_dir: true,
                     is_app: false,
@@ -7942,7 +8182,11 @@ impl FilesApp {
             }
             // [+New]
             if mx >= ox + 134 && mx < ox + 170 {
-                if self.cwd != "disk" && self.cwd != ".Trash" {
+                if self.cwd != "disk"
+                    && self.cwd != ".Trash"
+                    && self.cwd != "opt/gcc"
+                    && !self.cwd.starts_with("opt/gcc/")
+                {
                     loop {
                         let cand = if self.cwd.is_empty() {
                             format!("note_{}.txt", self.next_note_id)
@@ -8047,13 +8291,13 @@ impl FilesApp {
             return (false, None);
         }
 
-        // Left Sidebar hit test
+        // Left Sidebar hit test (Favorites + Locations, including dynamic /opt/gcc & /ext4)
         let sb_top = oy + TOOLBAR_H + 1;
-        if mx >= ox && mx < ox + FINDER_SIDEBAR_W && my >= sb_top + 18 && my < status_y {
-            let row = (my - (sb_top + 18)) / 20;
-            if row < FINDER_SIDEBAR_ITEMS.len() {
-                self.navigate_push(String::from(FINDER_SIDEBAR_ITEMS[row].1));
-                self.status = format!("{}", FINDER_SIDEBAR_ITEMS[row].0);
+        if mx >= ox && mx < ox + FINDER_SIDEBAR_W && my >= sb_top && my < status_y {
+            let (_, rows) = Self::sidebar_rows(sb_top, status_y);
+            if let Some(hit) = rows.iter().find(|r| my >= r.y && my < r.y + FINDER_SIDEBAR_ROW_H) {
+                self.navigate_push(String::from(hit.item.target));
+                self.status = String::from(hit.item.label);
                 return (true, None);
             }
         }
@@ -8308,54 +8552,187 @@ impl FilesApp {
             );
         }
 
-        // Sidebar
+        // macOS Sequoia Grouped Sidebar (Favorites + Locations with 14px SF Symbols & Pill Selection)
         let sb_y = oy + TOOLBAR_H + 1;
         let sb_h = status_y.saturating_sub(sb_y);
-        fb.fill_rect(ox, sb_y, FINDER_SIDEBAR_W, sb_h, pal.surface_alt);
+        let sb_bg = if is_light {
+            Color::rgb(236, 240, 248)
+        } else {
+            Color::rgb(24, 28, 38)
+        };
+        fb.fill_rect(ox, sb_y, FINDER_SIDEBAR_W, sb_h, sb_bg);
         fb.draw_vline(ox + FINDER_SIDEBAR_W, sb_y, sb_h, pal.win_border);
-        ttf::draw_str(fb, ox + 8, sb_y + 3, i18n::tr("Favorites", "常用位置"), 11, pal.text_muted, FINDER_SIDEBAR_W - 12);
-        const FINDER_SIDEBAR_ZH: [&str; FINDER_SIDEBAR_ITEMS.len()] = [
-            "根目录", "桌面", "个人主目录", "文稿", "图片壁纸", "影片视频", "下载", "应用程序", "系统磁盘", "USB 优盘", "废纸篓",
-        ];
-        for (i, &(label, target)) in FINDER_SIDEBAR_ITEMS.iter().enumerate() {
-            let iy = sb_y + 18 + i * 20;
-            if iy + 18 > status_y {
-                break;
-            }
-            let active = self.cwd == target;
-            let hovered = !active && self.hover_sidebar == Some(i);
+
+        ttf::draw_str(
+            fb,
+            ox + 10,
+            sb_y + 3,
+            i18n::tr("Favorites", "常用位置"),
+            10,
+            pal.text_muted,
+            FINDER_SIDEBAR_W.saturating_sub(14),
+        );
+        let (loc_hdr_y, sb_rows) = Self::sidebar_rows(sb_y, status_y);
+        if sb_rows.iter().any(|r| r.item.is_location) && loc_hdr_y + 12 < status_y {
+            fb.fill_rect_alpha(
+                ox + 10,
+                loc_hdr_y.saturating_sub(2),
+                FINDER_SIDEBAR_W.saturating_sub(20),
+                1,
+                if is_light { pal.win_border } else { color::WHITE },
+                if is_light { 120 } else { 24 },
+            );
+            ttf::draw_str(
+                fb,
+                ox + 10,
+                loc_hdr_y + 1,
+                i18n::tr("Locations", "位置"),
+                10,
+                pal.text_muted,
+                FINDER_SIDEBAR_W.saturating_sub(14),
+            );
+        }
+        let pill_x = ox + 5;
+        let pill_w = FINDER_SIDEBAR_W.saturating_sub(10);
+        for row in &sb_rows {
+            let iy = row.y;
+            let target = row.item.target;
+            let active = self.cwd == target
+                || (target == "opt/gcc" && self.cwd.starts_with("opt/gcc/"))
+                || (target == "ext4" && self.cwd.starts_with("ext4/"));
+            let hovered = !active && self.hover_sidebar == Some(row.idx);
             if active {
-                fb.fill_rounded_rect(ox + 4, iy, FINDER_SIDEBAR_W - 8, 18, 5, pal.accent);
+                let sel_col = if is_light {
+                    pal.accent
+                } else {
+                    pal.accent.blend(Color::rgb(60, 74, 104), 56)
+                };
+                fb.fill_rounded_rect_alpha(pill_x, iy, pill_w, FINDER_SIDEBAR_ROW_H, 6, sel_col, 224);
+                if pill_w > 12 {
+                    fb.fill_rect_alpha(
+                        pill_x + 6,
+                        iy + 1,
+                        pill_w - 12,
+                        1,
+                        color::WHITE,
+                        if is_light { 96 } else { 66 },
+                    );
+                }
+                fb.draw_rounded_rect_outline_alpha(
+                    pill_x,
+                    iy,
+                    pill_w,
+                    FINDER_SIDEBAR_ROW_H,
+                    6,
+                    color::WHITE,
+                    if is_light { 68 } else { 52 },
+                );
             } else if hovered {
-                fb.fill_rounded_rect(ox + 4, iy, FINDER_SIDEBAR_W - 8, 18, 5, hover_bg);
+                fb.fill_rounded_rect_alpha(
+                    pill_x,
+                    iy,
+                    pill_w,
+                    FINDER_SIDEBAR_ROW_H,
+                    6,
+                    if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+                    if is_light { 18 } else { 22 },
+                );
             }
+            let icon_col = if active { color::WHITE } else { row.item.icon_color };
+            icons::draw_sf_symbol(
+                fb,
+                pill_x + 5,
+                iy + FINDER_SIDEBAR_ROW_H.saturating_sub(14) / 2,
+                14,
+                row.item.symbol,
+                icon_col,
+            );
             let fg = if active { color::WHITE } else { pal.text_primary };
-            let shown_lbl = if i18n::is_zh() { FINDER_SIDEBAR_ZH[i] } else { label };
-            ttf::draw_str(fb, ox + 9, iy + 3, shown_lbl, 12, fg, FINDER_SIDEBAR_W - 16);
+            let shown_lbl = if i18n::is_zh() {
+                row.item.label_zh
+            } else {
+                row.item.label
+            };
+            ttf::draw_str(
+                fb,
+                pill_x + 23,
+                iy + 3,
+                shown_lbl,
+                11,
+                fg,
+                pill_w.saturating_sub(27),
+            );
         }
 
-        // Interactive Path Breadcrumb Bar
+        // Interactive Sequoia Path Breadcrumb Bar with Rounded Path Pills
         if ew >= 48 {
-            fb.fill_rounded_rect(ex, crumb_y, ew, FINDER_CRUMB_H, 5, crumb_bg);
-            fb.draw_rounded_rect_outline(ex, crumb_y, ew, FINDER_CRUMB_H, 5, pal.win_border);
+            fb.fill_rounded_rect(ex, crumb_y, ew, FINDER_CRUMB_H, 6, crumb_bg);
+            fb.draw_rounded_rect_outline(ex, crumb_y, ew, FINDER_CRUMB_H, 6, pal.win_border);
             let ranges = self.crumb_hit_ranges(ex, ew);
             let last_i = ranges.len().saturating_sub(1);
+            let root_sym = if self.cwd == "opt/gcc" || self.cwd.starts_with("opt/gcc/") {
+                icons::SfSymbolKind::CpuChip
+            } else if self.cwd == "ext4" || self.cwd.starts_with("ext4/") {
+                icons::SfSymbolKind::LockShield
+            } else if self.cwd == "disk" || self.cwd.starts_with("disk/") {
+                icons::SfSymbolKind::CubeTransparent
+            } else {
+                icons::SfSymbolKind::HomeOutline
+            };
+            let pill_h = FINDER_CRUMB_H.saturating_sub(4);
+            let pill_y = crumb_y + 2;
             for (i, (cx, cw_s, lbl, _)) in ranges.iter().enumerate() {
                 if i > 0 {
-                    fb.draw_str(cx.saturating_sub(10), crumb_y + 6, ">", pal.text_muted, None);
+                    fb.draw_str(cx.saturating_sub(9), crumb_y + 7, ">", pal.text_muted, None);
                 }
+                let is_last = i == last_i;
                 let is_hov = self.hover_crumb == Some(i);
-                if is_hov {
-                    fb.fill_rounded_rect(*cx, crumb_y + 2, *cw_s, FINDER_CRUMB_H - 4, 4, hover_bg);
+                if is_last {
+                    let act_col = if is_light {
+                        pal.accent
+                    } else {
+                        pal.accent.blend(Color::rgb(52, 66, 98), 48)
+                    };
+                    fb.fill_rounded_rect_alpha(*cx, pill_y, *cw_s, pill_h, 5, act_col, if is_light { 42 } else { 78 });
+                    if *cw_s > 10 {
+                        fb.fill_rect_alpha(*cx + 5, pill_y + 1, *cw_s - 10, 1, color::WHITE, if is_light { 92 } else { 52 });
+                    }
+                    fb.draw_rounded_rect_outline_alpha(*cx, pill_y, *cw_s, pill_h, 5, pal.accent, 152);
+                } else if is_hov {
+                    fb.fill_rounded_rect(*cx, pill_y, *cw_s, pill_h, 5, hover_bg);
+                    fb.draw_rounded_rect_outline_alpha(*cx, pill_y, *cw_s, pill_h, 5, pal.accent_bright, 140);
+                } else {
+                    fb.fill_rounded_rect_alpha(
+                        *cx,
+                        pill_y,
+                        *cw_s,
+                        pill_h,
+                        5,
+                        if is_light { color::WHITE } else { color::WHITE },
+                        if is_light { 132 } else { 18 },
+                    );
+                    fb.draw_rounded_rect_outline_alpha(*cx, pill_y, *cw_s, pill_h, 5, pal.win_border, 108);
                 }
-                let fg = if i == last_i {
-                    pal.text_primary
+                let fg = if is_last {
+                    if is_light { pal.accent.darken(28) } else { color::WHITE }
                 } else if is_hov {
                     pal.accent_bright
                 } else {
                     pal.text_muted
                 };
-                ttf::draw_str(fb, cx + 4, crumb_y + 4, lbl, 11, fg, cw_s.saturating_sub(8));
+                if i == 0 && *cw_s >= 24 {
+                    icons::draw_sf_symbol(
+                        fb,
+                        cx + 4,
+                        pill_y + pill_h.saturating_sub(12) / 2,
+                        12,
+                        root_sym,
+                        if is_last { pal.accent_bright } else { pal.text_muted },
+                    );
+                    ttf::draw_str(fb, cx + 19, pill_y + 3, lbl, 11, fg, cw_s.saturating_sub(23));
+                } else {
+                    ttf::draw_str(fb, cx + 6, pill_y + 3, lbl, 11, fg, cw_s.saturating_sub(10));
+                }
             }
             if let Some(pills) = Self::action_pill_rects(ex, ew, crumb_y) {
                 let has_sel_item = self.cwd != ".Trash" && self.selected.and_then(|i| self.entries.get(i)).is_some();
@@ -8610,6 +8987,10 @@ impl FilesApp {
                     ("LNK", pal.accent_bright)
                 } else if item.is_dir {
                     ("DIR", Color::rgb(208, 128, 16))
+                } else if item.full_path.starts_with("opt/gcc/") {
+                    ("GCC", Color::rgb(255, 149, 0))
+                } else if item.full_path.starts_with("ext4/") {
+                    ("EXT4", Color::rgb(99, 102, 241))
                 } else if item.is_disk {
                     ("DISK", pal.accent)
                 } else {
@@ -8890,7 +9271,7 @@ impl FilesApp {
             }
         }
 
-        // Bottom Status Bar (`N items · X KiB` + active filter pill)
+        // Bottom Status & Finder Path Pill Bar (`N items · X KiB` + breadcrumb path pills + status)
         fb.fill_rect(ox, status_y, cw, FINDER_STATUS_H, pal.title_inactive);
         fb.draw_hline(ox, status_y, cw, pal.win_border);
         let total_bytes: usize = self.entries.iter().map(|e| e.size).sum();
@@ -8900,7 +9281,64 @@ impl FilesApp {
         } else {
             format!("{} items · {} KiB", self.entries.len(), total_kib)
         };
-        ttf::draw_str(fb, ox + 10, status_y + 4, &summary, 11, pal.text_muted, cw.saturating_sub(130));
+        let sum_w = ttf::text_width_px(&summary, 11).min(cw.saturating_sub(130));
+        ttf::draw_str(fb, ox + 10, status_y + 4, &summary, 11, pal.text_muted, sum_w);
+
+        let right_reserve = if !self.filter_buf.is_empty() {
+            let pill = format!("Filter: /{}", self.filter_buf);
+            (ttf::text_width_px(&pill, 11) + 22).min(152)
+        } else if cw >= 240 {
+            (ttf::text_width_px(&self.status, 11) + 20).min(130)
+        } else {
+            10
+        };
+        let path_start = (ox + 18 + sum_w).max(ox + FINDER_SIDEBAR_W + 6);
+        let path_limit = (ox + cw).saturating_sub(right_reserve + 6);
+        if path_limit > path_start + 36 {
+            let f_segs = self.breadcrumb_segments();
+            let last_fi = f_segs.len().saturating_sub(1);
+            let mut fx = path_start;
+            for (fi, (flbl, _)) in f_segs.iter().enumerate() {
+                if fi > 0 {
+                    if fx + 10 >= path_limit {
+                        break;
+                    }
+                    fb.draw_str(fx + 1, status_y + 6, ">", pal.text_muted, None);
+                    fx += 9;
+                }
+                let fpw = (ttf::text_width_px(flbl, 10) + 10).clamp(22, 80);
+                if fx + fpw > path_limit {
+                    break;
+                }
+                let is_cur = fi == last_fi;
+                fb.fill_rounded_rect_alpha(
+                    fx,
+                    status_y + 3,
+                    fpw,
+                    14,
+                    4,
+                    if is_cur { pal.accent } else if is_light { color::WHITE } else { color::WHITE },
+                    if is_cur { if is_light { 36 } else { 64 } } else if is_light { 120 } else { 18 },
+                );
+                fb.draw_rounded_rect_outline_alpha(
+                    fx,
+                    status_y + 3,
+                    fpw,
+                    14,
+                    4,
+                    if is_cur { pal.accent } else { pal.win_border },
+                    if is_cur { 130 } else { 88 },
+                );
+                let ffg = if is_cur {
+                    if is_light { pal.accent.darken(24) } else { color::WHITE }
+                } else {
+                    pal.text_muted
+                };
+                ttf::draw_str(fb, fx + 5, status_y + 4, flbl, 10, ffg, fpw.saturating_sub(8));
+                fx += fpw + 2;
+            }
+        }
+
         if !self.filter_buf.is_empty() {
             let pill = format!("Filter: /{}", self.filter_buf);
             let pw_pill = (ttf::text_width_px(&pill, 11) + 12).min(140);
@@ -8908,7 +9346,7 @@ impl FilesApp {
             fb.fill_rounded_rect(px_pill, status_y + 3, pw_pill, 14, 7, pal.accent);
             ttf::draw_str(fb, px_pill + 6, status_y + 4, &pill, 11, color::WHITE, pw_pill.saturating_sub(10));
         } else if cw >= 240 {
-            let st_w = ttf::text_width_px(&self.status, 11).min(140);
+            let st_w = ttf::text_width_px(&self.status, 11).min(120);
             ttf::draw_str(
                 fb,
                 ox + cw.saturating_sub(st_w + 10),
@@ -12531,8 +12969,222 @@ const SETTINGS_GEN_TOOLS_H: usize = 28;
 const SETTINGS_GEN_ACCOUNTS_Y: usize = 270;
 const SETTINGS_GEN_ACCOUNTS_H: usize = 66;
 const SETTINGS_GEN_ABOUT_Y: usize = 344;
+const SETTINGS_GEN_V91_Y: usize = 418;
+const SETTINGS_GEN_V91_H: usize = 84;
 const SETTINGS_SND_MIXER_Y: usize = 148;
 const SETTINGS_SND_MIXER_H: usize = 30;
+const SETTINGS_SIDEBAR_W: usize = 140;
+const SETTINGS_SIDEBAR_ROW_Y0: usize = 40;
+const SETTINGS_SIDEBAR_ROW_H: usize = 26;
+const SETTINGS_SIDEBAR_ROW_STEP: usize = 30;
+const SETTINGS_TAB_COUNT: usize = 7;
+
+#[derive(Clone, Copy)]
+enum SettingsBadgeIcon {
+    Wifi,
+    Sf(icons::SfSymbolKind),
+}
+
+#[derive(Clone, Copy)]
+struct SettingsSidebarEntry {
+    label_en: &'static str,
+    label_zh: &'static str,
+    compact_en: &'static str,
+    compact_zh: &'static str,
+    badge_color: Color,
+    icon: SettingsBadgeIcon,
+}
+
+const SETTINGS_SIDEBAR_ENTRIES: [SettingsSidebarEntry; SETTINGS_TAB_COUNT] = [
+    SettingsSidebarEntry {
+        label_en: "Display",
+        label_zh: "显示壁纸",
+        compact_en: "Disp",
+        compact_zh: "显示",
+        badge_color: Color::rgb(50, 173, 230), // Cyan #32ADE6
+        icon: SettingsBadgeIcon::Sf(icons::SfSymbolKind::SunMax),
+    },
+    SettingsSidebarEntry {
+        label_en: "General",
+        label_zh: "通用存储",
+        compact_en: "Gen",
+        compact_zh: "通用",
+        badge_color: Color::rgb(99, 102, 241), // Slate/Indigo #6366F1
+        icon: SettingsBadgeIcon::Sf(icons::SfSymbolKind::CubeTransparent),
+    },
+    SettingsSidebarEntry {
+        label_en: "Sound",
+        label_zh: "声音音频",
+        compact_en: "Snd",
+        compact_zh: "声音",
+        badge_color: Color::rgb(255, 45, 85), // Rose Pink #FF2D55
+        icon: SettingsBadgeIcon::Sf(icons::SfSymbolKind::SpeakerWave),
+    },
+    SettingsSidebarEntry {
+        label_en: "Network",
+        label_zh: "网络硬件",
+        compact_en: "Net",
+        compact_zh: "网络",
+        badge_color: Color::rgb(0, 122, 255), // Apple Blue #007AFF
+        icon: SettingsBadgeIcon::Wifi,
+    },
+    SettingsSidebarEntry {
+        label_en: "Security",
+        label_zh: "隐私安全",
+        compact_en: "Sec",
+        compact_zh: "安全",
+        badge_color: Color::rgb(255, 149, 0), // Orange #FF9500
+        icon: SettingsBadgeIcon::Sf(icons::SfSymbolKind::LockShield),
+    },
+    SettingsSidebarEntry {
+        label_en: "Appearance",
+        label_zh: "外观主题",
+        compact_en: "Look",
+        compact_zh: "外观",
+        badge_color: Color::rgb(88, 86, 214), // Indigo #5856D6
+        icon: SettingsBadgeIcon::Sf(icons::SfSymbolKind::ContrastHalf),
+    },
+    SettingsSidebarEntry {
+        label_en: "System",
+        label_zh: "性能开发",
+        compact_en: "Sys",
+        compact_zh: "系统",
+        badge_color: Color::rgb(52, 199, 89), // Emerald #34C759
+        icon: SettingsBadgeIcon::Sf(icons::SfSymbolKind::CpuChip),
+    },
+];
+
+/// Renders an authentic macOS Sequoia `20x20` colored rounded-square (`r = 5`) SF Symbol badge
+/// with subtle `1px` top specular highlight and optical white glyph centering.
+fn draw_sequoia_settings_badge(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    base: Color,
+    icon: SettingsBadgeIcon,
+) {
+    fb.fill_rounded_gradient_v(x, y, 20, 20, 5, base.lighten(18), base.darken(14));
+    fb.fill_rect_alpha(x + 4, y + 1, 12, 1, color::WHITE, 134);
+    fb.draw_rounded_rect_outline_alpha(x, y, 20, 20, 5, color::WHITE, 56);
+    match icon {
+        SettingsBadgeIcon::Wifi => {
+            icons::draw_wifi_icon(fb, x + 3, y + 5, true, color::WHITE);
+        }
+        SettingsBadgeIcon::Sf(sym) => {
+            icons::draw_sf_symbol(fb, x + 3, y + 3, 14, sym, color::WHITE);
+        }
+    }
+}
+
+/// Renders the live v91 developer toolchain & storage capability 2x2 badge card inside General/About
+/// and System/Developer panes (`GNU GCC/G++ 13.3.0 C++20`, `POSIX pthreads/futex`, `4-Port AHCI`, `16 MiB ext4`).
+fn draw_v91_toolchain_storage_badges(
+    fb: &mut Framebuffer,
+    px: usize,
+    y: usize,
+    pw: usize,
+    card_bg: Color,
+    pal: ThemePalette,
+    is_light: bool,
+) {
+    fb.fill_rounded_rect(px, y, pw, SETTINGS_GEN_V91_H, 8, card_bg);
+    if pw > 16 {
+        fb.fill_rect_alpha(px + 8, y + 1, pw - 16, 1, color::WHITE, if is_light { 112 } else { 32 });
+    }
+    fb.draw_rounded_rect_outline(px, y, pw, SETTINGS_GEN_V91_H, 8, pal.win_border);
+
+    let gcc_ok = fs::has_gcc_disk();
+    let gcc_sub = if let Some(info) = fs::gcc_disk_info() {
+        format!("/opt/gcc ({} files · {})", info.file_count, info.bus.name())
+    } else {
+        String::from("C++20 /opt/gcc Ready")
+    };
+    let ahci_cnt = crate::drivers::block::list_disks()
+        .iter()
+        .filter(|d| d.bus.ahci_slot().is_some())
+        .count();
+    let ahci_sub = if ahci_cnt > 0 {
+        format!("{} Port(s) Active (ahci0-3)", ahci_cnt)
+    } else {
+        String::from("ahci / ahci1-3 Ready")
+    };
+    let ext4_ok = fs::is_ext4_mounted();
+    let ext4_sub = if let Some(info) = fs::ext4_info() {
+        let mib = ((info.blocks_count as u64).saturating_mul(info.block_size as u64)) / (1024 * 1024);
+        format!("/ext4 ({} MiB · JBD2)", mib.max(16))
+    } else {
+        String::from("Multi-Group Extent Ready")
+    };
+
+    let items: [(&str, &str, Color, icons::SfSymbolKind, bool); 4] = [
+        (
+            "GNU GCC/G++ 13.3.0 C++20",
+            gcc_sub.as_str(),
+            Color::rgb(255, 149, 0),
+            icons::SfSymbolKind::CpuChip,
+            gcc_ok,
+        ),
+        (
+            "POSIX pthreads/futex",
+            "Kernel SMP Mutex & TLS",
+            Color::rgb(88, 86, 214),
+            icons::SfSymbolKind::Sliders,
+            true,
+        ),
+        (
+            "4-Port AHCI",
+            ahci_sub.as_str(),
+            Color::rgb(14, 165, 233),
+            icons::SfSymbolKind::CubeTransparent,
+            ahci_cnt > 0,
+        ),
+        (
+            "16 MiB ext4",
+            ext4_sub.as_str(),
+            Color::rgb(52, 199, 89),
+            icons::SfSymbolKind::LockShield,
+            ext4_ok,
+        ),
+    ];
+
+    let pad = 7usize;
+    let gap_x = 7usize;
+    let gap_y = 6usize;
+    let cell_w = pw.saturating_sub(pad * 2 + gap_x) / 2;
+    let cell_h = 32usize;
+    for (idx, &(title, sub, tint, sym, live)) in items.iter().enumerate() {
+        let col = idx & 1;
+        let row = (idx >> 1) & 1;
+        let cx = px + pad + col * (cell_w + gap_x);
+        let cy = y + 7 + row * (cell_h + gap_y);
+        if cell_w < 44 {
+            continue;
+        }
+        fb.fill_rounded_rect_alpha(
+            cx,
+            cy,
+            cell_w,
+            cell_h,
+            6,
+            tint,
+            if is_light { 24 } else { 34 },
+        );
+        fb.draw_rounded_rect_outline_alpha(cx, cy, cell_w, cell_h, 6, tint, if live { 142 } else { 88 });
+        draw_sequoia_settings_badge(fb, cx + 5, cy + 6, tint, SettingsBadgeIcon::Sf(sym));
+        let text_x = cx + 29;
+        let text_w = cell_w.saturating_sub(34);
+        ttf::draw_str(fb, text_x, cy + 5, title, 10, pal.text_primary, text_w);
+        ttf::draw_str(
+            fb,
+            text_x,
+            cy + 18,
+            sub,
+            9,
+            if live { pal.accent_bright } else { pal.text_muted },
+            text_w,
+        );
+    }
+}
 
 /// Adaptive Apple System Settings (Sidebar + Search + Grouped Inset Cards + Segmented Storage + Scrolling).
 pub struct SettingsApp {
@@ -12580,11 +13232,13 @@ impl SettingsApp {
 
     fn tab_keywords(tab: u8) -> &'static str {
         match tab {
-            0 => "display appearance theme wallpaper gallery preview night shift warm focus dnd do not disturb dark light ocean amber brightness ui macos ipad ios form factor fit hot corner corners",
-            1 => "general about storage language locale english chinese touch virtual keyboard vkb continuity handoff ramfs disk utility time machine backup backups accounts users user",
+            0 => "display hidpi wallpaper gallery preview night shift warm focus dnd do not disturb brightness hot corner corners resolution",
+            1 => "general about storage language locale english chinese touch virtual keyboard vkb continuity handoff ramfs disk utility time machine backup backups accounts users user gcc toolchain ext4 ahci pthreads futex",
             2 => "sound audio volume mute chime brightness display hda ac97 mixer output devices",
-            3 => "hardware network hostname dns dhcp renew microvm ram http cpu usb nic disk installer",
-            _ => "update software ota slot confirm rollback crash dump recovery health",
+            3 => "hardware network wifi wi-fi hostname dns dhcp renew microvm ram http cpu usb nic disk installer",
+            4 => "privacy security update software ota slot confirm rollback crash dump recovery health ed25519",
+            5 => "appearance theme dark light ocean amber wallpaper macos ipad ios form factor fit night shift focus",
+            _ => "power battery system cpu smp developer toolchain gcc g++ c++20 pthreads futex ahci ext4 performance",
         }
     }
 
@@ -12599,10 +13253,12 @@ impl SettingsApp {
     fn tab_content_height(tab: u8) -> usize {
         match tab {
             0 => 582,
-            1 => 420,
+            1 => 512,
             2 => 192,
             3 => 316,
-            _ => 272,
+            4 => 272,
+            5 => 246,
+            _ => 296,
         }
     }
 
@@ -12762,7 +13418,7 @@ impl SettingsApp {
 
     fn sync_tab_to_search(&mut self) {
         if !Self::tab_matches_search(self.tab, &self.search_query) {
-            for t in 0..5u8 {
+            for t in 0..(SETTINGS_TAB_COUNT as u8) {
                 if Self::tab_matches_search(t, &self.search_query) {
                     self.tab = t;
                     self.scroll_y = 0;
@@ -13070,7 +13726,7 @@ impl SettingsApp {
         let cw = win.w.saturating_sub(BORDER_W * 2);
         let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
         let use_sidebar = cw >= 460;
-        let side_w = if use_sidebar { 132usize } else { 0usize };
+        let side_w = if use_sidebar { SETTINGS_SIDEBAR_W } else { 0usize };
         let px = ox + side_w + 12;
         let py = oy + if use_sidebar { 10 } else { 36 };
         let pw = cw.saturating_sub(side_w + 28);
@@ -13095,8 +13751,13 @@ impl SettingsApp {
         }
 
         // Sidebar Search Box hit test
-        if use_sidebar && mx >= ox + 8 && mx < ox + 124 && my >= oy + 10 && my < oy + 32 {
-            if !self.search_query.is_empty() && mx >= ox + 108 {
+        if use_sidebar
+            && mx >= ox + 8
+            && mx < ox + SETTINGS_SIDEBAR_W.saturating_sub(8)
+            && my >= oy + 10
+            && my < oy + 32
+        {
+            if !self.search_query.is_empty() && mx >= ox + SETTINGS_SIDEBAR_W.saturating_sub(24) {
                 self.search_query.clear();
                 self.edit_focus = SettingsEditFocus::None;
             } else {
@@ -13105,10 +13766,16 @@ impl SettingsApp {
             return Some(SettingsAction::Redraw);
         }
 
-        // Category navigation (Left Sidebar or Top Tab Strip)
+        // Category navigation (Left Sidebar with 7 Sequoia Rows or Top Tab Strip)
         if use_sidebar {
-            if mx >= ox + 8 && mx < ox + 124 && my >= oy + 40 && my < oy + 40 + 5 * 32 {
-                let idx = ((my - (oy + 40)) / 32).min(4) as u8;
+            let max_y = oy + SETTINGS_SIDEBAR_ROW_Y0 + SETTINGS_TAB_COUNT * SETTINGS_SIDEBAR_ROW_STEP;
+            if mx >= ox + 8
+                && mx < ox + SETTINGS_SIDEBAR_W.saturating_sub(8)
+                && my >= oy + SETTINGS_SIDEBAR_ROW_Y0
+                && my < max_y
+            {
+                let idx = ((my - (oy + SETTINGS_SIDEBAR_ROW_Y0)) / SETTINGS_SIDEBAR_ROW_STEP)
+                    .min(SETTINGS_TAB_COUNT - 1) as u8;
                 self.edit_focus = SettingsEditFocus::None;
                 if self.tab != idx {
                     self.tab = idx;
@@ -13118,8 +13785,8 @@ impl SettingsApp {
                 return None;
             }
         } else if my >= oy + 6 && my < oy + 28 && mx >= ox + 8 && mx < ox + cw - 8 {
-            let tw = (cw.saturating_sub(16) / 5).max(1);
-            let idx = ((mx - (ox + 8)) / tw).min(4) as u8;
+            let tw = (cw.saturating_sub(16) / SETTINGS_TAB_COUNT).max(1);
+            let idx = ((mx - (ox + 8)) / tw).min(SETTINGS_TAB_COUNT - 1) as u8;
             self.edit_focus = SettingsEditFocus::None;
             if self.tab != idx {
                 self.tab = idx;
@@ -13329,8 +13996,8 @@ impl SettingsApp {
                     }
                 }
             }
-            _ => {
-                // Tab 4: Software Update (A/B OTA Preflight + Slot Controls) & Crash Recovery
+            4 => {
+                // Tab 4: Privacy, Security & Software Update (A/B OTA Preflight + Slot Controls + Crash Recovery)
                 let ota_card_y = 20usize;
                 let ota_btn_y = ota_card_y + 82;
                 let ota_btn_gap = 8usize;
@@ -13361,6 +14028,55 @@ impl SettingsApp {
                         self.health_notice = Some(String::from("No crash dump remained to clear"));
                     }
                     return Some(SettingsAction::Redraw);
+                }
+            }
+            5 => {
+                // Tab 5: Appearance & Theme Quick Controls
+                let th_gap = 6usize;
+                let th_w = (pw.saturating_sub(th_gap * 4) / 5).clamp(48, 82);
+                if ly >= 44 && ly < 70 {
+                    let themes = [Theme::Dark, Theme::Light, Theme::Ocean, Theme::Amber];
+                    for (idx, &th) in themes.iter().enumerate() {
+                        let x0 = px + idx * (th_w + th_gap);
+                        if mx >= x0 && mx < x0 + th_w {
+                            return Some(SettingsAction::SetTheme(th));
+                        }
+                    }
+                    let auto_x = px + 4 * (th_w + th_gap);
+                    if mx >= auto_x && mx < px + pw {
+                        return Some(SettingsAction::AutoDetectUi);
+                    }
+                }
+                let ui_gap = 5usize;
+                let ui_pill_w = (pw.saturating_sub(ui_gap * 5) / UiPluginId::ALL.len()).clamp(42, 68);
+                if ly >= 96 && ly < 120 {
+                    for (idx, &plugin_id) in UiPluginId::ALL.iter().enumerate() {
+                        let x0 = px + idx * (ui_pill_w + ui_gap);
+                        if mx >= x0 && mx < x0 + ui_pill_w {
+                            return Some(SettingsAction::SetUiPlugin(plugin_id));
+                        }
+                    }
+                }
+                if ly >= 134 && ly < 164 {
+                    self.night_shift_on = !self.night_shift_on;
+                    return Some(SettingsAction::ToggleNightShift);
+                }
+                if ly >= 170 && ly < 200 {
+                    self.focus_dnd_on = !self.focus_dnd_on;
+                    return Some(SettingsAction::ToggleFocusDnd);
+                }
+            }
+            _ => {
+                // Tab 6: Power, System & Developer Toolchain
+                if ly >= 250 && ly < 278 {
+                    let gap = 8usize;
+                    let left_w = pw.saturating_sub(gap) / 2;
+                    if mx >= px && mx < px + left_w {
+                        return Some(SettingsAction::OpenDiskUtility);
+                    }
+                    if mx >= px + left_w + gap && mx < px + pw {
+                        return Some(SettingsAction::OpenTimeMachine);
+                    }
                 }
             }
         }
@@ -13401,65 +14117,103 @@ impl SettingsApp {
 
         fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
 
-        let nav_labels = [
-            i18n::tr("Display", "外观形态"),
-            i18n::tr("General", "通用存储"),
-            i18n::tr("Sound", "声音显示"),
-            i18n::tr("Network", "硬件网络"),
-            i18n::tr("Update", "系统更新"),
-        ];
-
         if use_sidebar {
-            fb.fill_rect(ox, oy, 132, ch, side_bg);
-            fb.fill_rect(ox + 132, oy, 1, ch, pal.win_border);
+            let row_w = SETTINGS_SIDEBAR_W.saturating_sub(16);
+            fb.fill_rect(ox, oy, SETTINGS_SIDEBAR_W, ch, side_bg);
+            fb.fill_rect(ox + SETTINGS_SIDEBAR_W, oy, 1, ch, pal.win_border);
 
             // Sidebar Search Box
             let s_focused = self.edit_focus == SettingsEditFocus::Search;
-            fb.fill_rounded_rect(ox + 8, oy + 10, 116, 22, 7, field_bg);
+            fb.fill_rounded_rect(ox + 8, oy + 10, row_w, 22, 7, field_bg);
             fb.draw_rounded_rect_outline(
                 ox + 8,
                 oy + 10,
-                116,
+                row_w,
                 22,
                 7,
                 if s_focused { pal.accent } else { pal.win_border },
             );
             if s_focused {
-                fb.draw_focus_ring_aa(ox + 8, oy + 10, 116, 22, 7, pal.accent);
+                fb.draw_focus_ring_aa(ox + 8, oy + 10, row_w, 22, 7, pal.accent);
             }
             icons::draw_search_icon(fb, ox + 13, oy + 15, pal.text_muted);
             if self.search_query.is_empty() && !s_focused {
-                ttf::draw_str(fb, ox + 28, oy + 15, i18n::tr("Search", "搜索"), 11, pal.text_muted, 88);
+                ttf::draw_str(
+                    fb,
+                    ox + 28,
+                    oy + 15,
+                    i18n::tr("Search", "搜索"),
+                    11,
+                    pal.text_muted,
+                    row_w.saturating_sub(24),
+                );
             } else {
                 let s_disp = if s_focused {
                     format!("{}_", self.search_query)
                 } else {
                     self.search_query.clone()
                 };
-                ttf::draw_str(fb, ox + 28, oy + 15, &s_disp, 11, pal.text_primary, 78);
+                ttf::draw_str(
+                    fb,
+                    ox + 28,
+                    oy + 15,
+                    &s_disp,
+                    11,
+                    pal.text_primary,
+                    row_w.saturating_sub(36),
+                );
                 if !self.search_query.is_empty() {
-                    fb.draw_str(ox + 112, oy + 17, "x", pal.text_muted, None);
+                    fb.draw_str(ox + SETTINGS_SIDEBAR_W.saturating_sub(20), oy + 17, "x", pal.text_muted, None);
                 }
             }
 
-            for (i, &lbl) in nav_labels.iter().enumerate() {
-                let ry = oy + 40 + i * 32;
+            // macOS Sequoia Settings Sidebar Rows with Authentic 20x20 Colored Rounded-Square SF Badges
+            for (i, entry) in SETTINGS_SIDEBAR_ENTRIES.iter().enumerate() {
+                let ry = oy + SETTINGS_SIDEBAR_ROW_Y0 + i * SETTINGS_SIDEBAR_ROW_STEP;
+                if ry + SETTINGS_SIDEBAR_ROW_H + 24 > oy + ch {
+                    break;
+                }
                 let sel = self.tab as usize == i;
                 let matched = Self::tab_matches_search(i as u8, &self.search_query);
-                let hov = !sel && self.is_hovered(ox + 8, ry, 116, 26);
+                let hov = !sel && self.is_hovered(ox + 8, ry, row_w, SETTINGS_SIDEBAR_ROW_H);
                 if sel {
-                    fb.fill_rounded_rect(ox + 8, ry, 116, 26, 7, pal.accent);
+                    let sel_bg = if is_light {
+                        pal.accent
+                    } else {
+                        pal.accent.blend(Color::rgb(56, 70, 100), 48)
+                    };
+                    fb.fill_rounded_rect_alpha(ox + 8, ry, row_w, SETTINGS_SIDEBAR_ROW_H, 6, sel_bg, 232);
+                    if row_w > 12 {
+                        fb.fill_rect_alpha(
+                            ox + 14,
+                            ry + 1,
+                            row_w - 12,
+                            1,
+                            color::WHITE,
+                            if is_light { 92 } else { 62 },
+                        );
+                    }
+                    fb.draw_rounded_rect_outline_alpha(
+                        ox + 8,
+                        ry,
+                        row_w,
+                        SETTINGS_SIDEBAR_ROW_H,
+                        6,
+                        color::WHITE,
+                        56,
+                    );
                 } else if hov {
                     fb.fill_rounded_rect_alpha(
                         ox + 8,
                         ry,
-                        116,
-                        26,
-                        7,
+                        row_w,
+                        SETTINGS_SIDEBAR_ROW_H,
+                        6,
                         if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
                         if is_light { 18 } else { 22 },
                     );
                 }
+                draw_sequoia_settings_badge(fb, ox + 11, ry + 3, entry.badge_color, entry.icon);
                 let fg = if sel {
                     color::WHITE
                 } else if matched {
@@ -13467,26 +14221,20 @@ impl SettingsApp {
                 } else {
                     pal.text_muted
                 };
-                ttf::draw_str(fb, ox + 18, ry + 6, lbl, 12, fg, 98);
+                let lbl = if i18n::is_zh() { entry.label_zh } else { entry.label_en };
+                ttf::draw_str(fb, ox + 36, ry + 6, lbl, 12, fg, row_w.saturating_sub(32));
             }
             fb.draw_str_clipped(
                 ox + 14,
                 oy + ch.saturating_sub(22),
-                110,
-                "WMOS v90.0.0",
+                SETTINGS_SIDEBAR_W.saturating_sub(20),
+                "WMOS v91.0.0",
                 pal.text_muted,
                 None,
             );
         } else {
-            let tw = (cw.saturating_sub(16) / 5).max(1);
-            let compact_labels = [
-                i18n::tr("Disp", "外观"),
-                i18n::tr("Gen", "通用"),
-                i18n::tr("Sound", "声音"),
-                i18n::tr("Net", "网络"),
-                i18n::tr("OTA", "更新"),
-            ];
-            for (i, &lbl) in compact_labels.iter().enumerate() {
+            let tw = (cw.saturating_sub(16) / SETTINGS_TAB_COUNT).max(1);
+            for (i, entry) in SETTINGS_SIDEBAR_ENTRIES.iter().enumerate() {
                 let tx = ox + 8 + i * tw;
                 let sel = self.tab as usize == i;
                 let hov = !sel && self.is_hovered(tx + 2, oy + 6, tw.saturating_sub(4), 22);
@@ -13498,6 +14246,7 @@ impl SettingsApp {
                     6,
                     if sel { pal.accent } else if hov { pal.surface_alt.lighten(18) } else { pal.surface_alt },
                 );
+                let lbl = if i18n::is_zh() { entry.compact_zh } else { entry.compact_en };
                 draw_ttf_centered(
                     fb,
                     tx + 2,
@@ -13505,7 +14254,7 @@ impl SettingsApp {
                     tw.saturating_sub(4),
                     22,
                     lbl,
-                    11,
+                    10,
                     if sel { color::WHITE } else { pal.text_primary },
                 );
             }
@@ -14439,7 +15188,7 @@ impl SettingsApp {
                     fb.fill_rounded_rect(px, about_y, pw, 66, 8, card_bg);
                     fb.draw_rounded_rect_outline(px, about_y, pw, 66, 8, pal.win_border);
                     let l1 = format!(
-                        "WMOS v90.0.0 Unified OS | {}x{} ({})",
+                        "WMOS v91.0.0 Unified OS | {}x{} ({})",
                         fb.width(),
                         fb.height(),
                         fb.resolution_tier()
@@ -14452,6 +15201,11 @@ impl SettingsApp {
                     fb.draw_str_clipped(px + 10, about_y + 10, pw.saturating_sub(20), &l1, pal.accent_bright, None);
                     fb.draw_str_clipped(px + 10, about_y + 28, pw.saturating_sub(20), &l2, pal.text_primary, None);
                     fb.draw_str_clipped(px + 10, about_y + 46, pw.saturating_sub(20), l3, pal.text_muted, None);
+                }
+
+                // Live v91 Developer Toolchain & Storage Badges
+                if let Some(v91_y) = vis_y(SETTINGS_GEN_V91_Y, SETTINGS_GEN_V91_H) {
+                    draw_v91_toolchain_storage_badges(fb, px, v91_y, pw, card_bg, pal, is_light);
                 }
             }
             2 => {
@@ -14681,8 +15435,8 @@ impl SettingsApp {
                     );
                 }
             }
-            _ => {
-                // Tab 4: Software Update (A/B OTA Preflight + Slot Controls) & Crash Recovery
+            4 => {
+                // Tab 4: Privacy, Security & Software Update (A/B OTA Preflight + Slot Controls) & Crash Recovery
                 let ab = crate::ota::ab::status();
                 let (ota_pk, custom_key) = crate::ota::active_pubkey();
                 let pk_hex = crate::crypto::ed25519::hex_encode(&ota_pk);
@@ -14692,7 +15446,7 @@ impl SettingsApp {
                 let preflight_ready = disk_rw && nic_ready;
 
                 if let Some(y) = vis_y(4, 14) {
-                    fb.draw_str_clipped(px, y, pw, i18n::tr("Software Update & A/B OTA Preflight:", "系统软件更新与 A/B OTA 预检:"), pal.text_primary, None);
+                    fb.draw_str_clipped(px, y, pw, i18n::tr("Privacy, Security & A/B OTA Preflight:", "隐私安全、系统更新与 A/B OTA 预检:"), pal.text_primary, None);
                 }
                 let text_w = pw.saturating_sub(20);
                 if let Some(ota_card_y) = vis_y(20, 116) {
@@ -14768,6 +15522,172 @@ impl SettingsApp {
                     }
                 }
             }
+            5 => {
+                // Tab 5: Sequoia Appearance, Theme Swatches & Form-Factor Studio
+                if let Some(hy) = vis_y(4, 30) {
+                    fb.fill_rounded_rect(px, hy, pw, 30, 8, card_bg);
+                    fb.draw_rounded_rect_outline(px, hy, pw, 30, 8, pal.win_border);
+                    draw_sequoia_settings_badge(
+                        fb,
+                        px + 8,
+                        hy + 5,
+                        Color::rgb(88, 86, 214),
+                        SettingsBadgeIcon::Sf(icons::SfSymbolKind::Sparkles),
+                    );
+                    ttf::draw_str(
+                        fb,
+                        px + 34,
+                        hy + 8,
+                        i18n::tr("Sequoia Appearance & Liquid Glass", "Sequoia 外观主题与液态玻璃"),
+                        12,
+                        pal.text_primary,
+                        pw.saturating_sub(44),
+                    );
+                }
+                if let Some(th_y) = vis_y(44, 26) {
+                    let th_gap = 6usize;
+                    let th_w = (pw.saturating_sub(th_gap * 4) / 5).clamp(48, 82);
+                    let themes = [
+                        (Theme::Dark, Color::rgb(32, 38, 54)),
+                        (Theme::Light, Color::rgb(242, 246, 254)),
+                        (Theme::Ocean, Color::rgb(24, 112, 178)),
+                        (Theme::Amber, Color::rgb(232, 148, 30)),
+                    ];
+                    for (idx, &(th, dot_col)) in themes.iter().enumerate() {
+                        let x0 = px + idx * (th_w + th_gap);
+                        let sel = th == active_theme;
+                        let hov = !sel && self.is_hovered(x0, th_y, th_w, 26);
+                        fb.fill_rounded_rect(x0, th_y, th_w, 26, 7, if sel { pal.accent } else if hov { card_bg.lighten(12) } else { card_bg });
+                        fb.draw_rounded_rect_outline(x0, th_y, th_w, 26, 7, if sel { pal.accent } else { pal.win_border });
+                        fb.draw_circle_aa((x0 + 10) as isize * 2, (th_y + 13) as isize * 2, 8, dot_col);
+                        draw_ttf_centered(fb, x0 + 15, th_y, th_w.saturating_sub(17), 26, th.name(), 11, if sel { color::WHITE } else { pal.text_primary });
+                    }
+                    let auto_x = px + 4 * (th_w + th_gap);
+                    let auto_w = (px + pw).saturating_sub(auto_x);
+                    if auto_w >= 36 {
+                        fb.fill_rounded_rect(auto_x, th_y, auto_w, 26, 7, Color::rgb(26, 152, 96));
+                        draw_ttf_centered(fb, auto_x, th_y, auto_w, 26, i18n::tr("Auto", "自动"), 11, color::WHITE);
+                    }
+                }
+                if let Some(y) = vis_y(78, 14) {
+                    ttf::draw_str(fb, px, y, i18n::tr("Device Form-Factor (F2)", "三端设备形态 (F2)"), 11, pal.text_primary, pw);
+                }
+                if let Some(y) = vis_y(96, 24) {
+                    let ui_gap = 5usize;
+                    let ui_pill_w = (pw.saturating_sub(ui_gap * 5) / UiPluginId::ALL.len()).clamp(42, 68);
+                    let ui_labels = ["macOS", "iPadOS", "iOS 18", "Classic", "TTY", "Kiosk"];
+                    for (idx, &pid) in UiPluginId::ALL.iter().enumerate() {
+                        let x0 = px + idx * (ui_pill_w + ui_gap);
+                        if x0 + ui_pill_w > px + pw + 2 {
+                            break;
+                        }
+                        let sel = pid == active_ui;
+                        fb.fill_rounded_rect(x0, y, ui_pill_w, 24, 7, if sel { pal.accent } else { card_bg });
+                        fb.draw_rounded_rect_outline(x0, y, ui_pill_w, 24, 7, if sel { pal.accent } else { pal.win_border });
+                        draw_ttf_centered(fb, x0, y, ui_pill_w, 24, ui_labels[idx], 11, if sel { color::WHITE } else { pal.text_primary });
+                    }
+                }
+                if let Some(ns_y) = vis_y(134, 30) {
+                    let hov = self.is_hovered(px, ns_y, pw, 30);
+                    fb.fill_rounded_rect(px, ns_y, pw, 30, 8, if hov { card_bg.lighten(10) } else { card_bg });
+                    fb.draw_rounded_rect_outline(px, ns_y, pw, 30, 8, pal.win_border);
+                    draw_sequoia_settings_badge(fb, px + 8, ns_y + 5, Color::rgb(255, 149, 0), SettingsBadgeIcon::Sf(icons::SfSymbolKind::SunMax));
+                    ttf::draw_str(fb, px + 35, ns_y + 8, i18n::tr("Night Shift (Warm Display)", "夜览模式 (暖色调护眼)"), 12, pal.text_primary, pw.saturating_sub(86));
+                    fb.draw_apple_toggle(px + pw.saturating_sub(44), ns_y + 5, self.night_shift_on, hov, !is_light);
+                }
+                if let Some(dnd_y) = vis_y(170, 30) {
+                    let hov = self.is_hovered(px, dnd_y, pw, 30);
+                    fb.fill_rounded_rect(px, dnd_y, pw, 30, 8, if hov { card_bg.lighten(10) } else { card_bg });
+                    fb.draw_rounded_rect_outline(px, dnd_y, pw, 30, 8, pal.win_border);
+                    draw_sequoia_settings_badge(fb, px + 8, dnd_y + 5, Color::rgb(88, 86, 214), SettingsBadgeIcon::Sf(icons::SfSymbolKind::ContrastHalf));
+                    ttf::draw_str(fb, px + 35, dnd_y + 8, i18n::tr("Focus / Do Not Disturb", "专注模式 / 勿扰"), 12, pal.text_primary, pw.saturating_sub(86));
+                    fb.draw_apple_toggle(px + pw.saturating_sub(44), dnd_y + 5, self.focus_dnd_on, hov, !is_light);
+                }
+            }
+            _ => {
+                // Tab 6: Power, System Telemetry & v91 Developer Toolchain / Storage Stack
+                let smp_s = crate::arch::smp::summary();
+                let disks = crate::drivers::block::list_disks();
+                let ahci_cnt = disks.iter().filter(|d| d.bus.ahci_slot().is_some()).count();
+                let up_sec = pit::ticks() / 100;
+
+                if let Some(hy) = vis_y(4, 30) {
+                    fb.fill_rounded_rect(px, hy, pw, 30, 8, card_bg);
+                    fb.draw_rounded_rect_outline(px, hy, pw, 30, 8, pal.win_border);
+                    draw_sequoia_settings_badge(
+                        fb,
+                        px + 8,
+                        hy + 5,
+                        Color::rgb(52, 199, 89),
+                        SettingsBadgeIcon::Sf(icons::SfSymbolKind::CpuChip),
+                    );
+                    ttf::draw_str(
+                        fb,
+                        px + 34,
+                        hy + 8,
+                        i18n::tr("WMOS v91 System, Power & Developer Toolchain", "WMOS v91 系统性能与开发者工具链"),
+                        12,
+                        pal.text_primary,
+                        pw.saturating_sub(44),
+                    );
+                }
+                if let Some(sys_y) = vis_y(42, 92) {
+                    fb.fill_rounded_rect(px, sys_y, pw, 92, 8, card_bg);
+                    fb.draw_rounded_rect_outline(px, sys_y, pw, 92, 8, pal.win_border);
+                    let s1 = format!(
+                        "Power & SMP : {}/{} CPU cores online | Uptime {}s | AC Optimal",
+                        smp_s.online_cpus, smp_s.total_cpus, up_sec
+                    );
+                    let s2 = format!(
+                        "Storage Bus : {} block disks ({} SATA AHCI port(s) on ahci0-3)",
+                        disks.len(),
+                        ahci_cnt
+                    );
+                    let s3 = format!(
+                        "Toolchain   : GNU GCC/G++ 13.3.0 C++20 (/opt/gcc={})",
+                        if fs::has_gcc_disk() { "Mounted RO" } else { "Standby" }
+                    );
+                    let s4 = format!(
+                        "Linux FS    : 16 MiB ext4 Multi-Group Extent (/ext4={})",
+                        if fs::is_ext4_mounted() { "Mounted RW" } else { "Standby" }
+                    );
+                    fb.draw_str_clipped(px + 10, sys_y + 10, pw.saturating_sub(20), &s1, color::TERM_GREEN, None);
+                    fb.draw_str_clipped(px + 10, sys_y + 28, pw.saturating_sub(20), &s2, pal.accent_bright, None);
+                    fb.draw_str_clipped(px + 10, sys_y + 46, pw.saturating_sub(20), &s3, pal.text_primary, None);
+                    fb.draw_str_clipped(px + 10, sys_y + 64, pw.saturating_sub(20), &s4, pal.text_muted, None);
+                }
+                if let Some(y) = vis_y(142, 14) {
+                    ttf::draw_str(
+                        fb,
+                        px,
+                        y,
+                        i18n::tr("Live v91 Developer & Storage Stack:", "实时 v91 开发者工具链与存储栈:"),
+                        11,
+                        pal.text_primary,
+                        pw,
+                    );
+                }
+                if let Some(v91_y) = vis_y(158, SETTINGS_GEN_V91_H) {
+                    draw_v91_toolchain_storage_badges(fb, px, v91_y, pw, card_bg, pal, is_light);
+                }
+                if let Some(btn_y) = vis_y(250, 28) {
+                    let gap = 8usize;
+                    let left_w = pw.saturating_sub(gap) / 2;
+                    let right_w = pw.saturating_sub(left_w + gap);
+                    let du_hov = self.is_hovered(px, btn_y, left_w, 28);
+                    fb.fill_rounded_rect(px, btn_y, left_w, 28, 8, if du_hov { pal.accent } else { card_bg });
+                    fb.draw_rounded_rect_outline(px, btn_y, left_w, 28, 8, if du_hov { pal.accent_bright } else { pal.win_border });
+                    icons::draw_sf_symbol(fb, px + 8, btn_y + 7, 14, icons::SfSymbolKind::CubeTransparent, if du_hov { color::WHITE } else { pal.accent_bright });
+                    ttf::draw_str(fb, px + 26, btn_y + 8, i18n::tr("Disk Utility...", "磁盘工具..."), 11, if du_hov { color::WHITE } else { pal.text_primary }, left_w.saturating_sub(32));
+
+                    let tm_x = px + left_w + gap;
+                    let tm_hov = self.is_hovered(tm_x, btn_y, right_w, 28);
+                    fb.fill_rounded_rect(tm_x, btn_y, right_w, 28, 8, if tm_hov { Color::rgb(16, 152, 134) } else { card_bg });
+                    fb.draw_rounded_rect_outline(tm_x, btn_y, right_w, 28, 8, if tm_hov { Color::rgb(46, 214, 168) } else { pal.win_border });
+                    icons::draw_sf_symbol(fb, tm_x + 8, btn_y + 7, 14, icons::SfSymbolKind::ClockDial, if tm_hov { color::WHITE } else { Color::rgb(46, 214, 168) });
+                    ttf::draw_str(fb, tm_x + 26, btn_y + 8, i18n::tr("Time Machine...", "时间机器..."), 11, if tm_hov { color::WHITE } else { pal.text_primary }, right_w.saturating_sub(32));
+                }
+            }
         }
 
         fb.draw_apple_scrollbar(
@@ -14783,7 +15703,7 @@ impl SettingsApp {
     }
 }
 
-/// Aggregated v90.0.0 Apple Sequoia Core Productivity Suite Pro self-test.
+/// Aggregated v91.0.0 Apple Sequoia Core Productivity Suite Pro self-test.
 /// Verifies CalculatorApp (fixed-point decimal, unary %, Sci sqrt, Prog hex, History tape),
 /// NotepadApp (Find & Replace + Markdown checklist toggle + Smart Enter),
 /// FilesApp (Name/Size/Type sorting + Quick Look toggle),
@@ -14963,7 +15883,7 @@ pub fn productivity_apps_v69_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v90.0.0 System Default Text Editor Pro (`NotepadApp`).
+/// Built-in verification for WMOS v91.0.0 System Default Text Editor Pro (`NotepadApp`).
 #[allow(dead_code)]
 pub fn text_editor_v70_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -15294,7 +16214,7 @@ pub fn text_editor_v70_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v90.0.0 Settings Gallery Pro, Display Toggles & App Focus UX Polish.
+/// Built-in verification for WMOS v91.0.0 Settings Gallery Pro, Display Toggles & App Focus UX Polish.
 #[allow(dead_code)]
 pub fn apps_v73_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -15572,7 +16492,7 @@ pub fn apps_v73_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v90.0.0 Suite SDF Icons, Finder PDF/Archive/AirDrop/Print
+/// Built-in verification for WMOS v91.0.0 Suite SDF Icons, Finder PDF/Archive/AirDrop/Print
 /// integration, Settings Pro panels (Audio Mixer, Disk Utility, Time Machine, Hot Corners,
 /// live Auth accounts), and dynamic per-app macOS Menu Bar metadata.
 #[allow(dead_code)]
@@ -15881,7 +16801,7 @@ pub fn apps_integration_v74_selftest() -> bool {
     true
 }
 
-/// Deterministic self-test for WMOS v90.0.0 Native C/C++20 Code Studio:
+/// Deterministic self-test for WMOS v91.0.0 Native C/C++20 Code Studio:
 /// verifies `.cpp`/`.cc`/`.cxx`/`.hpp`/`.hh`/`.hxx`/`.C`/`.c` language detection,
 /// C++20 syntax token classification, `parse_gcc_diagnostic_line` error/warning/reject cases,
 /// `CodeBuildConsole` state transitions, cursor error jump, and Light/Dark offscreen rendering.
@@ -16094,6 +17014,242 @@ pub fn code_studio_v89_selftest() -> bool {
 
     crate::serial_println!(
         "[wmos] code_studio_v89 selftest ok lang=ok cpp20_syntax=ok diag_parse=ok console=ok"
+    );
+    true
+}
+
+/// Deterministic self-test for WMOS v91.0.0 macOS Sequoia Finder sidebar SF Symbols & breadcrumb
+/// path pills, System Settings `20x20` colored rounded-square SF Symbol badges across Light & Dark
+/// themes, live v91 toolchain/storage cards, and Disk Utility rendering via `apple_utils`.
+#[allow(dead_code)]
+pub fn apps_sequoia_ui_v91_selftest() -> bool {
+    use crate::boot_info::FramebufferInfo;
+    use crate::gfx::apple_utils::{AppleUtilTab, AppleUtilsOverlay};
+
+    let make_info = |fw: usize, fh: usize, ptr: *mut u8| FramebufferInfo {
+        addr: ptr,
+        width: fw,
+        height: fh,
+        pitch: fw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+
+    let region_stats = |f: &Framebuffer, rx: usize, ry: usize, rw: usize, rh: usize| -> (u64, usize) {
+        let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
+        let mut seen: Vec<u32> = Vec::new();
+        for sy in ry..(ry + rh).min(f.height()) {
+            for sx in rx..(rx + rw).min(f.width()) {
+                let raw = f.get_pixel_raw(sx, sy);
+                hash ^= raw as u64;
+                hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+                if seen.len() < 24 && !seen.contains(&raw) {
+                    seen.push(raw);
+                }
+            }
+        }
+        (hash, seen.len())
+    };
+
+    // 1. Finder Sequoia Sidebar SF Symbols, Active Pill, Breadcrumb Path Pills & Dynamic Mount Navigation
+    let finder_ok = {
+        let fw = 560usize;
+        let fh = 400usize;
+        let mut vram = alloc::vec![0u32; fw * fh];
+        let info = make_info(fw, fh, vram.as_mut_ptr() as *mut u8);
+        let mut fb = Framebuffer::new(info);
+        let win = Window {
+            x: 8,
+            y: 8,
+            w: 540,
+            h: 380,
+            title: "Finder",
+            active: true,
+        };
+        let (ox, oy, _cw, _ch, ex, ew, crumb_y, _ey, _eh, _py, status_y) = FilesApp::layout_rects(&win);
+        let sb_top = oy + TOOLBAR_H + 1;
+        let (_, sb_rows) = FilesApp::sidebar_rows(sb_top, status_y);
+
+        let mut finder = FilesApp::new();
+        finder.navigate_to("home/wmos/Documents");
+        finder.render(&mut fb, &win, Theme::Dark.palette());
+
+        let mut icon_rows_rendered = 0usize;
+        for row in &sb_rows {
+            let (_, distinct) = region_stats(&fb, ox + 10, row.y + 2, 14, 14);
+            if distinct >= 3 {
+                icon_rows_rendered += 1;
+            }
+        }
+        let (crumb_dark_h, crumb_distinct) = region_stats(&fb, ex + 2, crumb_y + 1, ew.saturating_sub(160), FINDER_CRUMB_H - 2);
+        let (_, footer_distinct) = region_stats(&fb, ox + FINDER_SIDEBAR_W + 6, status_y + 2, 180, FINDER_STATUS_H - 4);
+
+        // Verify hover & click on sidebar + safe navigation into `/opt/gcc` and `/ext4`
+        let hover_ok = sb_rows
+            .first()
+            .map_or(false, |r| finder.update_hover(&win, ox + 20, r.y + 6));
+        finder.navigate_to("opt/gcc");
+        finder.render(&mut fb, &win, Theme::Light.palette());
+        let (crumb_light_h, _) = region_stats(&fb, ex + 2, crumb_y + 1, ew.saturating_sub(160), FINDER_CRUMB_H - 2);
+        finder.navigate_to("ext4");
+        finder.render(&mut fb, &win, Theme::Dark.palette());
+
+        sb_rows.len() >= 9
+            && icon_rows_rendered >= 6
+            && crumb_distinct >= 4
+            && footer_distinct >= 3
+            && crumb_dark_h != crumb_light_h
+            && hover_ok
+    };
+    if !finder_ok {
+        crate::serial_println!("[wmos] apps_sequoia_ui_v91 selftest fail: finder_sf");
+        return false;
+    }
+
+    // 2. System Settings 20x20 Colored Rounded-Square SF Symbol Badges (Light & Dark) + v91 Toolchain Cards
+    let settings_ok = {
+        let fw = 560usize;
+        let fh = 420usize;
+        let mut vram = alloc::vec![0u32; fw * fh];
+        let info = make_info(fw, fh, vram.as_mut_ptr() as *mut u8);
+        let mut fb = Framebuffer::new(info);
+        let win = Window {
+            x: 8,
+            y: 8,
+            w: 540,
+            h: 400,
+            title: "System Settings",
+            active: true,
+        };
+        let (use_sb, ox, oy, _, _, _, _, _) = SettingsApp::content_geom(&win);
+        let mut settings = SettingsApp::new();
+
+        let check_badges = |f: &Framebuffer| -> (bool, [u64; SETTINGS_TAB_COUNT]) {
+            let mut hashes = [0u64; SETTINGS_TAB_COUNT];
+            let mut ok = true;
+            for i in 0..SETTINGS_TAB_COUNT {
+                let ry = oy + SETTINGS_SIDEBAR_ROW_Y0 + i * SETTINGS_SIDEBAR_ROW_STEP;
+                let (h, distinct) = region_stats(f, ox + 11, ry + 3, 20, 20);
+                hashes[i] = h;
+                if distinct < 5 {
+                    ok = false;
+                }
+            }
+            let mut unique_pairs = true;
+            for i in 0..SETTINGS_TAB_COUNT {
+                for j in (i + 1)..SETTINGS_TAB_COUNT {
+                    if hashes[i] == hashes[j] {
+                        unique_pairs = false;
+                    }
+                }
+            }
+            (ok && unique_pairs, hashes)
+        };
+
+        settings.render(
+            &mut fb,
+            &win,
+            UiPluginId::MacOs,
+            Theme::Dark,
+            Theme::Dark.palette(),
+            92,
+            false,
+            true,
+        );
+        let (dark_badges_ok, dark_hashes) = check_badges(&fb);
+
+        settings.render(
+            &mut fb,
+            &win,
+            UiPluginId::MacOs,
+            Theme::Light,
+            Theme::Light.palette(),
+            92,
+            false,
+            true,
+        );
+        let (light_badges_ok, light_hashes) = check_badges(&fb);
+
+        // Verify sidebar click switching across all 7 categories + General/System v91 cards smoke render
+        let mut nav_ok = true;
+        for i in 1..SETTINGS_TAB_COUNT {
+            let ry = oy + SETTINGS_SIDEBAR_ROW_Y0 + i * SETTINGS_SIDEBAR_ROW_STEP + 10;
+            let act = settings.handle_mouse(&win, ox + 40, ry, true);
+            if act != Some(SettingsAction::Redraw) || settings.tab as usize != i {
+                nav_ok = false;
+                break;
+            }
+            settings.render(
+                &mut fb,
+                &win,
+                UiPluginId::MacOs,
+                if (i & 1) == 0 { Theme::Dark } else { Theme::Light },
+                if (i & 1) == 0 { Theme::Dark.palette() } else { Theme::Light.palette() },
+                90,
+                false,
+                true,
+            );
+        }
+        // Scroll General tab to verify live v91 toolchain & storage badge card renders cleanly
+        settings.tab = 1;
+        settings.scroll_y = 180;
+        settings.render(
+            &mut fb,
+            &win,
+            UiPluginId::MacOs,
+            Theme::Dark,
+            Theme::Dark.palette(),
+            90,
+            false,
+            true,
+        );
+
+        use_sb && dark_badges_ok && light_badges_ok && dark_hashes != light_hashes && nav_ok
+    };
+    if !settings_ok {
+        crate::serial_println!("[wmos] apps_sequoia_ui_v91 selftest fail: settings_badges");
+        return false;
+    }
+
+    // 3. Disk Utility & Apple Utilities Clean Rendering (Dark + Light) via `apple_utils`
+    let disk_util_ok = {
+        let fw = 640usize;
+        let fh = 420usize;
+        let mut vram = alloc::vec![0u32; fw * fh];
+        let info = make_info(fw, fh, vram.as_mut_ptr() as *mut u8);
+        let mut fb = Framebuffer::new(info);
+        let mut overlay = AppleUtilsOverlay::new();
+        overlay.open(AppleUtilTab::DiskUtility);
+
+        fb.clear(Color::rgb(0, 0, 0));
+        overlay.draw(&mut fb, fw, fh, Theme::Dark.palette(), (220, 120));
+        let (du_dark_h, du_dark_distinct) = region_stats(&fb, 40, 80, 560, 280);
+
+        fb.clear(Color::rgb(255, 255, 255));
+        overlay.draw(&mut fb, fw, fh, Theme::Light.palette(), (220, 120));
+        let (du_light_h, du_light_distinct) = region_stats(&fb, 40, 80, 560, 280);
+
+        // Smoke render Archive & Time Machine SF Symbol polish with zero panics
+        overlay.open(AppleUtilTab::Archive);
+        overlay.draw(&mut fb, fw, fh, Theme::Dark.palette(), (260, 180));
+        overlay.open(AppleUtilTab::TimeMachine);
+        overlay.draw(&mut fb, fw, fh, Theme::Dark.palette(), (300, 200));
+        overlay.close();
+
+        du_dark_distinct >= 12 && du_light_distinct >= 12 && du_dark_h != du_light_h
+    };
+    if !disk_util_ok {
+        crate::serial_println!("[wmos] apps_sequoia_ui_v91 selftest fail: disk_util");
+        return false;
+    }
+
+    crate::serial_println!(
+        "[wmos] apps_sequoia_ui_v91 selftest ok finder_sf=ok settings_badges=ok disk_util=ok"
     );
     true
 }

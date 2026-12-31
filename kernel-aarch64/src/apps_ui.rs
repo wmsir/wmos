@@ -12,6 +12,7 @@ use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
+use crate::shell_ux::{draw_sf_glyph_slice, draw_top_specular_rim_slice, SfGlyph};
 use crate::ui::{
     active_glass_palette, blend_pixel, draw_text_aa, draw_text_aa_shadow, glyph_for, lerp_color,
     rounded_rect_coverage,
@@ -323,7 +324,7 @@ pub fn editor_v70_selftest_status() -> (bool, bool) {
 }
 
 // ============================================================================
-// Wave 2 (`v90.0.0`) Stateful App Engines (Pure-Integer, Zero-Float, `#![no_std]`)
+// Wave 2 (`v91.0.0`) Stateful App Engines (Pure-Integer, Zero-Float, `#![no_std]`)
 // ============================================================================
 
 #[inline]
@@ -2474,19 +2475,31 @@ fn draw_files_pane(c: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, v
 
     let rows_y0 = list_y + col_hdr_h;
 
-    // Row 0: Live VirtIO-Blk volume summary
+    // Row 0: Live VirtIO-Blk volume summary with crisp Sequoia rounded-pill active highlight (`r = 6`)
     let ty0 = rows_y0 + row_h.saturating_sub(8) / 2;
-    c.fill_rounded_rect(list_x + 6, rows_y0 + 3, 28, row_h.saturating_sub(6), 4, pal.accent_green, 48);
-    c.draw_text_clipped(list_x + 8, ty0, 26, "VOL", pal.accent_green, 1);
+    let act_h = row_h.saturating_sub(2).max(12);
+    c.fill_rounded_rect(list_x + 4, rows_y0 + 1, inner_w.saturating_sub(8), act_h, 6, 0x0A84FF, 208);
+    draw_top_specular_rim_slice(
+        c.fb,
+        c.stride,
+        c.h,
+        list_x + 4,
+        rows_y0 + 1,
+        inner_w.saturating_sub(8),
+        6,
+        54,
+    );
+    c.fill_rounded_rect(list_x + 8, rows_y0 + 3, 28, row_h.saturating_sub(6), 4, 0xFFFFFF, 52);
+    c.draw_text_clipped(list_x + 10, ty0, 26, "VOL", 0xFFFFFF, 1);
     let blk_sz_str = blk_sz.as_str();
     let blk_sz_w = blk_sz_str.len() * 8;
-    if inner_w > 58 + blk_sz_w {
-        let sz_x = list_x + inner_w - 8 - blk_sz_w;
-        let name_w = sz_x.saturating_sub(list_x + 44);
-        c.draw_text_clipped(list_x + 40, ty0, name_w, blk_name.as_str(), pal.fg_primary, 1);
-        c.draw_text_clipped(sz_x, ty0, blk_sz_w + 4, blk_sz_str, pal.fg_muted, 1);
+    if inner_w > 60 + blk_sz_w {
+        let sz_x = list_x + inner_w - 10 - blk_sz_w;
+        let name_w = sz_x.saturating_sub(list_x + 46);
+        c.draw_text_semibold_clipped(list_x + 42, ty0, name_w, blk_name.as_str(), 0xFFFFFF);
+        c.draw_text_clipped(sz_x, ty0, blk_sz_w + 4, blk_sz_str, 0xE0F2FE, 1);
     } else {
-        c.draw_text_clipped(list_x + 40, ty0, inner_w.saturating_sub(48), blk_name.as_str(), pal.fg_primary, 1);
+        c.draw_text_semibold_clipped(list_x + 42, ty0, inner_w.saturating_sub(50), blk_name.as_str(), 0xFFFFFF);
     }
     if max_rows > 1 {
         c.blend_rect(list_x + 8, rows_y0 + row_h, inner_w.saturating_sub(16), 1, pal.divider_col, pal.divider_alpha);
@@ -3144,7 +3157,7 @@ fn draw_editor_pane(
 }
 
 // ============================================================================
-// Wave 2 (`v90.0.0`) 6 New Apple Liquid Glass App Renderers
+// Wave 2 (`v91.0.0`) 6 New Apple Liquid Glass App Renderers
 // ============================================================================
 
 fn draw_calculator_pane(
@@ -3942,7 +3955,8 @@ fn draw_notes_pane(
             }
             let is_sel = ni == active_idx;
             if is_sel {
-                c.fill_rounded_rect(ix + 5, ny, sb_w.saturating_sub(8), item_h.saturating_sub(2), 5, 0xF59E0B, 178);
+                c.fill_rounded_rect(ix + 5, ny, sb_w.saturating_sub(8), item_h.saturating_sub(2), 6, 0xF59E0B, 198);
+                draw_top_specular_rim_slice(c.fb, c.stride, c.h, ix + 5, ny, sb_w.saturating_sub(8), 6, 56);
             }
             c.draw_text_clipped(
                 ix + 9,
@@ -4052,7 +4066,7 @@ fn draw_settings_pane(
     };
 
     let show_sb = iw >= 196;
-    let sb_w = if show_sb { (iw * 34 / 100).clamp(74, 126) } else { 0 };
+    let sb_w = if show_sb { (iw * 36 / 100).clamp(84, 136) } else { 0 };
     if show_sb {
         c.blend_rect_clipped_rounded(
             ix,
@@ -4081,40 +4095,53 @@ fn draw_settings_pane(
             pal.divider_alpha,
         );
 
-        let cats: [(&str, &str, u32); 6] = [
-            ("Display", "显示", 0x0A84FF),
-            ("Appearance", "外观", 0xBF5AF2),
-            ("Language", "语言", 0x32ADE6),
-            ("Network", "网络", 0x30D158),
-            ("Battery & SoC", "电池芯片", 0xFF9F0A),
-            ("About", "关于本机", 0x64748B),
+        let cats: [(&str, &str, u32, SfGlyph); 6] = [
+            ("Display", "显示", 0x0A84FF, SfGlyph::SunMax),
+            ("Appearance", "外观", 0xBF5AF2, SfGlyph::ContrastHalf),
+            ("Language", "语言", 0x32ADE6, SfGlyph::Globe),
+            ("Network", "网络", 0x30D158, SfGlyph::Wifi),
+            ("Battery & SoC", "电池芯片", 0xFF9F0A, SfGlyph::CpuChip),
+            ("About", "关于本机", 0x64748B, SfGlyph::InfoCircle),
         ];
-        let item_h = ((ih.saturating_sub(14)) / 6).clamp(15, 24);
-        let mut cy = iy + 7;
-        for (ci, &(en, zh, col)) in cats.iter().enumerate() {
-            if cy + item_h > iy + ih.saturating_sub(4) {
+        let item_h = ((ih.saturating_sub(10)) / 6).clamp(16, 26);
+        let badge_sz = if item_h >= 18 {
+            16usize
+        } else {
+            item_h.saturating_sub(2).max(12)
+        };
+        let badge_r = if badge_sz >= 16 { 4usize } else { (badge_sz / 4).max(2) };
+        let mut cy = iy + 6;
+        for (ci, &(en, zh, col, glyph)) in cats.iter().enumerate() {
+            if cy + item_h > iy + ih.saturating_sub(3) {
                 break;
             }
             let is_sel = ci == active_cat;
+            let pill_h = item_h.saturating_sub(2);
             if is_sel {
-                c.fill_rounded_rect(ix + 5, cy, sb_w.saturating_sub(8), item_h.saturating_sub(2), 5, 0x2563EB, 195);
+                // Crisp Sequoia rounded-pill active highlight (`r = 6`)
+                c.fill_rounded_rect(ix + 5, cy, sb_w.saturating_sub(8), pill_h, 6, 0x0A84FF, 224);
+                draw_top_specular_rim_slice(c.fb, c.stride, c.h, ix + 5, cy, sb_w.saturating_sub(8), 6, 56);
+                c.stroke_rounded_rect(ix + 5, cy, sb_w.saturating_sub(8), pill_h, 6, 0x93C5FD, 68);
             }
-            let dot_r = 40i64;
-            c.fill_circle_aa(
-                ((ix + 13) as i64) * 16,
-                ((cy + item_h.saturating_sub(2) / 2) as i64) * 16,
-                dot_r,
-                col,
-                245,
-            );
-            c.draw_text_clipped(
-                ix + 20,
-                cy + item_h.saturating_sub(10) / 2,
-                sb_w.saturating_sub(24),
-                crate::cjk_ime::tr(en, zh),
-                if is_sel { 0xFFFFFF } else { pal.fg_secondary },
-                1,
-            );
+            // macOS Sequoia 16x16 colored rounded-square (`r = 4`) SDF badge
+            let bx = ix + 8;
+            let by = cy + pill_h.saturating_sub(badge_sz) / 2;
+            let badge_top = blend_pixel(col, 0xFFFFFF, 34);
+            c.fill_rounded_rect_vgrad(bx, by, badge_sz, badge_sz, badge_r, badge_top, col);
+            draw_top_specular_rim_slice(c.fb, c.stride, c.h, bx, by, badge_sz, badge_r, 76);
+            c.stroke_rounded_rect(bx, by, badge_sz, badge_sz, badge_r, 0xFFFFFF, 58);
+            let sym_sz = badge_sz.saturating_sub(4).max(10);
+            let sym_off = badge_sz.saturating_sub(sym_sz) / 2;
+            draw_sf_glyph_slice(c.fb, c.stride, c.h, bx + sym_off, by + sym_off, sym_sz, glyph, 0xFFFFFF);
+
+            let tx = bx + badge_sz + 5;
+            let ty = cy + pill_h.saturating_sub(8) / 2;
+            let tmax = (ix + sb_w).saturating_sub(tx + 4);
+            if is_sel {
+                c.draw_text_semibold_clipped(tx, ty, tmax, crate::cjk_ime::tr(en, zh), 0xFFFFFF);
+            } else {
+                c.draw_text_clipped(tx, ty, tmax, crate::cjk_ime::tr(en, zh), pal.fg_secondary, 1);
+            }
             cy += item_h;
         }
     }
@@ -4318,63 +4345,92 @@ fn draw_browser_pane(
         pal.editor_bar_alpha,
     );
 
-    let btn_h = tb_h.saturating_sub(8).clamp(11, 16);
+    let btn_h = tb_h.saturating_sub(8).clamp(12, 16);
     let btn_y = iy + tb_h.saturating_sub(btn_h) / 2;
     let btn_bg = if pal.is_light { 0xFFFFFF } else { 0x0F172A };
 
     let mut url_left = ix + 8;
     if iw >= 148 {
-        let nav_w = 16usize;
-        for (ni, sym) in ["<", ">", "R"].iter().enumerate() {
+        let nav_w = 18usize;
+        let nav_glyphs: [(SfGlyph, u32); 3] = [
+            (SfGlyph::ChevronLeft, pal.fg_primary),
+            (SfGlyph::ChevronRight, pal.fg_muted),
+            (SfGlyph::ArrowRefresh, pal.fg_primary),
+        ];
+        for (ni, &(glyph, fg)) in nav_glyphs.iter().enumerate() {
             let bx = ix + 6 + ni * (nav_w + 3);
-            c.fill_rounded_rect(bx, btn_y, nav_w, btn_h, 5, btn_bg, 185);
+            c.fill_rounded_rect(bx, btn_y, nav_w, btn_h, 5, btn_bg, 195);
             c.stroke_rounded_rect(bx, btn_y, nav_w, btn_h, 5, pal.border_col, pal.pill_border_alpha);
-            let sw = text_width(sym);
-            c.draw_text_clipped(
-                bx + nav_w.saturating_sub(sw) / 2,
-                btn_y + btn_h.saturating_sub(8) / 2,
-                nav_w,
-                sym,
-                if ni == 1 { pal.fg_muted } else { pal.fg_primary },
-                1,
+            let g_sz = btn_h.saturating_sub(2).clamp(10, 12);
+            draw_sf_glyph_slice(
+                c.fb,
+                c.stride,
+                c.h,
+                bx + nav_w.saturating_sub(g_sz) / 2,
+                btn_y + btn_h.saturating_sub(g_sz) / 2,
+                g_sz,
+                glyph,
+                fg,
             );
         }
         url_left = ix + 6 + 3 * (nav_w + 3) + 4;
     }
 
-    // Centered Translucent URL Pill with HTTP status dot
-    let url_avail = (ix + iw).saturating_sub(url_left + 8);
+    // Right-aligned Safari Globe web-overview pill button (SDF Globe icon)
+    let show_globe_btn = iw >= 176;
+    let right_reserve = if show_globe_btn { 26usize } else { 8usize };
+    if show_globe_btn {
+        let gx = ix + iw - 24;
+        c.fill_rounded_rect(gx, btn_y, 18, btn_h, 5, btn_bg, 195);
+        c.stroke_rounded_rect(gx, btn_y, 18, btn_h, 5, pal.border_col, pal.pill_border_alpha);
+        let g_sz = btn_h.saturating_sub(2).clamp(10, 12);
+        draw_sf_glyph_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            gx + 18usize.saturating_sub(g_sz) / 2,
+            btn_y + btn_h.saturating_sub(g_sz) / 2,
+            g_sz,
+            SfGlyph::Globe,
+            pal.accent_cyan,
+        );
+    }
+
+    // Centered Translucent URL Pill with crisp SDF Padlock / Globe security indicator
+    let url_avail = (ix + iw).saturating_sub(url_left + right_reserve);
     if url_avail >= 36 {
         let pill_w = url_avail.min(260);
         let pill_x = url_left + url_avail.saturating_sub(pill_w) / 2;
-        c.fill_rounded_rect(pill_x, btn_y, pill_w, btn_h, btn_h / 2, btn_bg, 205);
+        c.fill_rounded_rect(pill_x, btn_y, pill_w, btn_h, btn_h / 2, btn_bg, 212);
         c.stroke_rounded_rect(pill_x, btn_y, pill_w, btn_h, btn_h / 2, pal.border_col, pal.pill_border_alpha);
 
-        let st_col = if (200..300).contains(&status_code) {
-            pal.accent_green
-        } else {
-            pal.accent_amber
-        };
-        c.fill_circle_aa(
-            ((pill_x + 8) as i64) * 16,
-            ((btn_y + btn_h / 2) as i64) * 16,
-            30,
+        let is_secure = (200..300).contains(&status_code) || url_buf.as_str().starts_with("https://");
+        let st_col = if is_secure { pal.accent_green } else { pal.accent_amber };
+        let lock_sz = btn_h.saturating_sub(2).clamp(10, 12);
+        draw_sf_glyph_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            pill_x + 5,
+            btn_y + btn_h.saturating_sub(lock_sz) / 2,
+            lock_sz,
+            if is_secure { SfGlyph::Padlock } else { SfGlyph::Globe },
             st_col,
-            245,
         );
 
         let mut st_str = FixedBuf::<8>::new();
         let _ = write!(st_str, "{}", status_code);
         let st_w = text_width(st_str.as_str());
-        let url_text_w = if pill_w > st_w + 28 {
+        let url_text_x = pill_x + 5 + lock_sz + 3;
+        let url_text_w = if pill_w > st_w + lock_sz + 24 {
             let sx = pill_x + pill_w - st_w - 7;
             c.draw_text_clipped(sx, btn_y + btn_h.saturating_sub(8) / 2, st_w + 2, st_str.as_str(), st_col, 1);
-            sx.saturating_sub(pill_x + 17)
+            sx.saturating_sub(url_text_x + 3)
         } else {
-            pill_w.saturating_sub(20)
+            (pill_x + pill_w).saturating_sub(url_text_x + 4)
         };
         c.draw_text_clipped(
-            pill_x + 15,
+            url_text_x,
             btn_y + btn_h.saturating_sub(8) / 2,
             url_text_w,
             url_buf.as_str(),
@@ -4383,7 +4439,7 @@ fn draw_browser_pane(
         );
     }
 
-    // 2. Bookmark Chips Strip (clipped inside `r=9`)
+    // 2. Bookmark Chips Strip (clipped inside `r=9`, with crisp miniature SDF favicons)
     let mut vp_y = iy + tb_h;
     if ih >= 118 {
         let bm_h = 18usize;
@@ -4400,22 +4456,22 @@ fn draw_browser_pane(
             pal.sidebar_tint,
             pal.sidebar_alpha.saturating_add(12),
         );
-        let chips: [(&str, u32); 4] = [
-            ("wmos.local", pal.accent_blue),
-            ("docs", pal.accent_cyan),
-            ("status", pal.accent_green),
-            ("notes", pal.accent_amber),
+        let chips: [(&str, u32, SfGlyph); 4] = [
+            ("wmos.local", pal.accent_blue, SfGlyph::Globe),
+            ("docs", pal.accent_cyan, SfGlyph::Document),
+            ("status", pal.accent_green, SfGlyph::LockShield),
+            ("notes", pal.accent_amber, SfGlyph::CpuChip),
         ];
         let mut cx = ix + 8;
         let cy = vp_y + 2;
-        for &(label, col) in &chips {
-            let cw = text_width(label) + 16;
+        for &(label, col, glyph) in &chips {
+            let cw = text_width(label) + 20;
             if cx + cw > ix + iw.saturating_sub(6) {
                 break;
             }
-            c.fill_rounded_rect(cx, cy, cw, 13, 6, pal.pill_bg, pal.pill_bg_alpha.saturating_add(8));
-            c.fill_circle_aa(((cx + 6) as i64) * 16, ((cy + 6) as i64) * 16 + 8, 22, col, 240);
-            c.draw_text_clipped(cx + 11, cy + 3, cw.saturating_sub(13), label, pal.fg_secondary, 1);
+            c.fill_rounded_rect(cx, cy, cw, 14, 6, pal.pill_bg, pal.pill_bg_alpha.saturating_add(10));
+            draw_sf_glyph_slice(c.fb, c.stride, c.h, cx + 3, cy + 2, 10, glyph, col);
+            c.draw_text_clipped(cx + 15, cy + 3, cw.saturating_sub(17), label, pal.fg_secondary, 1);
             cx += cw + 5;
         }
         vp_y += bm_h;
@@ -4786,64 +4842,144 @@ fn draw_media_player_pane(
         cy += 19;
     }
 
-    // 4. Apple Music Play/Pause/Prev/Next Controls Row
+    // 4. Apple Music Pure-Integer SDF Transport Controls Row (`<<`, `▶`/`||`, `>>`, `Speaker`)
     let ctrl_y = cy + 2;
     if ctrl_y + 18 <= iy + ih.saturating_sub(3) {
         let mid_x = px + inner_pw / 2;
-        let btn_cy_q4 = ((ctrl_y + 9) as i64) * 16;
+        let btn_cy_q4 = ((ctrl_y + 9) as i64) * 16 + 8;
+        let mid_q4 = (mid_x as i64) * 16 + 8;
 
-        // Center circular Play/Pause pill
-        c.fill_circle_aa((mid_x as i64) * 16, btn_cy_q4, 152, 0xFA233B, 240);
-        c.fill_circle_aa((mid_x as i64) * 16, btn_cy_q4, 136, 0xFA233B, 255);
+        // Center circular Apple Music Play/Pause pill with specular rim
+        c.fill_circle_aa(mid_q4, btn_cy_q4, 158, 0xFA233B, 250);
+        crate::shell_ux::draw_ring_aa_slice(c.fb, c.stride, c.h, mid_q4, btn_cy_q4, 152, 8, 0xFFFFFF, 74);
         if playing {
-            c.fill_rounded_rect(mid_x.saturating_sub(4), ctrl_y + 5, 3, 8, 1, 0xFFFFFF, 255);
-            c.fill_rounded_rect(mid_x + 1, ctrl_y + 5, 3, 8, 1, 0xFFFFFF, 255);
+            // Smooth analytical SDF rounded-cap Pause (`||`) bars
+            crate::icons::draw_capsule_seg_slice(
+                c.fb,
+                c.stride,
+                c.h,
+                mid_q4 - 38,
+                btn_cy_q4 - 56,
+                mid_q4 - 38,
+                btn_cy_q4 + 56,
+                18,
+                0xFFFFFF,
+                255,
+            );
+            crate::icons::draw_capsule_seg_slice(
+                c.fb,
+                c.stride,
+                c.h,
+                mid_q4 + 38,
+                btn_cy_q4 - 56,
+                mid_q4 + 38,
+                btn_cy_q4 + 56,
+                18,
+                0xFFFFFF,
+                255,
+            );
         } else {
-            let cx_q4 = (mid_x as i64) * 16;
+            // Smooth analytical SDF optically centered Play (`▶`) triangle
             crate::icons::fill_triangle_aa_slice(
                 c.fb,
                 c.stride,
                 c.h,
-                cx_q4 - 44,
-                btn_cy_q4 - 64,
-                cx_q4 - 44,
-                btn_cy_q4 + 64,
-                cx_q4 + 68,
+                mid_q4 - 44,
+                btn_cy_q4 - 66,
+                mid_q4 - 44,
+                btn_cy_q4 + 66,
+                mid_q4 + 74,
                 btn_cy_q4,
                 0xFFFFFF,
                 255,
             );
         }
 
-        // Prev (`<<`) & Next (`>>`) SDF triangles
-        let prev_x = mid_x.saturating_sub(26) as i64 * 16;
+        // Prev (`<<`) & Next (`>>`) authentic double-triangle SDF glyphs inside frosted pills
+        let prev_cx = mid_x.saturating_sub(28);
+        let prev_q4 = (prev_cx as i64) * 16 + 8;
+        c.fill_circle_aa(prev_q4, btn_cy_q4, 132, pal.pill_bg, pal.pill_bg_alpha.saturating_add(16));
         crate::icons::fill_triangle_aa_slice(
             c.fb,
             c.stride,
             c.h,
-            prev_x + 48,
-            btn_cy_q4 - 52,
-            prev_x + 48,
-            btn_cy_q4 + 52,
-            prev_x - 44,
+            prev_q4 + 4,
+            btn_cy_q4 - 50,
+            prev_q4 + 4,
+            btn_cy_q4 + 50,
+            prev_q4 - 72,
             btn_cy_q4,
             pal.fg_primary,
-            235,
+            245,
         );
-        let next_x = (mid_x + 26) as i64 * 16;
         crate::icons::fill_triangle_aa_slice(
             c.fb,
             c.stride,
             c.h,
-            next_x - 48,
-            btn_cy_q4 - 52,
-            next_x - 48,
-            btn_cy_q4 + 52,
-            next_x + 44,
+            prev_q4 + 72,
+            btn_cy_q4 - 50,
+            prev_q4 + 72,
+            btn_cy_q4 + 50,
+            prev_q4 - 4,
             btn_cy_q4,
             pal.fg_primary,
-            235,
+            245,
         );
+
+        let next_cx = mid_x + 28;
+        let next_q4 = (next_cx as i64) * 16 + 8;
+        c.fill_circle_aa(next_q4, btn_cy_q4, 132, pal.pill_bg, pal.pill_bg_alpha.saturating_add(16));
+        crate::icons::fill_triangle_aa_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            next_q4 - 72,
+            btn_cy_q4 - 50,
+            next_q4 - 72,
+            btn_cy_q4 + 50,
+            next_q4 + 4,
+            btn_cy_q4,
+            pal.fg_primary,
+            245,
+        );
+        crate::icons::fill_triangle_aa_slice(
+            c.fb,
+            c.stride,
+            c.h,
+            next_q4 - 4,
+            btn_cy_q4 - 50,
+            next_q4 - 4,
+            btn_cy_q4 + 50,
+            next_q4 + 72,
+            btn_cy_q4,
+            pal.fg_primary,
+            245,
+        );
+
+        // Right-aligned pure-integer SDF SpeakerWave icon (+ compact volume capsule when wide)
+        if inner_pw >= 112 {
+            let show_mini_vol = inner_pw >= 164;
+            let spk_x = if show_mini_vol {
+                (px + inner_pw).saturating_sub(48)
+            } else {
+                (px + inner_pw).saturating_sub(16)
+            };
+            if spk_x > next_cx + 12 {
+                draw_sf_glyph_slice(
+                    c.fb,
+                    c.stride,
+                    c.h,
+                    spk_x,
+                    ctrl_y + 2,
+                    14,
+                    SfGlyph::SpeakerWave,
+                    pal.fg_secondary,
+                );
+                if show_mini_vol {
+                    c.draw_meter_bar(spk_x + 17, ctrl_y + 7, 28, 5, 75, 0xFA233B, 0xFB7185);
+                }
+            }
+        }
     }
 
     // 5. Right Track List Sidebar (Wide Desktop)
@@ -4871,30 +5007,36 @@ fn draw_media_player_pane(
                 }
                 let is_cur = ti == track_idx;
                 if is_cur {
-                    c.fill_rounded_rect(list_x + 5, ty, list_w.saturating_sub(10), row_h.saturating_sub(3), 5, 0xFA233B, 56);
+                    // Crisp Sequoia rounded-pill active highlight (`r = 6`)
+                    c.fill_rounded_rect(list_x + 5, ty, list_w.saturating_sub(10), row_h.saturating_sub(3), 6, 0xFA233B, 212);
+                    draw_top_specular_rim_slice(c.fb, c.stride, c.h, list_x + 5, ty, list_w.saturating_sub(10), 6, 56);
                 }
                 let mut d_s = FixedBuf::<8>::new();
                 let _ = write!(d_s, "{:02}:{:02}", trk.duration_sec / 60, trk.duration_sec % 60);
                 let dw = text_width(d_s.as_str());
                 let title_max = list_w.saturating_sub(dw + 22);
-                c.draw_text_clipped(
-                    list_x + 9,
-                    ty + 3,
-                    title_max,
-                    trk.title,
-                    if is_cur { pal.fg_primary } else { pal.fg_secondary },
-                    1,
-                );
+                if is_cur {
+                    c.draw_text_semibold_clipped(list_x + 9, ty + 3, title_max, trk.title, 0xFFFFFF);
+                } else {
+                    c.draw_text_clipped(list_x + 9, ty + 3, title_max, trk.title, pal.fg_secondary, 1);
+                }
                 c.draw_text_clipped(
                     (list_x + list_w).saturating_sub(dw + 8),
                     ty + 3,
                     dw + 4,
                     d_s.as_str(),
-                    pal.fg_muted,
+                    if is_cur { 0xFFE4E6 } else { pal.fg_muted },
                     1,
                 );
                 if row_h >= 24 {
-                    c.draw_text_clipped(list_x + 9, ty + 13, list_w.saturating_sub(18), trk.artist, pal.fg_muted, 1);
+                    c.draw_text_clipped(
+                        list_x + 9,
+                        ty + 13,
+                        list_w.saturating_sub(18),
+                        trk.artist,
+                        if is_cur { 0xFFE4E6 } else { pal.fg_muted },
+                        1,
+                    );
                 }
                 ty += row_h;
             }
@@ -5144,8 +5286,9 @@ fn render_desktop_layout(c: &mut Canvas<'_>, view: &ArmShellView<'_>) {
                 }
                 let is_act = view.active_app == app;
                 if is_act {
-                    c.fill_rounded_rect(win_x + 7, ny, sb_w.saturating_sub(12), item_h, 6, 0x2563EB, 190);
-                    c.stroke_rounded_rect(win_x + 7, ny, sb_w.saturating_sub(12), item_h, 6, 0x93C5FD, 58);
+                    c.fill_rounded_rect(win_x + 7, ny, sb_w.saturating_sub(12), item_h, 6, 0x0A84FF, 218);
+                    draw_top_specular_rim_slice(c.fb, c.stride, c.h, win_x + 7, ny, sb_w.saturating_sub(12), 6, 56);
+                    c.stroke_rounded_rect(win_x + 7, ny, sb_w.saturating_sub(12), item_h, 6, 0x93C5FD, 66);
                 }
                 // Crisp 14px mini app icon beside each Desktop sidebar navigation item
                 let mini_sz = 14usize;
@@ -6118,13 +6261,13 @@ pub fn apps_ui_selftest() -> bool {
     EDITOR_SELFTEST_RENDER_OK.store(false, Ordering::Relaxed);
 
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v90.0.0)",
+        "[wmos-arm64] boot ok (v91.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v90.0.0",
+        version: "v91.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -6315,7 +6458,7 @@ pub fn verify_rounded_corner_clip_selftest() -> bool {
 
     let lines: [&str; 2] = ["[wmos-arm64] clip check", "ready"];
     let view = ArmShellView {
-        version: "v90.0.0",
+        version: "v91.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::TextEditor,
         el: 1,
@@ -6382,7 +6525,7 @@ pub fn verify_rounded_corner_clip_selftest() -> bool {
 pub fn verify_glass_themes_selftest() -> bool {
     let lines: [&str; 2] = ["[wmos-arm64] theme check", "Liquid Glass v73"];
     let view = ArmShellView {
-        version: "v90.0.0",
+        version: "v91.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -6428,7 +6571,7 @@ pub fn verify_glass_themes_selftest() -> bool {
     restored && hashes[0] != hashes[1] && hashes[1] != hashes[2] && hashes[0] != hashes[2]
 }
 
-/// Wave 2 (`v90.0.0`) Self-Test: verifies all 6 new interactive Apple Liquid Glass apps
+/// Wave 2 (`v91.0.0`) Self-Test: verifies all 6 new interactive Apple Liquid Glass apps
 /// (`Calculator`, `Calendar`, `Notes`, `Settings`, `Browser`, `MediaPlayer`) across logic APIs
 /// and multi-form-factor rendering on static `.bss` `SELFTEST_FB` (`320x240`), asserting non-zero
 /// luminance variance, distinct rendered frames, rounded-corner clipping, and zero panics.
@@ -6489,12 +6632,12 @@ pub fn apps_v75_selftest() -> bool {
 
     // 6. Render ALL 6 new apps onto static `SELFTEST_FB` (`320x240`) & check pixel stats + uniqueness
     let lines: [&str; 3] = [
-        "[wmos-arm64] boot ok (v90.0.0)",
+        "[wmos-arm64] boot ok (v91.0.0)",
         "[wmos-arm64] 10-app Liquid Glass suite ready",
         "wmos-arm64> apps_v75_selftest",
     ];
     let mut view = ArmShellView {
-        version: "v90.0.0",
+        version: "v91.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Calculator,
         el: 1,
@@ -6599,7 +6742,7 @@ pub fn apps_v75_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 3 (`v90.0.0`) Dual-Arch 24-App Commercial Suite Integration (`wmos-core`)
+// Wave 3 (`v91.0.0`) Dual-Arch 24-App Commercial Suite Integration (`wmos-core`)
 // ============================================================================
 
 static UNIFIED_SUITE_LOCK: AtomicBool = AtomicBool::new(false);
@@ -6761,11 +6904,12 @@ fn render_unified_app_scene_canvas(
                 fill_argb,
                 label,
             } => {
-                let rad = (r.h / 2).max(2);
+                let rad = (r.h / 2).clamp(2, 6);
                 let fa = ((*fill_argb >> 24) & 0xFF) as u8;
                 let fc = *fill_argb & 0x00FF_FFFF;
-                c.fill_rounded_rect(r.x, r.y, r.w, r.h, rad, fc, fa.max(160));
-                c.stroke_rounded_rect(r.x, r.y, r.w, r.h, rad, 0xFFFFFF, 54);
+                c.fill_rounded_rect(r.x, r.y, r.w, r.h, rad, fc, fa.max(176));
+                draw_top_specular_rim_slice(c.fb, c.stride, c.h, r.x, r.y, r.w, rad, 56);
+                c.stroke_rounded_rect(r.x, r.y, r.w, r.h, rad, 0xFFFFFF, 60);
                 let tw = text_width(label.as_str());
                 let tx = r.x + r.w.saturating_sub(tw) / 2;
                 let ty = r.y + r.h.saturating_sub(8) / 2;
@@ -6897,7 +7041,7 @@ pub fn render_unified_app_scene(
     render_unified_app_scene_canvas(&mut canvas, rect, app, form);
 }
 
-/// Wave 3 (`v90.0.0`) Self-Test: verifies `wmos_core::unified_suite::unified_suite_core_selftest()`,
+/// Wave 3 (`v91.0.0`) Self-Test: verifies `wmos_core::unified_suite::unified_suite_core_selftest()`,
 /// dispatches live interactive commands across Mail, HomeIoT, Chat, and AppStore, and rasterizes
 /// all 24 `UnifiedAppId::ALL` apps across Desktop, Tablet, and Phone into `SELFTEST_FB` (`320x240`),
 /// verifying non-zero distinct rendered pixel checksums for every app and form factor.
@@ -6982,7 +7126,7 @@ pub fn unified_24apps_v83_selftest() -> bool {
     // then restore `None` so default Overview / legacy `ArmActiveApp` rendering is untouched.
     let lines: [&str; 2] = ["[wmos-arm64] unified 24-app suite ok", "ready"];
     let view = ArmShellView {
-        version: "v90.0.0",
+        version: "v91.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,

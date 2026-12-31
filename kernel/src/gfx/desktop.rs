@@ -1171,6 +1171,9 @@ impl DesktopState {
                 self.wins[i].y = self.wins[i].y.clamp(wy, max_y.max(wy));
             }
         }
+        if self.ui_plugin == UiPluginId::MacOs && !self.maximized[1] {
+            clamp_right_terminal_for_toast(&mut self.wins[1], self.fb.width(), self.fb.height());
+        }
     }
 
     pub fn handle_key(&mut self, ev: KeyEvent) {
@@ -3546,7 +3549,14 @@ impl DesktopState {
                             self.wins[drag.win_idx].h,
                         );
                     }
-                    let (sx, sy, sw, sh) = snap_zone_rect(zone, work);
+                    let (sx, sy, sw, sh) = compute_window_tile_rect(
+                        drag.win_idx,
+                        zone.as_tile_zone(),
+                        self.ui_plugin,
+                        w,
+                        h,
+                        work,
+                    );
                     self.wins[drag.win_idx].x = sx;
                     self.wins[drag.win_idx].y = sy;
                     self.wins[drag.win_idx].w = sw;
@@ -5201,6 +5211,9 @@ impl DesktopState {
                 let _ = self.clear_app_hover(idx);
             }
         }
+        if keep_b == Some(1) && !self.maximized[1] {
+            clamp_right_terminal_for_toast(&mut self.wins[1], self.fb.width(), self.fb.height());
+        }
     }
 
     fn launch_app_idx(&mut self, idx: usize) {
@@ -5787,7 +5800,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large TrueType RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v90.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v91.0.0", dt.year, dt.month, dt.day);
         if ttf::info().is_some() {
             let dw = ttf::text_width_px(date_buf.as_str(), 15).min(w.saturating_sub(24));
             let dx = w.saturating_sub(dw) / 2;
@@ -6253,7 +6266,7 @@ impl DesktopState {
         let x0 = slots[mid.min(6)].0;
         let entries = self.macos_menu_entries(mid);
         let count = entries.len();
-        let mw = 216usize.min(self.fb.width().saturating_sub(16));
+        let mw = 224usize.min(self.fb.width().saturating_sub(16));
         let mh = count * 24 + 10;
         let clamped_x = x0.min(self.fb.width().saturating_sub(mw + 8));
         (clamped_x, MACOS_MENU_BAR_H + 3, mw, mh, count)
@@ -6329,7 +6342,7 @@ impl DesktopState {
         let (sx, sy, sw, sh, _count) = self.macos_menu_rect(mid);
         let entries = self.macos_menu_entries(mid);
         let is_light = pal.dock_bg.r > 180;
-        self.fb.draw_soft_shadow(sx, sy, sw, sh, 10, 12, 5, 124);
+        self.fb.draw_soft_shadow(sx, sy, sw, sh, 10, 14, 6, if is_light { 78 } else { 136 });
         self.fb.draw_glass_panel(
             sx,
             sy,
@@ -6337,17 +6350,37 @@ impl DesktopState {
             sh,
             10,
             pal.dock_bg,
-            if is_light { 222 } else { 206 },
+            if is_light { 226 } else { 210 },
             color::WHITE,
-            if is_light { 132 } else { 64 },
+            if is_light { 148 } else { 72 },
             true,
         );
+        self.fb.draw_rounded_rect_outline_alpha(
+            sx + 1,
+            sy + 1,
+            sw.saturating_sub(2),
+            sh.saturating_sub(2),
+            9,
+            color::WHITE,
+            if is_light { 112 } else { 44 },
+        );
+        if sw > 20 {
+            self.fb.fill_rect_alpha(
+                sx + 10,
+                sy + 1,
+                sw.saturating_sub(20),
+                1,
+                color::WHITE,
+                if is_light { 200 } else { 104 },
+            );
+        }
 
         let sep_col = if is_light {
             Color::rgb(130, 136, 152)
         } else {
             color::WHITE
         };
+        let seq_blue = Color::rgb(10, 132, 255);
         for (i, item) in entries.iter().enumerate() {
             let iy = sy + 5 + i * 24;
             if item.sep_before && i > 0 {
@@ -6368,8 +6401,17 @@ impl DesktopState {
                     sw.saturating_sub(10),
                     22,
                     6,
-                    pal.accent,
-                    224,
+                    seq_blue,
+                    236,
+                );
+                self.fb.draw_rounded_rect_outline_alpha(
+                    sx + 5,
+                    iy + 1,
+                    sw.saturating_sub(10),
+                    22,
+                    6,
+                    color::WHITE,
+                    48,
                 );
             }
             let fg = if hovered {
@@ -6379,20 +6421,30 @@ impl DesktopState {
             } else {
                 pal.text_primary
             };
-            if item.checked {
-                let cx = (sx + 10) as i64;
-                let cy = (iy + 12) as i64;
-                let chk_col = if hovered { color::WHITE } else { pal.accent_bright };
-                self.fb.draw_line_aa(cx, cy, cx + 2, cy + 3, 12, chk_col, 245);
-                self.fb.draw_line_aa(cx + 2, cy + 3, cx + 7, cy - 3, 12, chk_col, 245);
+            let leading_sym = if item.checked {
+                Some(icons::SfSymbolKind::Checkmark)
+            } else {
+                macos_menu_item_sf_symbol(item.action_id)
+            };
+            if let Some(sym) = leading_sym {
+                let sym_col = if hovered {
+                    color::WHITE
+                } else if item.checked {
+                    seq_blue
+                } else if item.danger {
+                    color::TERM_AMBER
+                } else {
+                    pal.text_muted
+                };
+                icons::draw_sf_symbol(&mut self.fb, sx + 9, iy + 5, 13, sym, sym_col);
             }
             let sc_w = if item.shortcut.is_empty() {
                 0
             } else {
                 ttf::text_width_px(item.shortcut, 11) + 12
             };
-            let lbl_max = sw.saturating_sub(30 + sc_w);
-            ttf::draw_str(&mut self.fb, sx + 22, iy + 5, item.label, 12, fg, lbl_max);
+            let lbl_max = sw.saturating_sub(36 + sc_w);
+            ttf::draw_str(&mut self.fb, sx + 26, iy + 5, item.label, 12, fg, lbl_max);
             if !item.shortcut.is_empty() {
                 let hint_w = ttf::text_width_px(item.shortcut, 11);
                 let hint_col = if hovered {
@@ -6514,7 +6566,7 @@ impl DesktopState {
         let card_alpha = if is_light { 172 } else { 26 };
         let card_rim = if is_light { 165 } else { 48 };
 
-        self.fb.draw_soft_shadow(cx, cy, cw, ch, 14, 12, 6, 126);
+        self.fb.draw_soft_shadow(cx, cy, cw, ch, 14, 16, 7, if is_light { 82 } else { 138 });
         self.fb.draw_glass_panel(
             cx,
             cy,
@@ -6522,15 +6574,35 @@ impl DesktopState {
             ch,
             14,
             pal.dock_bg,
-            if is_light { 196 } else { 184 },
+            if is_light { 208 } else { 194 },
             color::WHITE,
-            if is_light { 145 } else { 74 },
+            if is_light { 155 } else { 78 },
             true,
         );
+        self.fb.draw_rounded_rect_outline_alpha(
+            cx + 1,
+            cy + 1,
+            cw.saturating_sub(2),
+            ch.saturating_sub(2),
+            13,
+            color::WHITE,
+            if is_light { 108 } else { 42 },
+        );
+        if cw > 28 {
+            self.fb.fill_rect_alpha(
+                cx + 14,
+                cy + 1,
+                cw.saturating_sub(28),
+                1,
+                color::WHITE,
+                if is_light { 208 } else { 108 },
+            );
+        }
 
         let pad = 12usize;
         let full_w = cw.saturating_sub(pad * 2);
         let dt = rtc::read();
+        let top_spec_a = if is_light { 188 } else { 78 };
 
         // Top Clock + Date Widget Card
         let wy = cy + 12;
@@ -6538,6 +6610,14 @@ impl DesktopState {
             .fill_rounded_rect_alpha(cx + pad, wy, full_w, 56, 10, card_col, card_alpha);
         self.fb
             .draw_rounded_rect_outline_alpha(cx + pad, wy, full_w, 56, 10, color::WHITE, card_rim);
+        self.fb.fill_rect_alpha(
+            cx + pad + 10,
+            wy + 1,
+            full_w.saturating_sub(20),
+            1,
+            color::WHITE,
+            top_spec_a,
+        );
         let time_s = format!("{:02}:{:02}", dt.hour, dt.minute);
         if ttf::info().is_some() {
             ttf::draw_str(&mut self.fb, cx + pad + 12, wy + 12, &time_s, 28, pal.text_primary, 96);
@@ -6546,6 +6626,14 @@ impl DesktopState {
                 .draw_str_scaled(cx + pad + 12, wy + 16, &time_s, pal.text_primary, None, 2);
         }
         let date_s = format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);
+        icons::draw_sf_symbol(
+            &mut self.fb,
+            cx + pad + full_w.saturating_sub(24),
+            wy + 11,
+            13,
+            icons::SfSymbolKind::ClockDial,
+            pal.accent_bright,
+        );
         ttf::draw_str(
             &mut self.fb,
             cx + pad + 112,
@@ -6553,7 +6641,7 @@ impl DesktopState {
             &date_s,
             12,
             pal.accent_bright,
-            full_w.saturating_sub(122),
+            full_w.saturating_sub(140),
         );
         let shell_s = format!(
             "{} | {}%",
@@ -6576,6 +6664,26 @@ impl DesktopState {
             .fill_rounded_rect_alpha(cx + pad, ty, full_w, 42, 10, card_col, card_alpha);
         self.fb
             .draw_rounded_rect_outline_alpha(cx + pad, ty, full_w, 42, 10, color::WHITE, card_rim);
+        self.fb.fill_rect_alpha(
+            cx + pad + 10,
+            ty + 1,
+            full_w.saturating_sub(20),
+            1,
+            color::WHITE,
+            top_spec_a,
+        );
+        icons::draw_sf_symbol(
+            &mut self.fb,
+            cx + pad + 9,
+            ty + 14,
+            14,
+            if self.continuity_on {
+                icons::SfSymbolKind::AirPlay
+            } else {
+                icons::SfSymbolKind::CpuChip
+            },
+            color::TERM_GREEN,
+        );
         let pstats = pmm::stats();
         let mem_pct = if pstats.total_frames > 0 {
             ((pstats.used_frames * 100) / pstats.total_frames).min(100)
@@ -6608,23 +6716,43 @@ impl DesktopState {
             )
         };
         self.fb
-            .draw_str_clipped(cx + pad + 10, ty + 9, full_w.saturating_sub(20), &tel1, color::TERM_GREEN, None);
+            .draw_str_clipped(cx + pad + 28, ty + 9, full_w.saturating_sub(36), &tel1, color::TERM_GREEN, None);
         self.fb
-            .draw_str_clipped(cx + pad + 10, ty + 24, full_w.saturating_sub(20), &tel2, pal.text_muted, None);
+            .draw_str_clipped(cx + pad + 28, ty + 24, full_w.saturating_sub(36), &tel2, pal.text_muted, None);
 
-        // Notifications Header + Clear All pill
+        // Notifications Header + Clear All Sequoia capsule pill
         let hy = ty + 52;
-        self.fb.draw_str_clipped(
+        icons::draw_sf_symbol(
+            &mut self.fb,
             cx + pad,
+            hy + 2,
+            13,
+            icons::SfSymbolKind::Bell,
+            pal.accent_bright,
+        );
+        self.fb.draw_str_clipped(
+            cx + pad + 18,
             hy + 4,
-            full_w.saturating_sub(72),
+            full_w.saturating_sub(88),
             i18n::tr("Notifications", "通知中心"),
             pal.text_primary,
             None,
         );
         let clr_x = cx + pad + full_w.saturating_sub(64);
+        let seq_blue = Color::rgb(10, 132, 255);
+        self.fb.fill_rounded_gradient_v(
+            clr_x,
+            hy,
+            64,
+            18,
+            8,
+            seq_blue.lighten(14),
+            seq_blue.darken(10),
+        );
         self.fb
-            .fill_rounded_rect_alpha(clr_x, hy, 64, 18, 9, pal.accent, 210);
+            .draw_rounded_rect_outline_alpha(clr_x, hy, 64, 18, 8, color::WHITE, 64);
+        self.fb
+            .fill_rect_alpha(clr_x + 8, hy + 1, 48, 1, color::WHITE, 118);
         self.fb.draw_str_centered(
             clr_x,
             hy + 5,
@@ -6647,10 +6775,35 @@ impl DesktopState {
                 card_col,
                 card_alpha,
             );
-            self.fb.draw_str_centered(
+            self.fb.draw_rounded_rect_outline_alpha(
                 cx + pad,
-                list_y + 18,
+                list_y,
                 full_w,
+                44,
+                10,
+                color::WHITE,
+                card_rim,
+            );
+            self.fb.fill_rect_alpha(
+                cx + pad + 10,
+                list_y + 1,
+                full_w.saturating_sub(20),
+                1,
+                color::WHITE,
+                top_spec_a,
+            );
+            icons::draw_sf_symbol(
+                &mut self.fb,
+                cx + pad + 12,
+                list_y + 15,
+                13,
+                icons::SfSymbolKind::Sparkles,
+                pal.text_muted,
+            );
+            self.fb.draw_str_centered(
+                cx + pad + 14,
+                list_y + 18,
+                full_w.saturating_sub(14),
                 i18n::tr("No Recent Notifications", "暂无系统通知"),
                 pal.text_muted,
                 None,
@@ -6671,6 +6824,14 @@ impl DesktopState {
                     10,
                     color::WHITE,
                     card_rim,
+                );
+                self.fb.fill_rect_alpha(
+                    cx + pad + 10,
+                    ry + 1,
+                    full_w.saturating_sub(20),
+                    1,
+                    color::WHITE,
+                    top_spec_a,
                 );
                 ttf::draw_str(
                     &mut self.fb,
@@ -6766,7 +6927,9 @@ impl DesktopState {
         if idx >= WIN_COUNT || self.vis[idx] != WindowVis::Open {
             return;
         }
-        let work = plugin::get_plugin(self.ui_plugin).work_area(self.fb.width(), self.fb.height());
+        let w = self.fb.width();
+        let h = self.fb.height();
+        let work = plugin::get_plugin(self.ui_plugin).work_area(w, h);
         if !self.maximized[idx] {
             self.saved_rects[idx] = (
                 self.wins[idx].x,
@@ -6775,7 +6938,7 @@ impl DesktopState {
                 self.wins[idx].h,
             );
         }
-        let (nx, ny, nw, nh) = compute_tile_rect(zone, work);
+        let (nx, ny, nw, nh) = compute_window_tile_rect(idx, zone, self.ui_plugin, w, h, work);
         self.wins[idx].x = nx;
         self.wins[idx].y = ny;
         self.wins[idx].w = nw;
@@ -9113,6 +9276,7 @@ impl DesktopState {
                 && lmy < ty + 26);
 
         let app_idx = self.toast_app_idx.min(WIN_COUNT - 1);
+        let is_continuity = title.contains("Continuity") || title.contains("接力");
         if th <= 34 {
             let rad = (th / 2).min(16);
             if with_shadow {
@@ -9125,14 +9289,45 @@ impl DesktopState {
                 th,
                 rad,
                 pal.dock_bg,
-                if is_light { 222 } else { 206 },
+                if is_light { 224 } else { 208 },
                 color::WHITE,
-                if is_light { 126 } else { 64 },
+                if is_light { 134 } else { 68 },
                 true,
             );
+            if tw > rad * 2 {
+                self.fb.fill_rect_alpha(
+                    tx + rad,
+                    ty + 1,
+                    tw.saturating_sub(rad * 2),
+                    1,
+                    color::WHITE,
+                    if is_light { 196 } else { 102 },
+                );
+            }
             let ic_sz = if th <= 26 { 16usize } else { 18usize };
             let ic_y = ty + th.saturating_sub(ic_sz) / 2;
-            icons::draw_dock_icon(&mut self.fb, tx + 6, ic_y, ic_sz, app_idx);
+            if is_continuity {
+                let seq_blue = Color::rgb(10, 132, 255);
+                self.fb.fill_rounded_gradient_v(
+                    tx + 6,
+                    ic_y,
+                    ic_sz,
+                    ic_sz,
+                    5,
+                    seq_blue.lighten(24),
+                    seq_blue.darken(14),
+                );
+                icons::draw_sf_symbol(
+                    &mut self.fb,
+                    tx + 6 + ic_sz.saturating_sub(11) / 2,
+                    ic_y + ic_sz.saturating_sub(11) / 2,
+                    11,
+                    icons::SfSymbolKind::AirPlay,
+                    color::WHITE,
+                );
+            } else {
+                icons::draw_dock_icon(&mut self.fb, tx + 6, ic_y, ic_sz, app_idx);
+            }
             let text_x = tx + 6 + ic_sz + 6;
             let max_text_w = tw.saturating_sub(ic_sz + 36);
             let title_y = ty + th.saturating_sub(13) / 2;
@@ -9181,68 +9376,17 @@ impl DesktopState {
             icons::draw_close_x_aa(&mut self.fb, cx, cy, 3, x_fg);
             return;
         }
-        if with_shadow {
-            self.fb.draw_soft_shadow(tx, ty, tw, th, 14, 16, 7, 148);
-        }
-        self.fb.draw_glass_panel(
-            tx,
-            ty,
-            tw,
-            th,
-            14,
-            pal.dock_bg,
-            if is_light { 228 } else { 216 },
-            color::WHITE,
-            if is_light { 145 } else { 78 },
-            true,
-        );
-        self.fb.draw_rounded_rect_outline_alpha(
-            tx + 1,
-            ty + 1,
-            tw.saturating_sub(2),
-            th.saturating_sub(2),
-            13,
-            color::WHITE,
-            if is_light { 96 } else { 42 },
-        );
-        icons::draw_dock_icon(&mut self.fb, tx + 11, ty + 11, 36, app_idx);
-        ttf::draw_str(
+        draw_sequoia_toast_card(
             &mut self.fb,
-            tx + 55,
-            ty + 11,
+            (tx, ty, tw, th),
+            pal,
+            app_idx,
             title,
-            13,
-            pal.text_primary,
-            tw.saturating_sub(84),
-        );
-        ttf::draw_str(
-            &mut self.fb,
-            tx + 55,
-            ty + 30,
             body,
-            11,
-            pal.text_muted,
-            tw.saturating_sub(68),
+            is_continuity,
+            with_shadow,
+            close_hov,
         );
-
-        // Subtle circular dismiss `x` pill at top-right of toast
-        let cx = tx + tw.saturating_sub(15);
-        let cy = ty + 14;
-        self.fb.draw_circle_aa_alpha(
-            cx as isize * 2,
-            cy as isize * 2,
-            14,
-            if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
-            if close_hov {
-                if is_light { 44 } else { 62 }
-            } else if is_light {
-                20
-            } else {
-                28
-            },
-        );
-        let x_fg = if close_hov { pal.text_primary } else { pal.text_muted };
-        icons::draw_close_x_aa(&mut self.fb, cx, cy, 3, x_fg);
     }
 
     fn handle_menu_click(&mut self, mx: usize, my: usize) -> bool {
@@ -9659,7 +9803,7 @@ impl DesktopState {
             (
                 SpotlightAction::AboutWmos,
                 i18n::tr("About This WMOS", "关于本机 WMOS"),
-                i18n::tr("WMOS Sequoia v90.0.0 hardware & system specs", "查看 WMOS Sequoia v90.0.0 硬件规格"),
+                i18n::tr("WMOS Sequoia v91.0.0 hardware & system specs", "查看 WMOS Sequoia v91.0.0 硬件规格"),
                 "about this wmos mac version specs hardware guanyu",
             ),
             (
@@ -10164,7 +10308,6 @@ impl DesktopState {
     }
 
     fn draw_spotlight_target_icon(&mut self, target: &SpotlightTarget, ix: usize, iy: usize, sz: usize) {
-        let pal = self.theme.palette();
         match target {
             SpotlightTarget::CalcResult(_, _) => {
                 self.fb.fill_rounded_rect(ix, iy, sz, sz, (sz / 4).max(4), Color::rgb(255, 149, 0));
@@ -10192,7 +10335,7 @@ impl DesktopState {
                         icons::draw_moon_icon_aa(&mut self.fb, ix + pad, iy + pad, inner, color::WHITE);
                     }
                     SpotlightAction::AboutWmos => {
-                        self.fb.fill_rounded_rect(ix, iy, sz, sz, rad, pal.accent);
+                        self.fb.fill_rounded_rect(ix, iy, sz, sz, rad, Color::rgb(10, 132, 255));
                         if sz >= 32 {
                             icons::draw_wmos_emblem(
                                 &mut self.fb,
@@ -10201,18 +10344,48 @@ impl DesktopState {
                                 color::WHITE,
                             );
                         } else {
-                            icons::draw_wmos_emblem(&mut self.fb, ix + 2, iy + 1, color::WHITE);
+                            icons::draw_sf_symbol(
+                                &mut self.fb,
+                                ix + pad,
+                                iy + pad,
+                                inner,
+                                icons::SfSymbolKind::CpuChip,
+                                color::WHITE,
+                            );
                         }
                     }
                     SpotlightAction::CleanUpDesktop => {
-                        icons::draw_dock_icon(&mut self.fb, ix, iy, sz, 2);
+                        self.fb.fill_rounded_rect(ix, iy, sz, sz, rad, Color::rgb(14, 165, 233));
+                        icons::draw_sf_symbol(
+                            &mut self.fb,
+                            ix + pad,
+                            iy + pad,
+                            inner,
+                            icons::SfSymbolKind::Sparkles,
+                            color::WHITE,
+                        );
                     }
                     SpotlightAction::LockScreen => {
                         self.fb.fill_rounded_rect(ix, iy, sz, sz, rad, Color::rgb(71, 85, 105));
-                        icons::draw_lock_icon_aa(&mut self.fb, ix + pad, iy + pad, inner, color::WHITE);
+                        icons::draw_sf_symbol(
+                            &mut self.fb,
+                            ix + pad,
+                            iy + pad,
+                            inner,
+                            icons::SfSymbolKind::Padlock,
+                            color::WHITE,
+                        );
                     }
                     SpotlightAction::SwitchIpadOs | SpotlightAction::SwitchIos => {
-                        icons::draw_dock_icon(&mut self.fb, ix, iy, sz, 7);
+                        self.fb.fill_rounded_rect(ix, iy, sz, sz, rad, Color::rgb(10, 132, 255));
+                        icons::draw_sf_symbol(
+                            &mut self.fb,
+                            ix + pad,
+                            iy + pad,
+                            inner,
+                            icons::SfSymbolKind::AirPlay,
+                            color::WHITE,
+                        );
                     }
                     SpotlightAction::EmptyTrash => {
                         icons::draw_icon_trash_state(&mut self.fb, ix, iy, sz, fs::trash_count() > 0);
@@ -10264,18 +10437,30 @@ impl DesktopState {
                 }
             }
             SpotlightTarget::Ui(_) => {
-                icons::draw_dock_icon(&mut self.fb, ix, iy, sz, 7);
+                let rad = (sz / 4).max(4);
+                let pad = (sz / 6).max(2);
+                self.fb.fill_rounded_rect(ix, iy, sz, sz, rad, Color::rgb(10, 132, 255));
+                icons::draw_sf_symbol(
+                    &mut self.fb,
+                    ix + pad,
+                    iy + pad,
+                    sz.saturating_sub(pad * 2),
+                    icons::SfSymbolKind::CpuChip,
+                    color::WHITE,
+                );
             }
             SpotlightTarget::Theme(th) => {
                 let tp = th.palette();
                 let rad = (sz / 4).max(4);
+                let pad = (sz / 6).max(2);
                 self.fb.fill_rounded_gradient_v(ix, iy, sz, sz, rad, tp.desktop_top, tp.desktop_bottom);
-                let dot_r = (sz / 3).max(3) as isize;
-                self.fb.draw_circle_aa(
-                    ((ix + sz / 2) as isize) * 2,
-                    ((iy + sz / 2) as isize) * 2,
-                    dot_r,
-                    tp.accent,
+                icons::draw_sf_symbol(
+                    &mut self.fb,
+                    ix + pad,
+                    iy + pad,
+                    sz.saturating_sub(pad * 2),
+                    icons::SfSymbolKind::Sliders,
+                    color::WHITE,
                 );
                 self.fb.draw_rounded_rect_outline_alpha(ix, iy, sz, sz, rad, color::WHITE, 110);
             }
@@ -10306,8 +10491,10 @@ impl DesktopState {
             return;
         }
         let is_light = pal.dock_bg.r > 180;
+        let seq_blue = Color::rgb(10, 132, 255);
 
-        self.fb.draw_soft_shadow(sx, sy, sw, sh, 16, 20, 9, 148);
+        self.fb.draw_soft_shadow(sx, sy, sw, sh, 16, 24, 11, if is_light { 92 } else { 164 });
+        self.fb.draw_soft_shadow(sx, sy, sw, sh, 16, 10, 4, if is_light { 48 } else { 96 });
         self.fb.draw_glass_panel(
             sx,
             sy,
@@ -10315,11 +10502,30 @@ impl DesktopState {
             sh,
             16,
             pal.dock_bg,
-            if is_light { 226 } else { 210 },
+            if is_light { 228 } else { 214 },
             color::WHITE,
-            if is_light { 155 } else { 82 },
+            if is_light { 162 } else { 88 },
             true,
         );
+        self.fb.draw_rounded_rect_outline_alpha(
+            sx + 1,
+            sy + 1,
+            sw.saturating_sub(2),
+            sh.saturating_sub(2),
+            15,
+            color::WHITE,
+            if is_light { 114 } else { 44 },
+        );
+        if sw > 32 {
+            self.fb.fill_rect_alpha(
+                sx + 16,
+                sy + 1,
+                sw.saturating_sub(32),
+                1,
+                color::WHITE,
+                if is_light { 215 } else { 118 },
+            );
+        }
 
         // Search query bar (keeps exact y = sy+12..sy+40 geometry for `is_in_spotlight_query_bar`)
         let qx = sx + 12;
@@ -10333,12 +10539,27 @@ impl DesktopState {
             qh,
             8,
             if is_light { color::WHITE } else { Color::rgb(0, 0, 0) },
-            if is_light { 222 } else { 128 },
+            if is_light { 226 } else { 134 },
         );
-        self.fb.draw_focus_ring_aa(qx, qy, qw, qh, 8, pal.accent);
+        self.fb.draw_focus_ring_aa(qx, qy, qw, qh, 8, seq_blue);
         self.fb
             .draw_rounded_rect_outline_alpha(qx, qy, qw, qh, 8, color::WHITE, if is_light { 145 } else { 58 });
-        icons::draw_search_icon(&mut self.fb, sx + 20, sy + 20, pal.text_muted);
+        // Crisp 18px optical search icon well + analytical magnifying glass
+        let mag_col = if is_light {
+            Color::rgb(68, 76, 94)
+        } else {
+            Color::rgb(198, 208, 224)
+        };
+        self.fb.fill_rounded_rect_alpha(
+            qx + 5,
+            qy + 5,
+            18,
+            18,
+            6,
+            color::WHITE,
+            if is_light { 0 } else { 18 },
+        );
+        icons::draw_search_icon(&mut self.fb, qx + 8, qy + 8, mag_col);
         let prompt = if self.spotlight_query.is_empty() {
             String::from(i18n::tr(
                 "Spotlight Search (apps, =math, actions, files)...",
@@ -10420,12 +10641,31 @@ impl DesktopState {
             }
             let is_sel = i == sel;
             if is_sel {
-                self.fb.fill_rounded_rect(left_x, ry, left_w, 24, 7, pal.accent);
+                self.fb.fill_rounded_gradient_v(
+                    left_x,
+                    ry,
+                    left_w,
+                    24,
+                    8,
+                    seq_blue.lighten(12),
+                    seq_blue.darken(10),
+                );
+                self.fb.draw_rounded_rect_outline_alpha(
+                    left_x,
+                    ry,
+                    left_w,
+                    24,
+                    8,
+                    color::WHITE,
+                    58,
+                );
             }
             self.draw_spotlight_target_icon(&m.target, left_x + 6, ry + 3, 18);
             let fg = if is_sel { color::WHITE } else { pal.text_primary };
             let tag_col = if is_sel { Color::rgb(225, 240, 255) } else { pal.text_muted };
             let tag_w = ttf::text_width_px(m.kind, 10).min(34);
+            let cat_sym = spotlight_category_sf_symbol(&m.target);
+            let sym_extra = if cat_sym.is_some() { 16usize } else { 0usize };
             ttf::draw_str(
                 &mut self.fb,
                 left_x + 30,
@@ -10433,8 +10673,12 @@ impl DesktopState {
                 &m.label,
                 12,
                 fg,
-                left_w.saturating_sub(42 + tag_w),
+                left_w.saturating_sub(42 + tag_w + sym_extra),
             );
+            if let Some(sym) = cat_sym {
+                let sym_x = left_x + left_w.saturating_sub(tag_w + 22);
+                icons::draw_sf_symbol(&mut self.fb, sym_x, ry + 6, 12, sym, tag_col);
+            }
             ttf::draw_str(
                 &mut self.fb,
                 left_x + left_w.saturating_sub(tag_w + 6),
@@ -10479,6 +10723,16 @@ impl DesktopState {
                 color::WHITE,
                 if is_light { 140 } else { 36 },
             );
+            if right_w > 22 {
+                self.fb.fill_rect_alpha(
+                    right_x + 11,
+                    py + 1,
+                    right_w.saturating_sub(22),
+                    1,
+                    color::WHITE,
+                    if is_light { 185 } else { 78 },
+                );
+            }
 
             if let Some(chosen) = matches.get(sel) {
                 let p_cx = right_x + right_w / 2;
@@ -10533,16 +10787,24 @@ impl DesktopState {
                 let (ax, ay, aw, ah) = self.spotlight_action_pill_rect();
                 let (lmx, lmy) = self.last_mouse_pos;
                 let pill_hov = pt_in_rect(lmx, lmy, (ax, ay, aw, ah));
-                self.fb.fill_rounded_rect_alpha(
+                let pill_base = if pill_hov {
+                    seq_blue.lighten(14)
+                } else {
+                    seq_blue
+                };
+                self.fb.fill_rounded_gradient_v(
                     ax,
                     ay,
                     aw,
                     ah,
                     8,
-                    pal.accent,
-                    if pill_hov { 248 } else { 216 },
+                    pill_base.lighten(12),
+                    pill_base.darken(12),
                 );
                 self.fb.draw_rounded_rect_outline_alpha(ax, ay, aw, ah, 8, color::WHITE, 96);
+                if aw > 16 {
+                    self.fb.fill_rect_alpha(ax + 8, ay + 1, aw.saturating_sub(16), 1, color::WHITE, 118);
+                }
                 draw_ttf_centered(&mut self.fb, ax, ay + 6, aw, action_lbl, 11, color::WHITE);
             } else {
                 draw_ttf_centered(
@@ -10739,7 +11001,7 @@ impl DesktopState {
         let shown = self.switcher_apps.len().min(8);
         let sel = self.switcher_selected.min(shown.saturating_sub(1));
 
-        self.fb.draw_soft_shadow(hx, hy, hud_w, hud_h, 22, 18, 8, 146);
+        self.fb.draw_soft_shadow(hx, hy, hud_w, hud_h, 22, 20, 9, if is_light { 86 } else { 154 });
         self.fb.draw_glass_panel(
             hx,
             hy,
@@ -10747,11 +11009,30 @@ impl DesktopState {
             hud_h,
             22,
             pal.dock_bg,
-            if is_light { 210 } else { 192 },
+            if is_light { 214 } else { 196 },
             color::WHITE,
-            if is_light { 138 } else { 68 },
+            if is_light { 148 } else { 74 },
             true,
         );
+        self.fb.draw_rounded_rect_outline_alpha(
+            hx + 1,
+            hy + 1,
+            hud_w.saturating_sub(2),
+            hud_h.saturating_sub(2),
+            21,
+            color::WHITE,
+            if is_light { 108 } else { 42 },
+        );
+        if hud_w > 44 {
+            self.fb.fill_rect_alpha(
+                hx + 22,
+                hy + 1,
+                hud_w.saturating_sub(44),
+                1,
+                color::WHITE,
+                if is_light { 210 } else { 112 },
+            );
+        }
 
         let total_row_w = shown * tile + shown.saturating_sub(1) * gap;
         let row_x0 = hx + hud_w.saturating_sub(total_row_w) / 2;
@@ -10759,24 +11040,38 @@ impl DesktopState {
         for (i, &app_idx) in self.switcher_apps.iter().take(shown).enumerate() {
             let ix = row_x0 + i * (tile + gap);
             if i == sel {
-                self.fb.fill_squircle_alpha(
-                    ix.saturating_sub(6),
-                    icon_y.saturating_sub(6),
-                    tile + 12,
-                    tile + 12,
-                    15,
-                    pal.accent,
-                    if is_light { 74 } else { 96 },
-                );
-                self.fb.draw_squircle_rim_aa(
-                    ix.saturating_sub(6),
-                    icon_y.saturating_sub(6),
-                    tile + 12,
-                    tile + 12,
-                    15,
+                let rx = ix.saturating_sub(7);
+                let ry = icon_y.saturating_sub(7);
+                let rw = tile + 14;
+                let rh = tile + 14;
+                self.fb.fill_rounded_rect_alpha(
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    14,
                     color::WHITE,
-                    168,
+                    if is_light { 136 } else { 44 },
                 );
+                self.fb.draw_rounded_rect_outline_alpha(
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    14,
+                    color::WHITE,
+                    if is_light { 220 } else { 168 },
+                );
+                if rw > 28 {
+                    self.fb.fill_rect_alpha(
+                        rx + 14,
+                        ry + 1,
+                        rw.saturating_sub(28),
+                        1,
+                        color::WHITE,
+                        if is_light { 248 } else { 216 },
+                    );
+                }
             }
             icons::draw_dock_icon(&mut self.fb, ix, icon_y, tile, app_idx);
         }
@@ -11282,7 +11577,8 @@ impl DesktopState {
         let (mx, my, mw, mh, entries) = self.ctx_menu_geom(&menu_snap);
         let pal = self.theme.palette();
         let is_light = pal.dock_bg.r > 180;
-        self.fb.draw_soft_shadow(mx, my, mw, mh, 11, 14, 6, 128);
+        let seq_blue = Color::rgb(10, 132, 255);
+        self.fb.draw_soft_shadow(mx, my, mw, mh, 11, 16, 7, if is_light { 82 } else { 142 });
         self.fb.draw_glass_panel(
             mx,
             my,
@@ -11290,11 +11586,30 @@ impl DesktopState {
             mh,
             11,
             pal.dock_bg,
-            if is_light { 222 } else { 206 },
+            if is_light { 226 } else { 210 },
             color::WHITE,
-            if is_light { 140 } else { 78 },
+            if is_light { 150 } else { 82 },
             true,
         );
+        self.fb.draw_rounded_rect_outline_alpha(
+            mx + 1,
+            my + 1,
+            mw.saturating_sub(2),
+            mh.saturating_sub(2),
+            10,
+            color::WHITE,
+            if is_light { 116 } else { 46 },
+        );
+        if mw > 22 {
+            self.fb.fill_rect_alpha(
+                mx + 11,
+                my + 1,
+                mw.saturating_sub(22),
+                1,
+                color::WHITE,
+                if is_light { 202 } else { 104 },
+            );
+        }
         let sep_color = if is_light {
             Color::rgb(120, 126, 140)
         } else {
@@ -11319,9 +11634,18 @@ impl DesktopState {
                     iy + 1,
                     mw.saturating_sub(10),
                     CTX_MENU_ITEM_H.saturating_sub(2),
-                    7,
-                    pal.accent,
-                    215,
+                    6,
+                    seq_blue,
+                    236,
+                );
+                self.fb.draw_rounded_rect_outline_alpha(
+                    mx + 5,
+                    iy + 1,
+                    mw.saturating_sub(10),
+                    CTX_MENU_ITEM_H.saturating_sub(2),
+                    6,
+                    color::WHITE,
+                    48,
                 );
             }
             let fg = if hovered {
@@ -11331,14 +11655,24 @@ impl DesktopState {
             } else {
                 pal.text_primary
             };
+            if let Some(sym) = ctx_menu_item_sf_symbol(*act) {
+                let sym_col = if hovered {
+                    color::WHITE
+                } else if *act == 12 || *act == 32 {
+                    color::TERM_AMBER
+                } else {
+                    pal.text_muted
+                };
+                icons::draw_sf_symbol(&mut self.fb, mx + 10, iy + 6, 13, sym, sym_col);
+            }
             ttf::draw_str(
                 &mut self.fb,
-                mx + 14,
+                mx + 28,
                 iy + 6,
                 lbl,
                 13,
                 fg,
-                mw.saturating_sub(24),
+                mw.saturating_sub(36),
             );
         }
     }
@@ -11533,7 +11867,7 @@ impl DesktopState {
     }
 
     // ========================================================================
-    // Wave 1 (v90.0.0) Tiling Popover, Merged Tabs, Overlays, DND, Capture,
+    // Wave 1 (v91.0.0) Tiling Popover, Merged Tabs, Overlays, DND, Capture,
     // Clipboard History, and Hot Corners
     // ========================================================================
 
@@ -14279,7 +14613,7 @@ impl ActivityMonitorState {
         } else {
             let _ = write!(
                 kpi,
-                "WMOS v90.0.0 {} · {}c · {}sw · {:02}:{:02}",
+                "WMOS v91.0.0 {} · {}c · {}sw · {:02}:{:02}",
                 lic.tier.code(),
                 smp_s.online_cpus,
                 pstat.total_switches,
@@ -15331,7 +15665,7 @@ fn render_terminal_prompt_only(
     draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on, pal);
 }
 
-/// Self-test for v90.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
+/// Self-test for v91.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
 /// Finder file extension associations, and SystemPrefs config round-trip.
 #[allow(dead_code)]
 pub fn desktop_v64_selftest() -> bool {
@@ -15425,7 +15759,7 @@ pub fn desktop_v64_selftest() -> bool {
     }
 }
 
-/// Self-test for v90.0.0 Desktop UX upgrades: Finder `.wapp` classification,
+/// Self-test for v91.0.0 Desktop UX upgrades: Finder `.wapp` classification,
 /// Finder keyboard navigation & live `/` filter, and signed `.wapp` Desktop shortcut pinning.
 #[allow(dead_code)]
 pub fn desktop_v66_ux_selftest() -> bool {
@@ -15650,7 +15984,7 @@ fn cycle_switcher_index(cur: usize, delta: isize, len: usize) -> usize {
     }
 }
 
-/// Self-test for v90.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
+/// Self-test for v91.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
 #[allow(dead_code)]
 pub fn desktop_apple_v67_selftest() -> bool {
     let work = (0usize, 26usize, 1024usize, 674usize);
@@ -15775,7 +16109,7 @@ fn classify_global_shortcut(
 
 fn compute_toast_rect(ui_plugin: UiPluginId, w: usize, h: usize) -> (usize, usize, usize, usize) {
     let tw = 296usize.min(w.saturating_sub(24));
-    let th = 58usize;
+    let th = 56usize;
     match ui_plugin {
         UiPluginId::IpadOs => {
             // Slim single-row iPadOS Dynamic Pill centered symmetrically over Split View work area
@@ -15796,10 +16130,241 @@ fn compute_toast_rect(ui_plugin: UiPluginId, w: usize, h: usize) -> (usize, usiz
         _ => {
             let (_wx, wy, _ww, wh) = plugin::get_plugin(ui_plugin).work_area(w, h);
             let tx = w.saturating_sub(tw + 14);
-            let ty = (wy + wh).saturating_sub(th + 12).max(MACOS_MENU_BAR_H + 10);
+            let ty = (wy + wh).saturating_sub(th + 14).max(MACOS_MENU_BAR_H + 10);
             (tx, ty, tw, th)
         }
     }
+}
+
+/// Reserves a clean `74px` footer strip above the macOS Dock (`max_bottom = h - 148`, e.g. `y = 652`
+/// on `1280x800`) when tiling Terminal to the right half on wide desktops (`w >= 1200`) so bottom-right
+/// Continuity Handoff banners float over 100% open wallpaper with zero overlap.
+fn compute_window_tile_rect(
+    idx: usize,
+    zone: u8,
+    ui_plugin: UiPluginId,
+    w: usize,
+    h: usize,
+    work: (usize, usize, usize, usize),
+) -> (usize, usize, usize, usize) {
+    let (nx, ny, nw, mut nh) = compute_tile_rect(zone, work);
+    if idx == 1 && zone == TILE_ZONE_RIGHT && ui_plugin == UiPluginId::MacOs && w >= 1200 && h >= 720 {
+        let max_bottom = h.saturating_sub(148);
+        if ny + nh > max_bottom {
+            nh = max_bottom.saturating_sub(ny).max(160);
+        }
+    }
+    (nx, ny, nw, nh)
+}
+
+/// Enforces the wide-desktop `max_bottom = h - 148` footer reserve on a right-half Terminal window
+/// (including after F2 multi-device shell cycles that nudge `y` to `64`), guaranteeing `bottom <= 652`
+/// on `1280x800` (`588px` tall, `10px` clear above the `y = 662..718` Continuity Handoff toast).
+fn clamp_right_terminal_for_toast(win: &mut Window, screen_w: usize, screen_h: usize) {
+    if screen_w < 1200 || screen_h < 720 {
+        return;
+    }
+    let (toast_x, _toast_y, _, _) = compute_toast_rect(UiPluginId::MacOs, screen_w, screen_h);
+    let in_right_half = win.x >= screen_w / 2 - 40 && win.x.saturating_add(win.w) > toast_x.saturating_sub(4);
+    if in_right_half {
+        let max_bottom = screen_h.saturating_sub(148);
+        if win.y.saturating_add(win.h) > max_bottom {
+            win.h = max_bottom.saturating_sub(win.y).max(160);
+        }
+    }
+}
+
+/// Maps non-app Spotlight results to crisp category SF Symbols.
+fn spotlight_category_sf_symbol(target: &SpotlightTarget) -> Option<icons::SfSymbolKind> {
+    match target {
+        SpotlightTarget::App(_) => None,
+        SpotlightTarget::CalcResult(_, _) => Some(icons::SfSymbolKind::Sparkles),
+        SpotlightTarget::Action(SpotlightAction::LockScreen) => Some(icons::SfSymbolKind::Padlock),
+        SpotlightTarget::Action(SpotlightAction::OpenTimeMachine) => Some(icons::SfSymbolKind::ClockDial),
+        SpotlightTarget::Action(
+            SpotlightAction::OpenMaps | SpotlightAction::OpenWeather | SpotlightAction::OpenAirDrop,
+        ) => Some(icons::SfSymbolKind::Globe),
+        SpotlightTarget::Action(SpotlightAction::AboutWmos | SpotlightAction::OpenDiskUtility) => {
+            Some(icons::SfSymbolKind::CpuChip)
+        }
+        SpotlightTarget::Action(
+            SpotlightAction::ToggleNightShift
+            | SpotlightAction::ToggleFocusDnd
+            | SpotlightAction::OpenAudioMixer,
+        ) => Some(icons::SfSymbolKind::Sliders),
+        SpotlightTarget::Action(_) => Some(icons::SfSymbolKind::Sparkles),
+        SpotlightTarget::Ui(_) => Some(icons::SfSymbolKind::CpuChip),
+        SpotlightTarget::Theme(_) => Some(icons::SfSymbolKind::Sliders),
+        SpotlightTarget::Wallpaper(_) => Some(icons::SfSymbolKind::Sparkles),
+        SpotlightTarget::Pkg(_) => Some(icons::SfSymbolKind::Globe),
+        SpotlightTarget::File(_) => Some(icons::SfSymbolKind::ClockDial),
+    }
+}
+
+/// Maps key macOS menu bar dropdown actions to leading `13px` SF Symbols.
+fn macos_menu_item_sf_symbol(action_id: u16) -> Option<icons::SfSymbolKind> {
+    match action_id {
+        208 | 600 | 601 | 602 => Some(icons::SfSymbolKind::AirPlay),
+        103 | 109 | 215 | 412 => Some(icons::SfSymbolKind::ArrowRefresh),
+        108 => Some(icons::SfSymbolKind::Padlock),
+        101 | 105 | 400 | 401 | 402 | 403 | 607 => Some(icons::SfSymbolKind::Sliders),
+        100 | 106 | 217 | 306 | 404 | 606 | 609 => Some(icons::SfSymbolKind::Sparkles),
+        _ => None,
+    }
+}
+
+/// Maps key right-click context menu actions to leading `13px` SF Symbols.
+fn ctx_menu_item_sf_symbol(act: usize) -> Option<icons::SfSymbolKind> {
+    match act {
+        2 | 7 | 8 | 11 => Some(icons::SfSymbolKind::Sparkles),
+        4 => Some(icons::SfSymbolKind::Sliders),
+        5 => Some(icons::SfSymbolKind::ArrowRefresh),
+        10 | 30 | 31 => Some(icons::SfSymbolKind::AirPlay),
+        12 | 13 | 32 => Some(icons::SfSymbolKind::Padlock),
+        20 | 21 | 22 => Some(icons::SfSymbolKind::Checkmark),
+        _ => None,
+    }
+}
+
+/// Renders a macOS Sequoia Liquid Glass notification toast card with subtle `1px` top specular
+/// highlight rim, soft downward ambient shadow, Continuity Handoff `AirPlay` accent medallion,
+/// and balanced Apple typography.
+#[allow(clippy::too_many_arguments)]
+fn draw_sequoia_toast_card(
+    fb: &mut Framebuffer,
+    rect: (usize, usize, usize, usize),
+    pal: ThemePalette,
+    app_idx: usize,
+    title: &str,
+    body: &str,
+    is_continuity: bool,
+    with_shadow: bool,
+    close_hov: bool,
+) {
+    let (tx, ty, tw, th) = rect;
+    let is_light = pal.dock_bg.r > 180;
+    if with_shadow {
+        fb.draw_soft_shadow(tx, ty, tw, th, 14, 18, 8, if is_light { 76 } else { 150 });
+        fb.draw_soft_shadow(tx, ty, tw, th, 14, 7, 3, if is_light { 42 } else { 86 });
+    }
+    fb.draw_glass_panel(
+        tx,
+        ty,
+        tw,
+        th,
+        14,
+        pal.dock_bg,
+        if is_light { 230 } else { 218 },
+        color::WHITE,
+        if is_light { 156 } else { 84 },
+        true,
+    );
+    fb.draw_rounded_rect_outline_alpha(
+        tx + 1,
+        ty + 1,
+        tw.saturating_sub(2),
+        th.saturating_sub(2),
+        13,
+        color::WHITE,
+        if is_light { 108 } else { 44 },
+    );
+    if tw > 28 {
+        fb.fill_rect_alpha(
+            tx + 14,
+            ty + 1,
+            tw.saturating_sub(28),
+            1,
+            color::WHITE,
+            if is_light { 216 } else { 118 },
+        );
+    }
+
+    let ic_x = tx + 11;
+    let ic_y = ty + th.saturating_sub(36) / 2;
+    if is_continuity {
+        fb.fill_rounded_gradient_v(
+            ic_x,
+            ic_y,
+            36,
+            36,
+            10,
+            Color::rgb(46, 160, 255),
+            Color::rgb(10, 102, 238),
+        );
+        fb.draw_rounded_rect_outline_alpha(ic_x, ic_y, 36, 36, 10, color::WHITE, 96);
+        fb.fill_rect_alpha(ic_x + 9, ic_y + 1, 18, 1, color::WHITE, 148);
+        icons::draw_sf_symbol(
+            fb,
+            ic_x + 8,
+            ic_y + 8,
+            20,
+            icons::SfSymbolKind::AirPlay,
+            color::WHITE,
+        );
+        // Subtle live Continuity green status badge at bottom-right corner of medallion
+        let bx2 = ((ic_x + 32) as isize) * 2;
+        let by2 = ((ic_y + 32) as isize) * 2;
+        fb.draw_circle_aa_alpha(
+            bx2,
+            by2,
+            11,
+            if is_light { Color::rgb(244, 247, 252) } else { Color::rgb(26, 30, 40) },
+            245,
+        );
+        fb.draw_circle_aa_alpha(bx2, by2, 7, Color::rgb(48, 209, 88), 255);
+    } else {
+        icons::draw_dock_icon(fb, ic_x, ic_y, 36, app_idx);
+    }
+
+    let text_x = tx + 56;
+    let title_y = ty + 10;
+    let body_y = ty + 29;
+    ttf::draw_str(
+        fb,
+        text_x,
+        title_y,
+        title,
+        13,
+        pal.text_primary,
+        tw.saturating_sub(86),
+    );
+    let body_col = if is_continuity {
+        if is_light {
+            Color::rgb(68, 76, 94)
+        } else {
+            Color::rgb(194, 206, 224)
+        }
+    } else {
+        pal.text_muted
+    };
+    ttf::draw_str(
+        fb,
+        text_x,
+        body_y,
+        body,
+        11,
+        body_col,
+        tw.saturating_sub(70),
+    );
+
+    // Subtle circular dismiss `x` pill at top-right of toast
+    let cx = tx + tw.saturating_sub(15);
+    let cy = ty + 14;
+    fb.draw_circle_aa_alpha(
+        cx as isize * 2,
+        cy as isize * 2,
+        14,
+        if is_light { Color::rgb(0, 0, 0) } else { color::WHITE },
+        if close_hov {
+            if is_light { 44 } else { 62 }
+        } else if is_light {
+            20
+        } else {
+            28
+        },
+    );
+    let x_fg = if close_hov { pal.text_primary } else { pal.text_muted };
+    icons::draw_close_x_aa(fb, cx, cy, 3, x_fg);
 }
 
 fn compute_global_ime_rect(ui_plugin: UiPluginId, w: usize, h: usize) -> (usize, usize, usize, usize) {
@@ -15869,7 +16434,7 @@ fn is_ibeam_in_text_pane(win: &Window, idx: usize, mx: usize, my: usize) -> bool
     }
 }
 
-/// Self-test for WMOS v90.0.0 Apple Golden Master polish:
+/// Self-test for WMOS v91.0.0 Apple Golden Master polish:
 /// iPadOS top-center toast placement, global macOS shortcut routing, `CursorStyle::IBeam`
 /// hit detection, and shell-aware Pinyin IME floating bar bounds.
 #[allow(dead_code)]
@@ -15934,7 +16499,7 @@ pub fn desktop_v68_gm_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v90.0.0 Apple Activity Monitor Pro:
+/// Self-test for WMOS v91.0.0 Apple Activity Monitor Pro:
 /// 4-tab switching, rolling 48-sample sparkline ring buffers, merged Ring-3 + Ring-0 process/task
 /// table, and kernel-task Force Quit protection.
 #[allow(dead_code)]
@@ -16044,7 +16609,7 @@ pub fn monitor_v69_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v90.0.0 System Default Text Editor Pro desktop, keyboard, shell,
+/// Self-test for WMOS v91.0.0 System Default Text Editor Pro desktop, keyboard, shell,
 /// and chrome integration.
 #[allow(dead_code)]
 pub fn editor_v70_desktop_selftest() -> bool {
@@ -16530,7 +17095,7 @@ fn draw_cc_sun_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
     }
 }
 
-/// Self-test for WMOS v90.0.0 Apple-Level UI Icon Craft chrome delegations,
+/// Self-test for WMOS v91.0.0 Apple-Level UI Icon Craft chrome delegations,
 /// Trash empty/full states, alias arrow badge, iOS switcher close cross, and Control Center glyphs.
 #[allow(dead_code)]
 pub fn chrome_icons_v71_selftest() -> bool {
@@ -16991,6 +17556,16 @@ fn draw_about_modal_card(
         color::WHITE,
         if is_light { 110 } else { 44 },
     );
+    if aw > 36 {
+        fb.fill_rect_alpha(
+            ax + 18,
+            ay + 1,
+            aw.saturating_sub(36),
+            1,
+            color::WHITE,
+            if is_light { 216 } else { 116 },
+        );
+    }
 
     // Top-left macOS Sequoia red close traffic light with dark rim + specular + centered SDF close cross
     let close_cx = ax + 18;
@@ -17049,7 +17624,7 @@ fn draw_about_modal_card(
     );
     icons::draw_wmos_emblem(fb, orb_cx.saturating_sub(7), orb_cy.saturating_sub(8), color::WHITE);
 
-    // Bold "WMOS Sequoia" title + "Version 90.0.0 (26M9000)" subtitle
+    // Bold "WMOS Sequoia" title + "Version 91.0.0 (26M9100)" subtitle
     let title = "WMOS Sequoia";
     let tw = ttf::text_width_px(title, 18).min(aw.saturating_sub(24));
     let tx = ax + aw.saturating_sub(tw) / 2;
@@ -17060,7 +17635,7 @@ fn draw_about_modal_card(
         ax + 12,
         ay + 110,
         aw.saturating_sub(24),
-        "Version 90.0.0 (26M9000)",
+        "Version 91.0.0 (26M9100)",
         11,
         pal.text_muted,
     );
@@ -17088,21 +17663,31 @@ fn draw_about_modal_card(
         color::WHITE,
         if is_light { 165 } else { 44 },
     );
+    if card_w > 22 {
+        fb.fill_rect_alpha(
+            card_x + 11,
+            card_y + 1,
+            card_w.saturating_sub(22),
+            1,
+            color::WHITE,
+            if is_light { 188 } else { 82 },
+        );
+    }
 
     let cpu_str = format!("{} × x86_64 SMP", smp::summary().online_cpus);
     let mem_str = format!("{} MiB ({} MiB usable)", total_mib, usable_mib);
     let disp_str = format!("{} × {} (32-bit)", screen_w, screen_h);
     let bus_str = String::from(block::active_bus_name());
-    let rows: [(&str, &str); 5] = [
-        (i18n::tr("Processor", "处理器"), &cpu_str),
-        (i18n::tr("Memory", "内存"), &mem_str),
-        (i18n::tr("Display", "显示器"), &disp_str),
-        (i18n::tr("Architecture", "系统架构"), "x86_64-unknown-none"),
-        (i18n::tr("Storage", "存储总线"), &bus_str),
+    let rows: [(&str, &str, icons::SfSymbolKind); 5] = [
+        (i18n::tr("Processor", "处理器"), &cpu_str, icons::SfSymbolKind::CpuChip),
+        (i18n::tr("Memory", "内存"), &mem_str, icons::SfSymbolKind::Sliders),
+        (i18n::tr("Display", "显示器"), &disp_str, icons::SfSymbolKind::Sparkles),
+        (i18n::tr("Architecture", "系统架构"), "x86_64-unknown-none", icons::SfSymbolKind::LockShield),
+        (i18n::tr("Storage", "存储总线"), &bus_str, icons::SfSymbolKind::Globe),
     ];
     let sep_col = if is_light { Color::rgb(140, 148, 162) } else { color::WHITE };
-    let key_col_w = 92usize;
-    for (i, &(k, v)) in rows.iter().enumerate() {
+    let key_col_w = 96usize;
+    for (i, &(k, v, sym)) in rows.iter().enumerate() {
         let ry = card_y + 4 + i * 23;
         if i > 0 {
             fb.fill_rect_alpha(
@@ -17114,7 +17699,8 @@ fn draw_about_modal_card(
                 if is_light { 36 } else { 24 },
             );
         }
-        let kw = ttf::text_width_px(k, 11).min(key_col_w);
+        icons::draw_sf_symbol(fb, card_x + 10, ry + 4, 12, sym, pal.accent_bright);
+        let kw = ttf::text_width_px(k, 11).min(key_col_w.saturating_sub(18));
         ttf::draw_str(
             fb,
             card_x + 10 + key_col_w.saturating_sub(kw),
@@ -17122,7 +17708,7 @@ fn draw_about_modal_card(
             k,
             11,
             pal.text_muted,
-            key_col_w,
+            key_col_w.saturating_sub(16),
         );
         ttf::draw_str(
             fb,
@@ -17146,10 +17732,13 @@ fn draw_about_modal_card(
         (b1_x, 1u8, i18n::tr("System Settings…", "系统设置…")),
         (b2_x, 2u8, i18n::tr("Activity Monitor…", "活动监视器…")),
     ];
+    let seq_blue = Color::rgb(10, 132, 255);
     for &(bx, bid, lbl) in btns.iter() {
         let hov = hovered_btn == Some(bid);
         if hov {
-            fb.fill_rounded_rect(bx, btn_y, btn_w, btn_h, 8, pal.accent);
+            fb.fill_rounded_gradient_v(bx, btn_y, btn_w, btn_h, 8, seq_blue.lighten(14), seq_blue.darken(10));
+            fb.draw_rounded_rect_outline_alpha(bx, btn_y, btn_w, btn_h, 8, color::WHITE, 72);
+            fb.fill_rect_alpha(bx + 8, btn_y + 1, btn_w.saturating_sub(16), 1, color::WHITE, 126);
         } else {
             fb.fill_rounded_rect_alpha(
                 bx,
@@ -17169,6 +17758,14 @@ fn draw_about_modal_card(
                 color::WHITE,
                 if is_light { 165 } else { 54 },
             );
+            fb.fill_rect_alpha(
+                bx + 8,
+                btn_y + 1,
+                btn_w.saturating_sub(16),
+                1,
+                color::WHITE,
+                if is_light { 190 } else { 78 },
+            );
         }
         draw_ttf_centered(
             fb,
@@ -17182,7 +17779,7 @@ fn draw_about_modal_card(
     }
 }
 
-/// Self-test for WMOS v90.0.0 Desktop UX Interactive Polish:
+/// Self-test for WMOS v91.0.0 Desktop UX Interactive Polish:
 /// pure-integer Spotlight calculator, Night Shift + Focus/DND toggle & warm tint,
 /// rubber-band marquee intersection selection, and offscreen `"About This WMOS"` Liquid Glass modal.
 #[allow(dead_code)]
@@ -17296,7 +17893,7 @@ pub fn desktop_ux_v73_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v90.0.0 Window Tiling, Cross-Window Drag & Drop, Rich 20-Slot Clipboard
+/// Self-test for WMOS v91.0.0 Window Tiling, Cross-Window Drag & Drop, Rich 20-Slot Clipboard
 /// History, Screenshot/Recorder Capture Flow, Configurable Hot Corners, and Dynamic Per-App Menus.
 #[allow(dead_code)]
 pub fn desktop_ux_v74_selftest() -> bool {
@@ -17482,4 +18079,156 @@ pub fn desktop_ux_v74_selftest() -> bool {
     } else {
         false
     }
+}
+
+/// Self-test for WMOS v91.0.0 Zero-Overlap Continuity Toast Layout (`1280x800`), Sequoia Toast
+/// Glass + AirPlay Medallion, Spotlight / Menu / Context Menu SF Symbols, and App Switcher ring.
+#[allow(dead_code)]
+pub fn desktop_toast_layout_v91_selftest() -> bool {
+    let screen_w = 1280usize;
+    let screen_h = 800usize;
+    let work = plugin::get_plugin(UiPluginId::MacOs).work_area(screen_w, screen_h);
+
+    // 1. Continuity Handoff toast geometry on 1280x800 macOS: y = 662..718, 14px above Dock (y = 732)
+    let (toast_x, toast_y, toast_w, toast_h) = compute_toast_rect(UiPluginId::MacOs, screen_w, screen_h);
+    let dock_top = screen_h.saturating_sub(MACOS_DOCK_AREA_H);
+    let toast_geom_ok = toast_y == 662
+        && toast_h == 56
+        && toast_y + toast_h == 718
+        && dock_top.saturating_sub(toast_y + toast_h) == 14
+        && toast_x + toast_w <= screen_w;
+
+    // 2. Right-tiled Terminal rect on 1280x800 reserves 74px footer strip (`max_bottom = 652 <= toast_y - 6`)
+    let (tx, ty, tw, th) = compute_window_tile_rect(
+        1,
+        TILE_ZONE_RIGHT,
+        UiPluginId::MacOs,
+        screen_w,
+        screen_h,
+        work,
+    );
+    let direct_tile_zero_overlap = ty + th <= toast_y.saturating_sub(6)
+        && ty + th == 652
+        && tw >= 500
+        && th >= 580
+        && tx >= screen_w / 2;
+
+    // 3. Post-F2 multi-device cycle (y nudged to 64 by iPadOS clamp) still clamps cleanly to y = 652 (h = 588)
+    let mut cycled_term = Window {
+        x: tx,
+        y: 64,
+        w: tw,
+        h: 640,
+        title: "Terminal",
+        active: true,
+    };
+    clamp_right_terminal_for_toast(&mut cycled_term, screen_w, screen_h);
+    let cycled_zero_overlap = cycled_term.y + cycled_term.h <= toast_y.saturating_sub(6)
+        && cycled_term.y + cycled_term.h == 652
+        && cycled_term.h == 588;
+
+    // 4. Verify Continuity Handoff toast card, Spotlight category SF Symbols, Context/Menu SF Symbols,
+    //    and App Switcher r=14 selection ring render cleanly onto an offscreen framebuffer.
+    let fw = 360usize;
+    let fh = 220usize;
+    let mut vram = alloc::vec![0u32; fw * fh];
+    let info = crate::boot_info::FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: fw,
+        height: fh,
+        pitch: fw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(info);
+    let bg = Color::rgb(16, 22, 34);
+    fb.clear(bg);
+    let bg_raw = bg.pack(&info);
+    let pal = Theme::Dark.palette();
+
+    // 4a. Continuity Handoff toast card (specular rim + AirPlay medallion)
+    draw_sequoia_toast_card(
+        &mut fb,
+        (24, 16, 296, 56),
+        pal,
+        1,
+        "Continuity Handoff",
+        "Mac \u{2192} iPad · Terminal",
+        true,
+        true,
+        false,
+    );
+    let top_spec_px = Color::unpack(fb.get_pixel_raw(24 + 148, 16 + 1), &info);
+    let toast_spec_ok = top_spec_px.r > bg.r && top_spec_px.g > bg.g && top_spec_px.b > bg.b;
+
+    // 4b. Spotlight category SF Symbols (all 6 required categories) + Context/Menu leading 13px SF Symbols
+    let spot_targets = [
+        SpotlightTarget::CalcResult(42, String::from("6*7")),
+        SpotlightTarget::Pkg(String::from("weather")),
+        SpotlightTarget::Ui(UiPluginId::MacOs),
+        SpotlightTarget::Theme(Theme::Dark),
+        SpotlightTarget::File(String::from("readme.txt")),
+        SpotlightTarget::Action(SpotlightAction::LockScreen),
+    ];
+    let mut spot_sf_ok = spotlight_category_sf_symbol(&SpotlightTarget::App(1)).is_none();
+    for (i, tgt) in spot_targets.iter().enumerate() {
+        if let Some(sym) = spotlight_category_sf_symbol(tgt) {
+            icons::draw_sf_symbol(&mut fb, 24 + i * 24, 92, 14, sym, Color::rgb(230, 238, 250));
+        } else {
+            spot_sf_ok = false;
+        }
+    }
+    let menu_acts: [u16; 5] = [208, 109, 108, 101, 100];
+    let ctx_acts: [usize; 6] = [10, 5, 12, 4, 2, 20];
+    let mut menu_sf_ok = true;
+    for (i, &aid) in menu_acts.iter().enumerate() {
+        if let Some(sym) = macos_menu_item_sf_symbol(aid) {
+            icons::draw_sf_symbol(&mut fb, 24 + i * 22, 120, 13, sym, Color::rgb(220, 230, 245));
+        } else {
+            menu_sf_ok = false;
+        }
+    }
+    for (i, &cid) in ctx_acts.iter().enumerate() {
+        if let Some(sym) = ctx_menu_item_sf_symbol(cid) {
+            icons::draw_sf_symbol(&mut fb, 160 + i * 22, 120, 13, sym, Color::rgb(220, 230, 245));
+        } else {
+            menu_sf_ok = false;
+        }
+    }
+    // 4c. App Switcher r=14 frosted selection ring + 1px top specular edge
+    fb.fill_rounded_rect_alpha(24, 144, 66, 66, 14, color::WHITE, 44);
+    fb.draw_rounded_rect_outline_alpha(24, 144, 66, 66, 14, color::WHITE, 168);
+    fb.fill_rect_alpha(24 + 14, 144 + 1, 66 - 28, 1, color::WHITE, 216);
+    icons::draw_dock_icon(&mut fb, 31, 151, 52, 1);
+    let sw_spec_px = Color::unpack(fb.get_pixel_raw(24 + 33, 144 + 1), &info);
+    let switcher_ring_ok = sw_spec_px.r > 120 && sw_spec_px.g > 120 && sw_spec_px.b > 120;
+
+    let mut painted = 0usize;
+    for py in 0..fh {
+        for px in 0..fw {
+            if fb.get_pixel_raw(px, py) != bg_raw {
+                painted += 1;
+            }
+        }
+    }
+
+    let ok = toast_geom_ok
+        && direct_tile_zero_overlap
+        && cycled_zero_overlap
+        && toast_spec_ok
+        && spot_sf_ok
+        && menu_sf_ok
+        && switcher_ring_ok
+        && painted > 12_000;
+    if ok {
+        crate::serial_println!(
+            "[wmos] desktop_toast_layout_v91 selftest ok zero_overlap=ok toast_card=ok spotlight_sf=ok menus_sf=ok switcher_ring=ok"
+        );
+    }
+    ok
 }

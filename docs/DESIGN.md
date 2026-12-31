@@ -1669,12 +1669,21 @@ COM1（端口 `0x3F8`，[kernel/src/arch/serial.rs](../kernel/src/arch/serial.rs
   - 彻底清除 `kiosk.rs` 全部纯色圆点占位，全量替换为带顶部高光的苹果圆角徽标 + 分级 SF Symbols（`LockShield`/`CubeTransparent`/`ArrowRefresh`/`CpuChip`/`ClockDial`/`Globe`/`NetworkNodes`/`AntennaWaves`/`HeartEcg`/`Sliders`，新增 `kiosk_icons_v90_selftest()`）；`browser.rs` 升级标签页 Favicon、`14px` 挂锁、`ArrowRefresh`/`HomeOutline`/`StarOutline` 与门户徽标高光修饰（新增 `browser_icons_v90_selftest()` 与 `h39_v90` 聚合自检）。
   - `kernel-aarch64` 落地 `i128` 纯整数 G2 超椭圆 SDF + 4×4 超采样抗锯齿引擎，全量重绘 6 款 Dock 图标（Finder S 曲线、Safari 45° 四面红白指南针、Photos 正片叠底、无白框 Terminal、Monitor、12 齿 Settings）并在分隔线后新增磨砂玻璃废纸篓，同步升级 16×16 超采样 ``、留白电池、CPU 芯片图标与 4 枚 SF Symbol 遥测胶囊（新增 `[wmos-arm64] icons_v90` 自检）。
 
+### 5.93 真 Ring-3 C++20 `<filesystem>`/`<chrono>` 定时 `futex` + `SYS_STATX`/`SYS_SELECT`、零重叠接力横幅与双架构 Sequoia 应用/浮层精修（`v91.0.0`）
+
+- **Ring-3 C++20 `<filesystem>` / `<chrono>` / 定时 `futex` / `SYS_STATX (332)` / `SYS_SELECT (23)` / `SYS_PSELECT6 (270)`（[kernel/src/arch/syscall.rs](../kernel/src/arch/syscall.rs)、[scripts/build-gnu-gcc.sh](../scripts/build-gnu-gcc.sh)）**：
+  - 完整落地 256 字节 Linux `SYS_STATX (332)`（含 `AT_FDCWD`/`AT_EMPTY_PATH`/`dirfd` 与跨 RAMFS/`/disk`/`/usb`/`/opt/gcc`/`/ext4` 解析）、修正 `unlinkat(EISDIR)`/`rmdir(ENOTDIR)` 与目录 `lseek`，新增 `BlockedFutexTimed(uaddr, deadline_ms)` 与 RTC 锚定单调时钟使 `std::condition_variable::wait_for` 精准超时返回 `ETIMEDOUT`；补齐管道感知 `SYS_POLL` 与 `SYS_SELECT`/`SYS_PSELECT6` 位图过滤（新增 `posix_statx_fs_chrono_v91_selftest()` 与随盘实测样例 `/opt/gcc/examples/cpp20_fs_chrono.cpp`）。
+- **零重叠 `苹果多端接力` 横幅与 Sequoia 全局浮层玻璃/SF Symbols 升级（[kernel/src/gfx/desktop.rs](../kernel/src/gfx/desktop.rs)、[kernel/src/gfx/sys_overlays.rs](../kernel/src/gfx/sys_overlays.rs)）**：
+  - `1280×800` 宽屏右半平铺终端底边预留 `74px` 净空（止于 `y = 652`），使右下角 `苹果多端接力` 磨砂卡片（`y = 662..718`，距 Dock `14px`）完全悬浮于纯壁纸区、与终端边框及滚动条零重叠；全面升级 Spotlight、菜单栏下拉、上下文菜单、`Alt+Tab` 切换器、通知中心及 `sys_overlays.rs` 全部 5 枚系统浮层的 `1px` 顶部高光玻璃边框与 SF Symbols（新增 `desktop_toast_layout_v91_selftest()`、`desktop_overlays_v91_selftest()`）。
+- **Sequoia 访达侧边栏、系统设置彩色圆角 SF Symbols 徽标、磁盘工具与 ARM64 交互浮层追平（[kernel/src/gfx/apps.rs](../kernel/src/gfx/apps.rs)、[kernel/src/gfx/apple_utils.rs](../kernel/src/gfx/apple_utils.rs)、[kernel-aarch64/src/{shell_ux,apps_ui}.rs](../kernel-aarch64/src/shell_ux.rs)）**：
+  - 访达侧边栏升级 `14px` SF Symbols 分组与面包屑路径胶囊并直通 `/opt/gcc` 与 `/ext4` 实时浏览；系统设置 7 大类目升级 macOS Sequoia `20×20` 彩色圆角 SF Symbols 徽标并展示 `v91` 工具链/存储能力卡；磁盘工具展示 4 端口 AHCI、`WMOSGCC` 与 `16 MiB ext4` 分段容量条（新增 `apps_sequoia_ui_v91_selftest()` 与 `h40_v91` 聚合自检）；ARM64 同步升级控制中心 `22px` `2px` 同心内边距胶囊滑块、高对比 SDF 符号、Spotlight/通知中心与 24 应用侧栏/音乐/Safari 符号（新增 `[wmos-arm64] overlays_v91` 自检）。
+
 ---
 
 ## 6. 构建、多格式镜像与云端 QEMU 校验体系
 
-- **CI 与自动发布工作流（`v90.0.0`，[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
-  - 在 `ubuntu-latest` 同时编译 `x86_64-unknown-none` 与 `aarch64-unknown-none` 双架构内核、签名版 `dist/WMOS-Launcher.apk`、全部 Ring-3 ELF（含 `dist/exec_gcc_test.elf`）、静态纯 `x86-64-v1` GNU GCC/G++ 13.3.0 工具链磁盘（命中 `v2` 缓存并打包 C11/C++20/多线程样例）与多格式镜像，运行 **10 阶段** `./scripts/verify-qemu.sh`（`[1/10]`–`[10/10]`，同步校验 `h39_v90` 与 `[wmos-arm64] icons_v90`），并在 `v*` 标签自动发布 **`22` 项** GitHub Release 资产：
+- **CI 与自动发布工作流（`v91.0.0`，[.github/workflows/build.yml](../.github/workflows/build.yml)）**：
+  - 在 `ubuntu-latest` 同时编译 `x86_64-unknown-none` 与 `aarch64-unknown-none` 双架构内核、签名版 `dist/WMOS-Launcher.apk`、全部 Ring-3 ELF（含 `dist/exec_gcc_test.elf`）、静态纯 `x86-64-v1` GNU GCC/G++ 13.3.0 工具链磁盘（命中 `v2` 缓存并打包 C11/C++20/多线程/`<filesystem>`+`<chrono>` 样例）与多格式镜像，运行 **10 阶段** `./scripts/verify-qemu.sh`（`[1/10]`–`[10/10]`，同步校验 `h40_v91`、`[wmos-arm64] overlays_v91` 及 Stage `[10/10]` 实机 `cpp20_fs_chrono.cpp`），并在 `v*` 标签自动发布 **`22` 项** GitHub Release 资产：
     - 磁盘与引导镜像（9 项）：`dist/wmos.iso`、`dist/wmos.img`、`dist/wmos.qcow2`、`dist/wmos.vmdk`、`dist/wmos.vhd`、`dist/wmos-arm64.img`、`dist/wmos-arm64.iso`、`dist/wmos-gnu-gcc.img`（含 `gcc` + `g++` C++20 + `pthread` 样例）、`dist/wmos-gnu-gcc-toolchain.tar.gz`。
     - 原生 ARM64 与移动端/装机套件（6 项）：`dist/WMOS-Launcher.apk`、`dist/wmos-aarch64.bin`、`dist/wmos-aarch64-avf.tar.gz`、`dist/wmos-android-kit.tar.gz`、`dist/wmos-pc-installer-kit.tar.gz`、`dist/wmos_flash_usb.ps1`。
     - 校验清单与实机渲染截图（7 项）：`dist/SHA256SUMS.txt`、`dist/boot-preview.png`、`dist/chrome-preview.png`、`dist/ipados-preview.png`、`dist/ios-preview.png`、`dist/kiosk-preview.png`、`dist/arm64-preview.png`。

@@ -18,6 +18,24 @@
 
 ---
 
+## [v91.0.0] - 2027-01-01 (Ring-3 C++20 <filesystem>/<chrono> + SYS_STATX/Timed Futex/SYS_SELECT, Zero-Overlap Continuity Banner, Sequoia Spotlight/Menus/Finder/Settings/DiskUtil & ARM64 Overlays Parity)
+
+- **变更类型**：`feat` / `arch` / `gfx` / `ui` / `arm64` / `toolchain` / `ci` / `docs`
+- **改动文件**：
+  - `T1-CPP20-FS-Chrono-STATX-Select`：`kernel/src/arch/syscall.rs`、`scripts/build-gnu-gcc.sh`
+  - `T2-ZeroOverlap-Toast-Sequoia-Overlays`：`kernel/src/gfx/{desktop,sys_overlays}.rs`
+  - `T3-Sequoia-Finder-Settings-DiskUtil`：`kernel/src/gfx/{apps,apple_utils}.rs`
+  - `T4-ARM64-Sequoia-Overlays-Apps`：`kernel-aarch64/src/{shell_ux,apps_ui}.rs`
+  - 集成、校验与文档：`kernel/src/main.rs`、`kernel-aarch64/src/main.rs`、`scripts/verify-qemu.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `91.0.0` / `26M9100`
+- **变更摘要**：
+  - **Ring-3 C++20 `<filesystem>` / `<chrono>` / 定时 `futex` / `SYS_STATX (332)` / `SYS_SELECT`（`syscall.rs`、`build-gnu-gcc.sh`）**：实现 256 字节 Linux `SYS_STATX (332)`、修正 `unlinkat`/`rmdir`/`dir lseek`、`BlockedFutexTimed` 真实超时唤醒（RTC 锚定单调时钟，支撑 `std::condition_variable::wait_for`）、管道感知 `SYS_POLL` 与 `SYS_SELECT (23)`/`SYS_PSELECT6 (270)`（新增 `posix_statx_fs_chrono_v91_selftest()` 与随盘实测样例 `/opt/gcc/examples/cpp20_fs_chrono.cpp`）。
+  - **零重叠 `苹果多端接力` 横幅与 Sequoia 全局浮层（`desktop.rs`、`sys_overlays.rs`）**：`1280×800` 右侧终端底边止于 `y = 652`（距 `y = 662..718` 接力横幅净空 `10px`，彻底消除右下角滚动条重叠）；全面升级接力卡片、Spotlight、菜单栏下拉、上下文菜单、`Alt+Tab` 切换器、通知中心及 `sys_overlays.rs` 5 枚系统浮层的 `1px` 顶部玻璃高光与 SF Symbols（新增 `desktop_toast_layout_v91_selftest()`、`desktop_overlays_v91_selftest()`）。
+  - **Sequoia 访达/系统设置/磁盘工具与 ARM64 交互浮层追平（`apps.rs`、`apple_utils.rs`、`kernel-aarch64/src/{shell_ux,apps_ui}.rs`）**：访达侧边栏新增 SF Symbols 与 `/opt/gcc` `/ext4` 实时浏览及面包屑路径胶囊；系统设置 7 大类目升级 `20×20` 彩色圆角 SF Symbols 徽标与 `v91` 工具链/存储卡；磁盘工具完善 4 端口 AHCI / `WMOSGCC` / `16 MiB ext4` 展示（新增 `apps_sequoia_ui_v91_selftest()` 与 `h40_v91`）；ARM64 控制中心同步升级 `22px` `2px` 同心内边距胶囊滑块、高对比 SDF 符号、Spotlight/通知中心与 24 应用侧栏/播控符号（新增 `[wmos-arm64] overlays_v91`）。
+- **验证结果**：
+  - 本地双架构门禁与安全审计验证中（待云端 10 阶段 CI 与 6 屏商业视觉 QA 回填）。
+
+---
+
 ## [v90.0.0] - 2026-12-31 (Apple macOS Sequoia / iOS 18 / iPadOS 18 Flagship Dual-Arch UI Icon & SF Symbols Master Overhaul: True G2 Superellipse Squircles + Specular Rim + Contact Shadows, Finder-First HIG Dock + Sequoia Frosted-Mesh Trash, 22 Unified SF Symbols across Control Center / Kiosk / Chrome / Media & 4x Supersampled ARM64 Icons)
 
 - **变更类型**：`feat` / `gfx` / `ui` / `arm64` / `ci` / `docs`

@@ -128,7 +128,8 @@ verify_x64_v1_static_elf() {
        || "${base_name}" == "cpp20_smoke.elf" \
        || "${base_name}" == "mix_smoke.elf" \
        || "${base_name}" == "pthread_c11_smoke.elf" \
-       || "${base_name}" == "pthread_cpp20_smoke.elf" ]]; then
+       || "${base_name}" == "pthread_cpp20_smoke.elf" \
+       || "${base_name}" == "cpp20_fs_chrono_smoke.elf" ]]; then
         # Programs compiled BY WMOS GNU GCC/G++ must contain ZERO non-x86-64-v1 instructions.
         bad_insns="$(printf '%s\n' "${raw_bad}" | grep -v '^$' | sort | uniq -c | head -n 20 || true)"
     else
@@ -863,6 +864,117 @@ if [[ "${PTHREAD_CPP20_SMOKE_OUT}" != "${EXPECTED_PTHREAD_CPP20}" ]]; then
 fi
 echo "[wmos-gcc] Host C++20 pthread/std::thread smoke-test PASS"
 
+cat > "${STAGE_DIR}/examples/cpp20_fs_chrono.cpp" <<'FSCHRONOEOF'
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <mutex>
+#include <string>
+
+int main() {
+    namespace fs = std::filesystem;
+    const fs::path root("/tmp/wmos_fs91_demo");
+    const fs::path sub = root / "sub";
+    const fs::path alpha = sub / "alpha.txt";
+    const fs::path beta = sub / "beta.txt";
+    const fs::path gamma = sub / "gamma.txt";
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    ec.clear();
+
+    if (!fs::create_directories(sub, ec) && !fs::is_directory(sub, ec)) {
+        std::cerr << "create_directories failed: " << ec.message() << '\n';
+        return 1;
+    }
+
+    {
+        std::ofstream out_a(alpha, std::ios::binary | std::ios::trunc);
+        out_a << "wmos-cpp20-fs91\n";
+        if (!out_a.good()) {
+            return 2;
+        }
+    }
+    {
+        std::ofstream out_b(beta, std::ios::binary | std::ios::trunc);
+        out_b << "0123456789abcdef0123456\n";
+        if (!out_b.good()) {
+            return 3;
+        }
+    }
+
+    int files = 0;
+    std::uintmax_t bytes = 0;
+    for (const auto& entry : fs::directory_iterator(sub, ec)) {
+        if (ec) {
+            return 4;
+        }
+        if (entry.is_regular_file(ec) && !ec) {
+            ++files;
+            bytes += fs::file_size(entry.path(), ec);
+            if (ec) {
+                return 5;
+            }
+        }
+    }
+
+    ec.clear();
+    fs::rename(beta, gamma, ec);
+    bool renamed_ok = !ec && fs::exists(gamma, ec) && !ec && !fs::exists(beta, ec) && !ec;
+
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::unique_lock<std::mutex> lk(mtx);
+    auto t0 = std::chrono::steady_clock::now();
+    std::cv_status st = std::cv_status::no_timeout;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        st = cv.wait_for(lk, std::chrono::milliseconds(15));
+        if (st == std::cv_status::timeout) {
+            break;
+        }
+    }
+    auto t1 = std::chrono::steady_clock::now();
+    auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+    bool cv_timeout_ok = (st == std::cv_status::timeout) && (elapsed_ms >= 0);
+
+    ec.clear();
+    fs::remove_all(root, ec);
+    bool removed_ok = !ec && !fs::exists(root, ec) && !ec;
+
+    std::cout << "WMOS_GNU_CPP20_FS_CHRONO_OK files=" << files
+              << " bytes=" << bytes
+              << " renamed=" << (renamed_ok ? "ok" : "fail")
+              << " cv_timeout=" << (cv_timeout_ok ? "ok" : "fail")
+              << " removed=" << (removed_ok ? "ok" : "fail") << '\n';
+
+    bool ok = (files == 2) && (bytes == 40) && renamed_ok && cv_timeout_ok && removed_ok;
+    return ok ? 0 : 1;
+}
+FSCHRONOEOF
+
+echo "[wmos-gcc] Running mandatory host C++20 <filesystem>/<chrono> smoke-test..."
+env -i PATH="${STAGE_DIR}/bin" TMPDIR="${SMOKE_DIR}" \
+    "${STAGE_DIR}/bin/g++" \
+    --sysroot="${STAGE_DIR}" \
+    -static -O2 -Wall -Wextra -std=c++20 -pthread \
+    "${STAGE_DIR}/examples/cpp20_fs_chrono.cpp" -o "${SMOKE_DIR}/cpp20_fs_chrono_smoke.elf"
+
+verify_x64_v1_static_elf "${SMOKE_DIR}/cpp20_fs_chrono_smoke.elf"
+
+CPP20_FS_CHRONO_SMOKE_OUT="$("${SMOKE_DIR}/cpp20_fs_chrono_smoke.elf")"
+EXPECTED_CPP20_FS_CHRONO="WMOS_GNU_CPP20_FS_CHRONO_OK files=2 bytes=40 renamed=ok cv_timeout=ok removed=ok"
+echo "[wmos-gcc] C++20 fs+chrono smoke output: ${CPP20_FS_CHRONO_SMOKE_OUT}"
+if [[ "${CPP20_FS_CHRONO_SMOKE_OUT}" != "${EXPECTED_CPP20_FS_CHRONO}" ]]; then
+    echo "ERROR: C++20 fs+chrono smoke test output mismatch" >&2
+    echo "  expected: ${EXPECTED_CPP20_FS_CHRONO}" >&2
+    echo "  actual:   ${CPP20_FS_CHRONO_SMOKE_OUT}" >&2
+    exit 1
+fi
+echo "[wmos-gcc] Host C++20 <filesystem>/<chrono> smoke-test PASS"
+
 # ==============================================================================
 # Stage 6: Write Manifest & Build FAT32 Disk Image (WMOSGCC) + Tarball
 # ==============================================================================
@@ -886,6 +998,7 @@ MANIFEST_PATH="${STAGE_DIR}/WMOS_GCC_MANIFEST.txt"
     echo "Mix Smoke:    ${MIX_SMOKE_OUT}"
     echo "Pthread C11:  ${PTHREAD_C11_SMOKE_OUT}"
     echo "Pthread C++20: ${PTHREAD_CPP20_SMOKE_OUT}"
+    echo "C++20 FS+Chrono: ${CPP20_FS_CHRONO_SMOKE_OUT}"
     echo "Staged Size:  $(du -sh "${STAGE_DIR}" | awk '{print $1}')"
     echo "Staged Files: $(find "${STAGE_DIR}" -type f | wc -l | tr -d ' ')"
     echo ""
@@ -970,6 +1083,7 @@ for fat_check in \
     "::/examples/cpp20_demo.cpp" \
     "::/examples/pthread_c11.c" \
     "::/examples/pthread_cpp20.cpp" \
+    "::/examples/cpp20_fs_chrono.cpp" \
     "::/examples/mix_proj/Makefile" \
     "::/examples/mix_proj/math_ops.c" \
     "::/examples/mix_proj/main.cpp" \

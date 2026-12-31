@@ -1,4 +1,4 @@
-//! Wave 1 (`v90.0.0`) Apple Media & Utilities Suite: Photos Library, Preview/PDF Reader,
+//! Wave 1 (`v91.0.0`) Apple Media & Utilities Suite: Photos Library, Preview/PDF Reader,
 //! Voice Memos, Disk Utility, Archive Utility, and Time Machine GUI.
 //!
 //! 100% Stable Rust `#![no_std]` pure-integer implementation with Apple Liquid Glass UI,
@@ -31,8 +31,9 @@ use crate::fs::fsck::{
 use crate::fs::snapshot::TimeMachineStore;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
 use crate::gfx::fb::Framebuffer;
+use crate::gfx::icons::SfSymbolKind;
 use crate::gfx::productivity::{self, PdfDocument, PdfPage, encode_pdf14, parse_pdf14};
-use crate::gfx::{jpeg, png, ttf, wallpaper};
+use crate::gfx::{icons, jpeg, png, ttf, wallpaper};
 
 // ============================================================================
 // Locked Wave 1 Public Types
@@ -93,6 +94,18 @@ impl AppleUtilTab {
             Self::Archive => 4,
             Self::TimeMachine => 5,
             Self::PhotoBooth => 6,
+        }
+    }
+
+    const fn sf_symbol(self) -> SfSymbolKind {
+        match self {
+            Self::Photos => SfSymbolKind::Sparkles,
+            Self::Preview => SfSymbolKind::Sliders,
+            Self::VoiceMemos => SfSymbolKind::SpeakerWave,
+            Self::DiskUtility => SfSymbolKind::CubeTransparent,
+            Self::Archive => SfSymbolKind::GridLaunchpad,
+            Self::TimeMachine => SfSymbolKind::ClockDial,
+            Self::PhotoBooth => SfSymbolKind::SunMax,
         }
     }
 }
@@ -266,6 +279,67 @@ fn draw_pill_btn(
         );
         draw_text_centered(fb, r, label, 11, pal.text_primary);
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pill_btn_icon(
+    fb: &mut Framebuffer,
+    r: Rect,
+    symbol: SfSymbolKind,
+    label: &str,
+    pal: ThemePalette,
+    active: bool,
+    accent_fill: bool,
+    hovered: bool,
+) {
+    let light = is_light_pal(pal);
+    let rad = (r.h / 2).min(8);
+    let fg = if accent_fill {
+        let top = if hovered { pal.accent_bright } else { pal.accent };
+        let bot = top.darken(28);
+        fb.fill_rounded_gradient_v(r.x, r.y, r.w, r.h, rad, top, bot);
+        if r.w > 12 {
+            fb.fill_rect_alpha(r.x + 6, r.y + 1, r.w - 12, 1, color::WHITE, 82);
+        }
+        fb.draw_rounded_rect_outline_alpha(r.x, r.y, r.w, r.h, rad, color::WHITE, 78);
+        color::WHITE
+    } else if active {
+        let bg = pal.accent.blend(pal.surface_alt, if light { 48 } else { 80 });
+        fb.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, rad, bg, 232);
+        fb.draw_rounded_rect_outline_alpha(r.x, r.y, r.w, r.h, rad, pal.accent_bright, 170);
+        if light { pal.accent } else { color::WHITE }
+    } else {
+        let base = if light {
+            if hovered { Color::rgb(218, 224, 234) } else { Color::rgb(232, 236, 244) }
+        } else if hovered {
+            Color::rgb(64, 68, 82)
+        } else {
+            Color::rgb(46, 50, 62)
+        };
+        fb.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, rad, base, 215);
+        fb.draw_rounded_rect_outline_alpha(
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            rad,
+            if light { Color::rgb(160, 168, 184) } else { color::WHITE },
+            if light { 120 } else { 36 },
+        );
+        pal.text_primary
+    };
+
+    let sym_sz = 12usize;
+    let gap = 4usize;
+    let max_text_w = r.w.saturating_sub(sym_sz + gap + 10);
+    let tw = ttf::text_width_px(label, 11).min(max_text_w);
+    let total_w = sym_sz + gap + tw;
+    let start_x = r.x + r.w.saturating_sub(total_w) / 2;
+    let sym_y = r.y + r.h.saturating_sub(sym_sz) / 2;
+    icons::draw_sf_symbol(fb, start_x, sym_y, sym_sz, symbol, fg);
+    let glyph_h = if ttf::info().is_some() || ttf::has_cjk_ttf() { 11usize } else { 8usize };
+    let text_y = r.y + r.h.saturating_sub(glyph_h) / 2;
+    ttf::draw_str(fb, start_x + sym_sz + gap, text_y, label, 11, fg, max_text_w);
 }
 
 fn draw_heart_icon(fb: &mut Framebuffer, cx: usize, cy: usize, filled: bool, col: Color) {
@@ -989,7 +1063,7 @@ impl PreviewState {
     fn build_sample_guide_pdf() -> Vec<u8> {
         let mut doc = PdfDocument::new("WMOS v74 User Guide", "WMOS Engineering");
         doc.add_a4_page(vec![
-            String::from("WMOS v90.0.0 - Apple Liquid Glass Desktop Guide"),
+            String::from("WMOS v91.0.0 - Apple Liquid Glass Desktop Guide"),
             String::from("================================================"),
             String::from("1. Overview of the Unified Media & Utilities Suite"),
             String::from("WMOS delivers a 100% pure-integer Rust kernel desktop."),
@@ -1823,6 +1897,38 @@ impl VoiceMemosState {
 // Utility 4: Disk Utility GUI (Block Devices, FAT32, ext4, exFAT, First Aid fsck)
 // ============================================================================
 
+const DISK_SIDEBAR_ROW_Y0: usize = 30;
+const DISK_SIDEBAR_ROW_H: usize = 35;
+const DISK_SIDEBAR_ROW_STEP: usize = 38;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiskIconKind {
+    RamfsNvme,
+    SataDisk,
+    Toolchain,
+    Ext4Vol,
+    Removable,
+}
+
+impl DiskIconKind {
+    const fn sf_symbol(self) -> SfSymbolKind {
+        match self {
+            Self::RamfsNvme | Self::Toolchain => SfSymbolKind::CpuChip,
+            Self::SataDisk | Self::Ext4Vol | Self::Removable => SfSymbolKind::CubeTransparent,
+        }
+    }
+
+    const fn badge_color(self) -> Color {
+        match self {
+            Self::RamfsNvme => Color::rgb(52, 199, 89),
+            Self::SataDisk => Color::rgb(0, 122, 255),
+            Self::Toolchain => Color::rgb(255, 149, 0),
+            Self::Ext4Vol => Color::rgb(88, 86, 214),
+            Self::Removable => Color::rgb(50, 173, 230),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct DiskDeviceEntry {
     name: String,
@@ -1837,11 +1943,14 @@ struct DiskDeviceEntry {
     used_bytes: u64,
     smart_status: &'static str,
     bus_label: &'static str,
+    port_badge: &'static str,
+    icon_kind: DiskIconKind,
 }
 
 #[derive(Clone, Copy)]
 struct StorageBreakdown {
     system_bytes: u64,
+    toolchain_bytes: u64,
     media_bytes: u64,
     docs_bytes: u64,
     snapshot_bytes: u64,
@@ -1855,6 +1964,7 @@ struct DiskUtilityState {
     logs: Vec<String>,
     fsck_verified: bool,
     refreshed: bool,
+    ahci_port_count: usize,
 }
 
 impl DiskUtilityState {
@@ -1864,6 +1974,7 @@ impl DiskUtilityState {
             selected: 0,
             breakdown: StorageBreakdown {
                 system_bytes: 0,
+                toolchain_bytes: 0,
                 media_bytes: 0,
                 docs_bytes: 0,
                 snapshot_bytes: 0,
@@ -1872,6 +1983,7 @@ impl DiskUtilityState {
             logs: vec![String::from("Disk Utility ready. Select a volume and click First Aid.")],
             fsck_verified: false,
             refreshed: false,
+            ahci_port_count: 0,
         }
     }
 
@@ -1885,6 +1997,16 @@ impl DiskUtilityState {
     fn refresh(&mut self, snapshot_stored_bytes: u64) {
         let mut devs = Vec::new();
         let ro = fs::is_disk_readonly();
+        let gcc_info = fs::gcc_disk_info();
+        let gcc_bus = gcc_info.as_ref().map(|g| g.bus);
+        let gcc_files = fs::list_gcc();
+        let gcc_used: u64 = gcc_files.iter().map(|f| f.size as u64).sum();
+        let ext4_mounted = fs::is_ext4_mounted();
+        let ext4_meta = fs::ext4_info();
+        let ext4_bus = ext4_meta.as_ref().map(|e| e.bus);
+        let disk_mounted = fs::is_disk_mounted();
+        let disk_files = fs::list_disk();
+        let disk_used: u64 = disk_files.iter().map(|f| f.size as u64).sum();
 
         // 1. RAMFS Root Volume
         let ram_stats = fs::stats();
@@ -1902,56 +2024,110 @@ impl DiskUtilityState {
             used_bytes: ram_stats.total_bytes as u64,
             smart_status: "Verified",
             bus_label: "Memory Bus",
+            port_badge: "RAMFS",
+            icon_kind: DiskIconKind::RamfsNvme,
         });
 
-        // 2. Live Hardware Block Devices (AHCI / NVMe / VirtIO-Blk / USB)
+        // 2. Live Hardware Block Devices (4-Port SATA AHCI `ahci`-`ahci3` / NVMe / VirtIO-Blk / USB)
+        let mut ahci_ports = 0usize;
         for d in block::list_disks() {
             let cap = d.sectors.saturating_mul(d.lba_bytes as u64);
-            let bus_lbl = match d.bus {
-                BlockBus::Nvme => "PCIe NVMe 1.4",
-                BlockBus::Ahci
-                | BlockBus::Ahci1
-                | BlockBus::Ahci2
-                | BlockBus::Ahci3 => "SATA AHCI",
-                BlockBus::VirtioBlk => "VirtIO-Blk 1.0",
-                BlockBus::Usb => "xHCI USB 3.0",
+            let (bus_lbl, port_badge, default_icon) = match d.bus {
+                BlockBus::Nvme => ("PCIe NVMe 1.4", "nvme", DiskIconKind::RamfsNvme),
+                BlockBus::Ahci => {
+                    ahci_ports += 1;
+                    ("SATA AHCI Port 0", "ahci", DiskIconKind::SataDisk)
+                }
+                BlockBus::Ahci1 => {
+                    ahci_ports += 1;
+                    ("SATA AHCI Port 1", "ahci1", DiskIconKind::SataDisk)
+                }
+                BlockBus::Ahci2 => {
+                    ahci_ports += 1;
+                    ("SATA AHCI Port 2", "ahci2", DiskIconKind::SataDisk)
+                }
+                BlockBus::Ahci3 => {
+                    ahci_ports += 1;
+                    ("SATA AHCI Port 3", "ahci3", DiskIconKind::SataDisk)
+                }
+                BlockBus::VirtioBlk => ("VirtIO-Blk 1.0", "virtio", DiskIconKind::SataDisk),
+                BlockBus::Usb => ("xHCI USB 3.0", "usb", DiskIconKind::Removable),
             };
-            let disk_used: u64 = if d.has_fat32 && fs::is_disk_mounted() {
-                fs::list_disk().iter().map(|f| f.size as u64).sum()
+            let is_gcc_dev = Some(d.bus) == gcc_bus;
+            let is_ext4_dev = Some(d.bus) == ext4_bus;
+            let is_sys_fat = d.has_fat32 && disk_mounted && !is_gcc_dev;
+            let (fs_type, mount_point, mounted, dev_ro, used_bytes, icon_kind) = if is_gcc_dev {
+                (
+                    "FAT32 (WMOSGCC)",
+                    String::from("/opt/gcc"),
+                    true,
+                    true,
+                    gcc_used,
+                    DiskIconKind::Toolchain,
+                )
+            } else if is_ext4_dev {
+                let e_used = ext4_meta
+                    .as_ref()
+                    .map(|info| {
+                        let c = (info.blocks_count as u64).saturating_mul(info.block_size as u64);
+                        let f = (info.free_blocks as u64).saturating_mul(info.block_size as u64);
+                        c.saturating_sub(f)
+                    })
+                    .unwrap_or(0);
+                (
+                    "ext4 (16M Extent)",
+                    String::from("/ext4"),
+                    ext4_mounted,
+                    ro,
+                    e_used,
+                    DiskIconKind::Ext4Vol,
+                )
+            } else if is_sys_fat {
+                (
+                    "GPT / FAT32",
+                    String::from("/disk"),
+                    true,
+                    ro,
+                    disk_used,
+                    default_icon,
+                )
             } else {
-                0
+                (
+                    if d.has_fat32 { "GPT / FAT32" } else { "Raw Block" },
+                    String::from("(Standby)"),
+                    false,
+                    ro,
+                    0,
+                    default_icon,
+                )
             };
             devs.push(DiskDeviceEntry {
                 name: String::from(d.model_str()),
-                subtitle: format!("{} sectors x {} B", d.sectors, d.lba_bytes),
-                fs_type: if d.has_fat32 { "GPT / FAT32" } else { "Raw Block" },
-                mount_point: if d.has_fat32 && fs::is_disk_mounted() {
-                    String::from("/disk")
-                } else {
-                    String::from("(Unmounted)")
-                },
-                mounted: d.has_fat32 && fs::is_disk_mounted(),
-                readonly: ro,
+                subtitle: format!("{} · {} sectors x {} B", port_badge, d.sectors, d.lba_bytes),
+                fs_type,
+                mount_point,
+                mounted,
+                readonly: dev_ro,
                 sectors: d.sectors,
                 block_size: d.lba_bytes,
                 capacity_bytes: cap.max(512),
-                used_bytes: disk_used,
+                used_bytes,
                 smart_status: "Verified",
                 bus_label: bus_lbl,
+                port_badge,
+                icon_kind,
             });
         }
+        self.ahci_port_count = ahci_ports;
 
         // 3. FAT32 System Volume (/disk)
-        let disk_mounted = fs::is_disk_mounted();
-        let disk_files = fs::list_disk();
-        let disk_used: u64 = disk_files.iter().map(|f| f.size as u64).sum();
         let disk_cap = block::active_disk()
             .map(|d| d.sectors.saturating_mul(d.lba_bytes as u64))
             .unwrap_or(64 * 1024 * 1024);
         devs.push(DiskDeviceEntry {
             name: String::from("WMOS System Disk"),
             subtitle: if disk_mounted {
-                format!("{} files mounted", disk_files.len())
+                format!("{} files mounted on {}", disk_files.len(), block::active_bus_name())
             } else {
                 String::from("FAT32 / VFAT LFN standby")
             },
@@ -1964,23 +2140,80 @@ impl DiskUtilityState {
             capacity_bytes: disk_cap.max(4096),
             used_bytes: disk_used,
             smart_status: "Verified",
-            bus_label: "VFS / FAT32",
+            bus_label: block::active_bus_name(),
+            port_badge: "FAT32",
+            icon_kind: DiskIconKind::SataDisk,
         });
 
-        // 4. ext4 Journaling Volume (/ext4)
-        let ext4_mounted = fs::is_ext4_mounted();
-        if let Some(info) = fs::ext4_info() {
+        // 4. GNU GCC/G++ Toolchain Volume (/opt/gcc · WMOSGCC)
+        if let Some(ref info) = gcc_info {
+            let cap = (info.total_clusters as u64)
+                .saturating_mul(info.sectors_per_cluster)
+                .saturating_mul(512)
+                .max(gcc_used.max(4096));
+            let vol_name = if info.volume_label.is_empty() {
+                String::from("WMOSGCC Toolchain")
+            } else {
+                format!("{} Toolchain", info.volume_label)
+            };
+            devs.push(DiskDeviceEntry {
+                name: vol_name,
+                subtitle: format!(
+                    "GNU GCC/G++ 13.3.0 C++20 · {} files · {} (RO)",
+                    info.file_count,
+                    info.bus.name()
+                ),
+                fs_type: "FAT32 (WMOSGCC)",
+                mount_point: String::from("/opt/gcc"),
+                mounted: true,
+                readonly: true,
+                sectors: cap / 512,
+                block_size: 512,
+                capacity_bytes: cap,
+                used_bytes: gcc_used,
+                smart_status: "Verified",
+                bus_label: info.bus.name(),
+                port_badge: "WMOSGCC",
+                icon_kind: DiskIconKind::Toolchain,
+            });
+        } else {
+            devs.push(DiskDeviceEntry {
+                name: String::from("WMOSGCC Toolchain"),
+                subtitle: String::from("GNU GCC/G++ 13.3.0 C++20 (/opt/gcc standby)"),
+                fs_type: "FAT32 (WMOSGCC)",
+                mount_point: String::from("/opt/gcc"),
+                mounted: false,
+                readonly: true,
+                sectors: 524_288,
+                block_size: 512,
+                capacity_bytes: 256 * 1024 * 1024,
+                used_bytes: 0,
+                smart_status: "Ready",
+                bus_label: "ahci0-3",
+                port_badge: "WMOSGCC",
+                icon_kind: DiskIconKind::Toolchain,
+            });
+        }
+
+        // 5. ext4 16 MiB Multi-Group Extent Journaling Volume (/ext4)
+        if let Some(info) = ext4_meta {
             let cap = (info.blocks_count as u64).saturating_mul(info.block_size as u64);
             let free = (info.free_blocks as u64).saturating_mul(info.block_size as u64);
             let j_ok = fs::ext4_journal_info().is_some_and(|j| j.clean);
+            let est_groups = (info.blocks_count.saturating_add(8191) / 8192).max(1);
             devs.push(DiskDeviceEntry {
                 name: if info.label.is_empty() {
                     String::from("Linux ext4 Volume")
                 } else {
                     info.label
                 },
-                subtitle: format!("JBD2 Journal: {}", if j_ok { "Clean" } else { "Active" }),
-                fs_type: "ext4 (JBD2)",
+                subtitle: format!(
+                    "Multi-Group Extent ({} grp) · JBD2: {} · {}",
+                    est_groups,
+                    if j_ok { "Clean" } else { "Active" },
+                    info.bus.name()
+                ),
+                fs_type: "ext4 (16M Extent)",
                 mount_point: String::from("/ext4"),
                 mounted: ext4_mounted,
                 readonly: ro,
@@ -1990,12 +2223,14 @@ impl DiskUtilityState {
                 used_bytes: cap.saturating_sub(free),
                 smart_status: "Verified",
                 bus_label: info.bus.name(),
+                port_badge: "ext4 16M",
+                icon_kind: DiskIconKind::Ext4Vol,
             });
         } else {
             devs.push(DiskDeviceEntry {
                 name: String::from("Linux ext4 Volume"),
-                subtitle: String::from("Extent + JBD2 driver ready"),
-                fs_type: "ext4",
+                subtitle: String::from("16 MiB multi-group extent tree + JBD2 ready"),
+                fs_type: "ext4 (16M Extent)",
                 mount_point: String::from("/ext4"),
                 mounted: false,
                 readonly: false,
@@ -2004,11 +2239,13 @@ impl DiskUtilityState {
                 capacity_bytes: 16 * 1024 * 1024,
                 used_bytes: 0,
                 smart_status: "Ready",
-                bus_label: "ext4/JBD2",
+                bus_label: "ahci0-3",
+                port_badge: "ext4 16M",
+                icon_kind: DiskIconKind::Ext4Vol,
             });
         }
 
-        // 5. exFAT Removable / Cross-Platform Volume Engine
+        // 6. exFAT Removable / Cross-Platform Volume Engine
         devs.push(DiskDeviceEntry {
             name: String::from("exFAT Removable Engine"),
             subtitle: String::from("Microsoft exFAT v1.00 ready"),
@@ -2022,9 +2259,11 @@ impl DiskUtilityState {
             used_bytes: 16 * 1024,
             smart_status: "Verified",
             bus_label: "exFAT HAL",
+            port_badge: "exFAT",
+            icon_kind: DiskIconKind::Removable,
         });
 
-        // Compute segmented storage breakdown across live RAMFS + FAT32 disk files.
+        // Compute segmented storage breakdown across live RAMFS + FAT32 + GCC toolchain files.
         let mut sys_b = 0u64;
         let mut media_b = 0u64;
         let mut docs_b = 0u64;
@@ -2063,6 +2302,7 @@ impl DiskUtilityState {
         let studio_bytes: u64 = STUDIO_ASSETS.iter().map(|a| a.bytes.len() as u64).sum();
         media_b = media_b.saturating_add(studio_bytes);
         let used_total = sys_b
+            .saturating_add(gcc_used)
             .saturating_add(media_b)
             .saturating_add(docs_b)
             .saturating_add(snapshot_stored_bytes);
@@ -2074,6 +2314,7 @@ impl DiskUtilityState {
 
         self.breakdown = StorageBreakdown {
             system_bytes: sys_b,
+            toolchain_bytes: gcc_used,
             media_bytes: media_b,
             docs_bytes: docs_b,
             snapshot_bytes: snapshot_stored_bytes,
@@ -2135,6 +2376,13 @@ impl DiskUtilityState {
         } else if let Ok((seq, _, _)) = fs::ext4_journal_commit_tx() {
             notes.push(format!("ext4 JBD2 commit seq={}", seq));
         }
+        if !fs::has_gcc_disk() {
+            if let Some((info, cnt)) = fs::mount_gcc_fat32() {
+                notes.push(format!("WMOSGCC mounted on {} ({} files)", info.bus.name(), cnt));
+            }
+        } else if let Some(info) = fs::gcc_disk_info() {
+            notes.push(format!("WMOSGCC {} ({} files RO)", info.bus.name(), info.file_count));
+        }
         self.refresh(snapshot_bytes);
         let msg = notes.join(" | ");
         self.push_log(format!("Mount/Sync: {}", msg));
@@ -2154,7 +2402,7 @@ impl DiskUtilityState {
                 vol.list_root().len()
             );
         }
-        let mut report = String::from("WMOS v90.0.0 Disk Utility Volume Report\n");
+        let mut report = String::from("WMOS v91.0.0 Disk Utility Volume Report\n");
         report.push_str(&format!("Generated: {}\n", format_rtc_now()));
         report.push_str(&format!("exFAT Verification: {}\n\n", exfat_status));
         for d in &self.devices {
@@ -2597,12 +2845,12 @@ impl ArchiveState {
         let sample_tar = pack_ustar_tar(&[
             (
                 String::from("README.txt"),
-                b"WMOS v90.0.0 Archive Utility\nSupports POSIX USTAR .tar, .tar.gz, .gz, and PKZIP .zip.\n"
+                b"WMOS v91.0.0 Archive Utility\nSupports POSIX USTAR .tar, .tar.gz, .gz, and PKZIP .zip.\n"
                     .to_vec(),
             ),
             (
                 String::from("manifest.json"),
-                b"{\"os\":\"WMOS\",\"version\":\"90.0.0\",\"format\":\"ustar\"}\n".to_vec(),
+                b"{\"os\":\"WMOS\",\"version\":\"91.0.0\",\"format\":\"ustar\"}\n".to_vec(),
             ),
         ]);
         if let Ok((fmt, members)) = parse_any_archive("wmos_sample.tar", &sample_tar) {
@@ -3756,7 +4004,20 @@ impl AppleUtilsOverlay {
                 pal.text_muted
             };
             let lbl = if compact_tabs { tab.short_label() } else { tab.label() };
-            draw_text_centered(fb, tr, lbl, 11, fg);
+            if tr.w >= 68 {
+                let sym_sz = 11usize;
+                let gap = 3usize;
+                let max_tw = tr.w.saturating_sub(sym_sz + gap + 6);
+                let tw = ttf::text_width_px(lbl, 11).min(max_tw);
+                let start_x = tr.x + tr.w.saturating_sub(sym_sz + gap + tw) / 2;
+                let sym_y = tr.y + tr.h.saturating_sub(sym_sz) / 2;
+                icons::draw_sf_symbol(fb, start_x, sym_y, sym_sz, tab.sf_symbol(), fg);
+                let glyph_h = if ttf::info().is_some() || ttf::has_cjk_ttf() { 11usize } else { 8usize };
+                let text_y = tr.y + tr.h.saturating_sub(glyph_h) / 2;
+                ttf::draw_str(fb, start_x + sym_sz + gap, text_y, lbl, 11, fg, max_tw);
+            } else {
+                draw_text_centered(fb, tr, lbl, 11, fg);
+            }
         }
 
         // 4. Active Utility Content Pane
@@ -4010,11 +4271,22 @@ impl AppleUtilsOverlay {
             let hovered = row.contains(mouse_pos.0, mouse_pos.1);
             if active {
                 fb.fill_rounded_rect_alpha(row.x, row.y, row.w, row.h, 6, pal.accent, 215);
+                if row.w > 10 {
+                    fb.fill_rect_alpha(row.x + 5, row.y + 1, row.w - 10, 1, color::WHITE, 72);
+                }
             } else if hovered {
                 fb.fill_rounded_rect_alpha(row.x, row.y, row.w, row.h, 6, color::WHITE, if light { 120 } else { 22 });
             }
+            let (sym, sym_tint) = match sb_item {
+                PhotoSidebar::Library => (SfSymbolKind::GridLaunchpad, Color::rgb(10, 132, 255)),
+                PhotoSidebar::Favorites => (SfSymbolKind::StarOutline, Color::rgb(255, 45, 85)),
+                PhotoSidebar::Wallpapers => (SfSymbolKind::Sparkles, Color::rgb(88, 86, 214)),
+                PhotoSidebar::Screenshots => (SfSymbolKind::AirPlay, Color::rgb(50, 173, 230)),
+                PhotoSidebar::Albums => (SfSymbolKind::CubeTransparent, Color::rgb(52, 199, 89)),
+            };
             let fg = if active { color::WHITE } else { pal.text_primary };
-            draw_text(fb, row.x + 8, row.y + 6, sb_item.label(), 11, fg, row.w.saturating_sub(30));
+            icons::draw_sf_symbol(fb, row.x + 6, row.y + 6, 12, sym, if active { color::WHITE } else { sym_tint });
+            draw_text(fb, row.x + 22, row.y + 6, sb_item.label(), 11, fg, row.w.saturating_sub(44));
 
             let cnt = match sb_item {
                 PhotoSidebar::Library => self.photos.items.len(),
@@ -4112,9 +4384,10 @@ impl AppleUtilsOverlay {
         let filtered = self.photos.filtered_indices();
         let hdr_text = format!("{}  ({} items)", self.photos.sidebar.label(), filtered.len());
         draw_text(fb, lay.header.x + 12, lay.header.y + 10, &hdr_text, 12, pal.text_primary, lay.header.w.saturating_sub(110));
-        draw_pill_btn(
+        draw_pill_btn_icon(
             fb,
             lay.refresh_btn,
+            SfSymbolKind::ArrowRefresh,
             "Refresh",
             pal,
             false,
@@ -4263,13 +4536,14 @@ impl AppleUtilsOverlay {
             if self.preview.search_focused { pal.accent_bright } else { pal.win_border },
             if self.preview.search_focused { 240 } else { 150 },
         );
+        icons::draw_search_icon(fb, lay.search_box.x + 6, lay.search_box.y + 6, pal.text_muted);
         if self.preview.search_query.is_empty() {
             let ph = if self.preview.search_focused { "Type to search..." } else { "Search PDF..." };
-            draw_text(fb, lay.search_box.x + 7, lay.search_box.y + 6, ph, 10, pal.text_muted, lay.search_box.w.saturating_sub(14));
+            draw_text(fb, lay.search_box.x + 21, lay.search_box.y + 6, ph, 10, pal.text_muted, lay.search_box.w.saturating_sub(26));
         } else {
             let hits = self.preview.search_match_count();
             let q_disp = format!("{} ({})", self.preview.search_query, hits);
-            draw_text(fb, lay.search_box.x + 7, lay.search_box.y + 6, &q_disp, 10, pal.text_primary, lay.search_box.w.saturating_sub(14));
+            draw_text(fb, lay.search_box.x + 21, lay.search_box.y + 6, &q_disp, 10, pal.text_primary, lay.search_box.w.saturating_sub(26));
         }
 
         draw_pill_btn(fb, lay.hl_btn, "HiLite", pal, false, false, lay.hl_btn.contains(mouse_pos.0, mouse_pos.1));
@@ -4547,9 +4821,11 @@ impl AppleUtilsOverlay {
 
         // CoreAudio status badge top-right
         let ep_name = self.voice.coreaudio_graph.active_endpoint().name();
-        let badge_r = Rect::new(lay.deck.right().saturating_sub(124), lay.deck.y + 12, 108, 20);
+        let badge_r = Rect::new(lay.deck.right().saturating_sub(132), lay.deck.y + 12, 116, 20);
         fb.fill_rounded_rect_alpha(badge_r.x, badge_r.y, badge_r.w, badge_r.h, 6, Color::rgb(40, 196, 108), 52);
-        draw_text_centered(fb, badge_r, ep_name, 9, Color::rgb(74, 222, 128));
+        fb.draw_rounded_rect_outline_alpha(badge_r.x, badge_r.y, badge_r.w, badge_r.h, 6, Color::rgb(52, 211, 120), 140);
+        icons::draw_sf_symbol(fb, badge_r.x + 6, badge_r.y + 4, 12, SfSymbolKind::SpeakerWave, Color::rgb(74, 222, 128));
+        draw_text(fb, badge_r.x + 21, badge_r.y + 5, ep_name, 9, Color::rgb(74, 222, 128), badge_r.w.saturating_sub(26));
 
         // Live Animated 64-Bar Waveform Box
         let wf = lay.waveform;
@@ -4680,7 +4956,7 @@ impl AppleUtilsOverlay {
     }
 
     // ------------------------------------------------------------------------
-    // Draw Utility 4: Disk Utility GUI
+    // Draw Utility 4: Disk Utility GUI (macOS Sequoia SF Symbols & Multi-AHCI)
     // ------------------------------------------------------------------------
     fn draw_disk_utility(
         &mut self,
@@ -4704,151 +4980,343 @@ impl AppleUtilsOverlay {
             if light { 110 } else { 22 },
         );
 
-        draw_text(fb, lay.sidebar.x + 12, lay.sidebar.y + 10, "DISKS & VOLUMES", 10, pal.text_muted, lay.sidebar.w - 20);
+        // Sidebar Header with SF Symbol + 4-Port AHCI micro-badge
+        icons::draw_sf_symbol(
+            fb,
+            lay.sidebar.x + 10,
+            lay.sidebar.y + 8,
+            13,
+            SfSymbolKind::CubeTransparent,
+            pal.accent_bright,
+        );
+        draw_text(
+            fb,
+            lay.sidebar.x + 26,
+            lay.sidebar.y + 10,
+            "DISKS",
+            10,
+            pal.text_muted,
+            lay.sidebar.w.saturating_sub(92),
+        );
+        let ahci_tag = if self.disk.ahci_port_count > 0 {
+            format!("AHCI x{}", self.disk.ahci_port_count)
+        } else {
+            String::from("4P AHCI")
+        };
+        let ahci_r = Rect::new(lay.sidebar.right().saturating_sub(62), lay.sidebar.y + 7, 54, 15);
+        fb.fill_rounded_rect_alpha(ahci_r.x, ahci_r.y, ahci_r.w, ahci_r.h, 4, Color::rgb(14, 165, 233), if light { 34 } else { 52 });
+        fb.draw_rounded_rect_outline_alpha(ahci_r.x, ahci_r.y, ahci_r.w, ahci_r.h, 4, Color::rgb(56, 189, 248), 140);
+        draw_text_centered(
+            fb,
+            ahci_r,
+            &ahci_tag,
+            9,
+            if light { Color::rgb(3, 105, 161) } else { Color::rgb(125, 211, 252) },
+        );
+
         for (i, dev) in self.disk.devices.iter().enumerate() {
-            let ry = lay.sidebar.y + 30 + i * 46;
-            if ry + 42 > lay.sidebar.bottom() {
+            let ry = lay.sidebar.y + DISK_SIDEBAR_ROW_Y0 + i * DISK_SIDEBAR_ROW_STEP;
+            if ry + DISK_SIDEBAR_ROW_H > lay.sidebar.bottom() {
                 break;
             }
-            let row = Rect::new(lay.sidebar.x + 8, ry, lay.sidebar.w.saturating_sub(16), 40);
+            let row = Rect::new(
+                lay.sidebar.x + 7,
+                ry,
+                lay.sidebar.w.saturating_sub(14),
+                DISK_SIDEBAR_ROW_H,
+            );
             let sel = i == self.disk.selected;
             let hov = row.contains(mouse_pos.0, mouse_pos.1);
             if sel {
-                fb.fill_rounded_rect_alpha(row.x, row.y, row.w, row.h, 7, pal.accent, 212);
+                let sel_col = if light {
+                    pal.accent
+                } else {
+                    pal.accent.blend(Color::rgb(58, 72, 102), 54)
+                };
+                fb.fill_rounded_rect_alpha(row.x, row.y, row.w, row.h, 7, sel_col, 224);
+                if row.w > 14 {
+                    fb.fill_rect_alpha(row.x + 7, row.y + 1, row.w - 14, 1, color::WHITE, if light { 92 } else { 64 });
+                }
+                fb.draw_rounded_rect_outline_alpha(row.x, row.y, row.w, row.h, 7, color::WHITE, 56);
             } else if hov {
-                fb.fill_rounded_rect_alpha(row.x, row.y, row.w, row.h, 7, color::WHITE, if light { 120 } else { 20 });
+                fb.fill_rounded_rect_alpha(row.x, row.y, row.w, row.h, 7, color::WHITE, if light { 126 } else { 22 });
             }
-            // Drive indicator dot
-            let dot_col = if dev.mounted { Color::rgb(52, 199, 89) } else { Color::rgb(142, 148, 160) };
-            fb.draw_circle_aa((row.x + 12) as isize * 2, (row.y + 14) as isize * 2, 7, dot_col);
+
+            // 20x20 Sequoia colored rounded-square SF Symbol drive icon
+            let bx = row.x + 6;
+            let by = row.y + (row.h.saturating_sub(20)) / 2;
+            let badge_base = dev.icon_kind.badge_color();
+            if sel {
+                fb.fill_rounded_rect_alpha(bx, by, 20, 20, 5, color::WHITE, 44);
+                fb.draw_rounded_rect_outline_alpha(bx, by, 20, 20, 5, color::WHITE, 96);
+            } else {
+                fb.fill_rounded_gradient_v(bx, by, 20, 20, 5, badge_base.lighten(18), badge_base.darken(14));
+                fb.fill_rect_alpha(bx + 4, by + 1, 12, 1, color::WHITE, 120);
+            }
+            icons::draw_sf_symbol(fb, bx + 3, by + 3, 14, dev.icon_kind.sf_symbol(), color::WHITE);
+
             let fg1 = if sel { color::WHITE } else { pal.text_primary };
             let fg2 = if sel { Color::rgb(228, 238, 255) } else { pal.text_muted };
-            draw_text(fb, row.x + 22, row.y + 6, &dev.name, 11, fg1, row.w.saturating_sub(28));
-            let sub = format!("{} | {}", dev.fs_type, dev.mount_point);
-            draw_text(fb, row.x + 22, row.y + 22, &sub, 9, fg2, row.w.saturating_sub(28));
+            let text_w = row.w.saturating_sub(48);
+            draw_text(fb, row.x + 31, row.y + 5, &dev.name, 10, fg1, text_w);
+            let sub = format!("{} · {}", dev.port_badge, dev.mount_point);
+            draw_text(fb, row.x + 31, row.y + 19, &sub, 9, fg2, text_w);
+
+            // Right-edge status SF Symbol (`Checkmark` mounted RW, `LockShield` verified RO)
+            let sx = row.right().saturating_sub(15);
+            let sy = row.y + (row.h.saturating_sub(11)) / 2;
+            if dev.readonly && dev.mounted {
+                icons::draw_sf_symbol(
+                    fb,
+                    sx,
+                    sy,
+                    11,
+                    SfSymbolKind::LockShield,
+                    if sel { color::WHITE } else { Color::rgb(255, 149, 0) },
+                );
+            } else if dev.mounted {
+                icons::draw_sf_symbol(
+                    fb,
+                    sx,
+                    sy,
+                    11,
+                    SfSymbolKind::Checkmark,
+                    if sel { color::WHITE } else { Color::rgb(52, 199, 89) },
+                );
+            }
         }
 
-        // Action Toolbar Buttons
-        draw_pill_btn(
+        // Action Toolbar Buttons with SF Symbols
+        draw_pill_btn_icon(
             fb,
             lay.first_aid_btn,
-            "First Aid (fsck)",
+            if self.disk.fsck_verified { SfSymbolKind::Checkmark } else { SfSymbolKind::LockShield },
+            "First Aid",
             pal,
             self.disk.fsck_verified,
             true,
             lay.first_aid_btn.contains(mouse_pos.0, mouse_pos.1),
         );
-        draw_pill_btn(
+        draw_pill_btn_icon(
             fb,
             lay.mount_btn,
-            "Mount / Sync",
+            SfSymbolKind::ArrowRefresh,
+            "Mount/Sync",
             pal,
             false,
             false,
             lay.mount_btn.contains(mouse_pos.0, mouse_pos.1),
         );
-        draw_pill_btn(
+        draw_pill_btn_icon(
             fb,
             lay.demo_btn,
-            "Create Demo Volume Info",
+            SfSymbolKind::CubeTransparent,
+            "Export Volume Info",
             pal,
             false,
             false,
             lay.demo_btn.contains(mouse_pos.0, mouse_pos.1),
         );
 
-        // Top Segmented Storage Allocation Bar
+        // Sleek Apple-style Segmented Colored Capacity Breakdown Bar
         let bd = self.disk.breakdown;
         let total = bd
             .system_bytes
+            .saturating_add(bd.toolchain_bytes)
             .saturating_add(bd.media_bytes)
             .saturating_add(bd.docs_bytes)
             .saturating_add(bd.snapshot_bytes)
             .saturating_add(bd.free_bytes)
             .max(1);
-        let track_bg = if light { Color::rgb(214, 220, 232) } else { Color::rgb(36, 40, 52) };
-        fb.fill_rounded_rect(lay.bar.x, lay.bar.y, lay.bar.w, lay.bar.h, 6, track_bg);
+        let used_all = total.saturating_sub(bd.free_bytes);
+        let cap_hdr = format!(
+            "Capacity Breakdown  ({} used / {} total)",
+            format_bytes(used_all),
+            format_bytes(total)
+        );
+        draw_text(
+            fb,
+            lay.bar.x,
+            lay.bar.y.saturating_sub(14),
+            &cap_hdr,
+            9,
+            pal.text_muted,
+            lay.bar.w,
+        );
 
-        let segments: [(&str, u64, Color); 4] = [
-            ("System", bd.system_bytes, Color::rgb(10, 132, 255)),
-            ("Media", bd.media_bytes, Color::rgb(191, 90, 242)),
-            ("Docs", bd.docs_bytes, Color::rgb(255, 159, 10)),
-            ("Snapshots", bd.snapshot_bytes, Color::rgb(48, 176, 199)),
+        let track_bg = if light { Color::rgb(214, 220, 232) } else { Color::rgb(30, 34, 46) };
+        fb.fill_rounded_rect(lay.bar.x, lay.bar.y, lay.bar.w, lay.bar.h, 6, track_bg);
+        if lay.bar.w > 12 {
+            fb.fill_rect_alpha(lay.bar.x + 6, lay.bar.y + 1, lay.bar.w - 12, 1, Color::rgb(0, 0, 0), if light { 26 } else { 70 });
+        }
+
+        let segments: [(&str, u64, Color); 5] = [
+            ("System", bd.system_bytes, Color::rgb(0, 122, 255)),
+            ("GCC", bd.toolchain_bytes, Color::rgb(255, 149, 0)),
+            ("Media", bd.media_bytes, Color::rgb(175, 82, 222)),
+            ("Docs", bd.docs_bytes, Color::rgb(52, 199, 89)),
+            ("Snaps", bd.snapshot_bytes, Color::rgb(48, 176, 199)),
         ];
         let mut sx = lay.bar.x + 2;
         let usable_w = lay.bar.w.saturating_sub(4);
+        let seg_h = lay.bar.h.saturating_sub(4);
         for &(_, bytes, col) in &segments {
             if bytes == 0 {
                 continue;
             }
             let sw = (((bytes as u128) * (usable_w as u128)) / (total as u128)) as usize;
-            let seg_w = sw.max(10).min(lay.bar.right().saturating_sub(sx + 2));
+            let seg_w = sw.max(8).min(lay.bar.right().saturating_sub(sx + 2));
             if seg_w > 0 {
-                fb.fill_rounded_rect(sx, lay.bar.y + 2, seg_w, lay.bar.h.saturating_sub(4), 4, col);
+                fb.fill_rounded_gradient_v(sx, lay.bar.y + 2, seg_w, seg_h, 4, col.lighten(18), col.darken(14));
+                if seg_w > 6 {
+                    fb.fill_rect_alpha(sx + 3, lay.bar.y + 3, seg_w - 6, 1, color::WHITE, 118);
+                }
                 sx += seg_w + 1;
+                if sx < lay.bar.right().saturating_sub(2) {
+                    fb.fill_rect_alpha(sx - 1, lay.bar.y + 2, 1, seg_h, track_bg, 220);
+                }
             }
         }
-        fb.draw_rounded_rect_outline_alpha(lay.bar.x, lay.bar.y, lay.bar.w, lay.bar.h, 6, color::WHITE, if light { 120 } else { 42 });
+        fb.draw_rounded_rect_outline_alpha(
+            lay.bar.x,
+            lay.bar.y,
+            lay.bar.w,
+            lay.bar.h,
+            6,
+            if light { pal.win_border } else { color::WHITE },
+            if light { 140 } else { 42 },
+        );
 
         // Storage Legend Row
         let leg_y = lay.bar.bottom() + 6;
         let mut lx = lay.bar.x;
-        let legend_items: [(&str, u64, Color); 5] = [
-            ("System", bd.system_bytes, Color::rgb(10, 132, 255)),
-            ("Media", bd.media_bytes, Color::rgb(191, 90, 242)),
-            ("Docs", bd.docs_bytes, Color::rgb(255, 159, 10)),
+        let legend_items: [(&str, u64, Color); 6] = [
+            ("Sys", bd.system_bytes, Color::rgb(0, 122, 255)),
+            ("GCC", bd.toolchain_bytes, Color::rgb(255, 149, 0)),
+            ("Media", bd.media_bytes, Color::rgb(175, 82, 222)),
+            ("Docs", bd.docs_bytes, Color::rgb(52, 199, 89)),
             ("Snaps", bd.snapshot_bytes, Color::rgb(48, 176, 199)),
             ("Free", bd.free_bytes, Color::rgb(130, 136, 152)),
         ];
-        let step_x = (lay.bar.w / 5).max(86);
+        let step_x = (lay.bar.w / 6).max(66);
         for &(name, bytes, col) in &legend_items {
-            if lx + 64 > lay.bar.right() {
+            if lx + 52 > lay.bar.right() {
                 break;
             }
-            fb.fill_rounded_rect(lx, leg_y + 2, 8, 8, 2, col);
+            fb.fill_rounded_rect(lx, leg_y + 2, 7, 7, 2, col);
             let txt = format!("{} {}", name, format_bytes(bytes));
-            draw_text(fb, lx + 12, leg_y, &txt, 9, pal.text_muted, step_x.saturating_sub(14));
+            draw_text(fb, lx + 10, leg_y, &txt, 9, pal.text_muted, step_x.saturating_sub(11));
             lx += step_x;
         }
 
         // Device Telemetry & S.M.A.R.T. Card
         let card_bg = if light { Color::rgb(236, 240, 248) } else { Color::rgb(28, 32, 44) };
         fb.fill_rounded_rect_alpha(lay.info_card.x, lay.info_card.y, lay.info_card.w, lay.info_card.h, 9, card_bg, 232);
+        if lay.info_card.w > 16 {
+            fb.fill_rect_alpha(lay.info_card.x + 8, lay.info_card.y + 1, lay.info_card.w - 16, 1, color::WHITE, if light { 110 } else { 32 });
+        }
         fb.draw_rounded_rect_outline_alpha(lay.info_card.x, lay.info_card.y, lay.info_card.w, lay.info_card.h, 9, color::WHITE, if light { 130 } else { 32 });
 
         if let Some(dev) = self.disk.devices.get(self.disk.selected) {
-            draw_text(fb, lay.info_card.x + 12, lay.info_card.y + 10, &dev.name, 13, pal.text_primary, lay.info_card.w.saturating_sub(150));
-            // S.M.A.R.T. Health Pill Badge
-            let smart_r = Rect::new(lay.info_card.right().saturating_sub(136), lay.info_card.y + 8, 124, 22);
-            fb.fill_rounded_rect_alpha(smart_r.x, smart_r.y, smart_r.w, smart_r.h, 11, Color::rgb(40, 196, 108), 54);
-            fb.draw_rounded_rect_outline_alpha(smart_r.x, smart_r.y, smart_r.w, smart_r.h, 11, Color::rgb(52, 211, 120), 180);
+            // Leading 20x20 Sequoia colored rounded-square SF Symbol badge
+            let hbx = lay.info_card.x + 10;
+            let hby = lay.info_card.y + 8;
+            let hcol = dev.icon_kind.badge_color();
+            fb.fill_rounded_gradient_v(hbx, hby, 20, 20, 5, hcol.lighten(18), hcol.darken(14));
+            fb.fill_rect_alpha(hbx + 4, hby + 1, 12, 1, color::WHITE, 128);
+            icons::draw_sf_symbol(fb, hbx + 3, hby + 3, 14, dev.icon_kind.sf_symbol(), color::WHITE);
+
+            draw_text(
+                fb,
+                hbx + 26,
+                lay.info_card.y + 11,
+                &dev.name,
+                12,
+                pal.text_primary,
+                lay.info_card.w.saturating_sub(186),
+            );
+
+            // S.M.A.R.T. Health Pill Badge with LockShield SF Symbol
+            let smart_r = Rect::new(lay.info_card.right().saturating_sub(140), lay.info_card.y + 8, 130, 20);
+            fb.fill_rounded_rect_alpha(smart_r.x, smart_r.y, smart_r.w, smart_r.h, 10, Color::rgb(40, 196, 108), 50);
+            fb.draw_rounded_rect_outline_alpha(smart_r.x, smart_r.y, smart_r.w, smart_r.h, 10, Color::rgb(52, 211, 120), 178);
+            icons::draw_sf_symbol(fb, smart_r.x + 6, smart_r.y + 4, 12, SfSymbolKind::LockShield, Color::rgb(52, 211, 120));
             let smart_lbl = format!("S.M.A.R.T.: {}", dev.smart_status);
-            draw_text_centered(fb, smart_r, &smart_lbl, 9, Color::rgb(74, 222, 128));
+            draw_text(
+                fb,
+                smart_r.x + 21,
+                smart_r.y + 5,
+                &smart_lbl,
+                9,
+                if light { Color::rgb(22, 128, 66) } else { Color::rgb(74, 222, 128) },
+                smart_r.w.saturating_sub(25),
+            );
+
+            // Compact Sequoia capability pills (Port / Volume / Mount state)
+            let pill_y = lay.info_card.y + 33;
+            let mut px_p = lay.info_card.x + 10;
+            let state_col = if dev.mounted {
+                if dev.readonly { Color::rgb(255, 149, 0) } else { Color::rgb(52, 199, 89) }
+            } else {
+                Color::rgb(142, 142, 147)
+            };
+            let state_sym = if dev.readonly && dev.mounted {
+                SfSymbolKind::LockShield
+            } else if dev.mounted {
+                SfSymbolKind::Checkmark
+            } else {
+                SfSymbolKind::ClockDial
+            };
+            let state_txt = if dev.mounted {
+                if dev.readonly { "Mounted RO" } else { "Mounted RW" }
+            } else {
+                "Standby"
+            };
+            let badge_specs: [(&str, Color, SfSymbolKind); 4] = [
+                (dev.port_badge, hcol, dev.icon_kind.sf_symbol()),
+                (dev.fs_type, Color::rgb(99, 102, 241), SfSymbolKind::Sliders),
+                (state_txt, state_col, state_sym),
+                (
+                    if fs::has_gcc_disk() { "WMOSGCC /opt/gcc" } else { "4P AHCI / ext4 16M" },
+                    Color::rgb(14, 165, 233),
+                    SfSymbolKind::CpuChip,
+                ),
+            ];
+            for &(lbl, bcol, bsym) in &badge_specs {
+                let bw = (ttf::text_width_px(lbl, 9) + 22).clamp(50, 128);
+                if px_p + bw > lay.info_card.right().saturating_sub(8) {
+                    break;
+                }
+                fb.fill_rounded_rect_alpha(px_p, pill_y, bw, 16, 5, bcol, if light { 30 } else { 46 });
+                fb.draw_rounded_rect_outline_alpha(px_p, pill_y, bw, 16, 5, bcol, 138);
+                let fg_b = if light { bcol.darken(32) } else { bcol.lighten(54) };
+                icons::draw_sf_symbol(fb, px_p + 4, pill_y + 3, 10, bsym, fg_b);
+                draw_text(fb, px_p + 16, pill_y + 3, lbl, 9, fg_b, bw.saturating_sub(19));
+                px_p += bw + 5;
+            }
 
             let r1 = format!(
-                "Filesystem: {}   |   Bus: {}   |   Mount: {} ({})",
-                dev.fs_type,
+                "Bus: {}  |  Mount: {}  |  Capacity: {} ({} used)",
                 dev.bus_label,
                 dev.mount_point,
-                if dev.mounted { if dev.readonly { "Read-Only" } else { "Mounted RW" } } else { "Standby" }
+                format_bytes(dev.capacity_bytes),
+                format_bytes(dev.used_bytes)
             );
             let r2 = format!(
-                "Capacity: {}   |   Used: {}   |   Sectors: {}   |   Block Size: {} B",
-                format_bytes(dev.capacity_bytes),
-                format_bytes(dev.used_bytes),
+                "Sectors: {} x {} B  |  {}",
                 dev.sectors,
-                dev.block_size
+                dev.block_size,
+                dev.subtitle
             );
-            let r3 = format!("Notes: {}", dev.subtitle);
-            draw_text(fb, lay.info_card.x + 12, lay.info_card.y + 36, &r1, 10, pal.text_primary, lay.info_card.w - 24);
-            draw_text(fb, lay.info_card.x + 12, lay.info_card.y + 58, &r2, 10, pal.text_muted, lay.info_card.w - 24);
-            draw_text(fb, lay.info_card.x + 12, lay.info_card.y + 80, &r3, 10, pal.accent_bright, lay.info_card.w - 24);
+            draw_text(fb, lay.info_card.x + 10, lay.info_card.y + 56, &r1, 10, pal.text_primary, lay.info_card.w - 20);
+            draw_text(fb, lay.info_card.x + 10, lay.info_card.y + 76, &r2, 10, pal.accent_bright, lay.info_card.w - 20);
         }
 
         // First Aid Live Diagnostic Log Console
         fb.fill_rounded_rect_alpha(lay.log_box.x, lay.log_box.y, lay.log_box.w, lay.log_box.h, 8, Color::rgb(12, 15, 22), 238);
         fb.draw_rounded_rect_outline_alpha(lay.log_box.x, lay.log_box.y, lay.log_box.w, lay.log_box.h, 8, color::WHITE, 28);
-        draw_text(fb, lay.log_box.x + 10, lay.log_box.y + 6, "FIRST AID / FSCK LIVE CONSOLE", 9, Color::rgb(100, 180, 255), lay.log_box.w - 20);
+        icons::draw_sf_symbol(fb, lay.log_box.x + 8, lay.log_box.y + 5, 11, SfSymbolKind::LockShield, Color::rgb(100, 180, 255));
+        draw_text(fb, lay.log_box.x + 22, lay.log_box.y + 6, "FIRST AID / FSCK LIVE CONSOLE", 9, Color::rgb(100, 180, 255), lay.log_box.w - 30);
         let max_lines = (lay.log_box.h.saturating_sub(24)) / 14;
         let start = self.disk.logs.len().saturating_sub(max_lines);
         for (i, line) in self.disk.logs[start..].iter().enumerate() {
@@ -4898,9 +5366,10 @@ impl AppleUtilsOverlay {
         );
         draw_text(fb, lay.left.x + 12, lay.left.y + 26, &meta, 9, pal.text_muted, lay.left.w - 24);
 
-        draw_pill_btn(
+        draw_pill_btn_icon(
             fb,
             lay.extract_btn,
+            SfSymbolKind::CubeTransparent,
             "Extract Here",
             pal,
             false,
@@ -4912,9 +5381,10 @@ impl AppleUtilsOverlay {
         } else {
             "Next Archive..."
         };
-        draw_pill_btn(
+        draw_pill_btn_icon(
             fb,
             lay.cycle_btn,
+            SfSymbolKind::ArrowRefresh,
             cycle_lbl,
             pal,
             false,
@@ -4961,9 +5431,10 @@ impl AppleUtilsOverlay {
         let sub_r = format!("{} selected -> /disk/Documents/archive.tar", sel_cnt);
         draw_text(fb, lay.right.x + 12, lay.right.y + 26, &sub_r, 9, pal.text_muted, lay.right.w - 24);
 
-        draw_pill_btn(
+        draw_pill_btn_icon(
             fb,
             lay.pack_btn,
+            SfSymbolKind::GridLaunchpad,
             "Pack archive.tar",
             pal,
             false,
@@ -4983,11 +5454,11 @@ impl AppleUtilsOverlay {
             if row.contains(mouse_pos.0, mouse_pos.1) {
                 fb.fill_rounded_rect_alpha(row.x, row.y, row.w, row.h, 4, color::WHITE, if light { 90 } else { 18 });
             }
-            // Checkbox
+            // Checkbox with crisp SF Checkmark glyph
             let cb = Rect::new(row.x + 4, row.y + 3, 14, 14);
             if c.selected {
                 fb.fill_rounded_rect(cb.x, cb.y, cb.w, cb.h, 3, pal.accent);
-                draw_text(fb, cb.x + 3, cb.y + 2, "x", 9, color::WHITE, 10);
+                icons::draw_sf_symbol(fb, cb.x + 2, cb.y + 2, 10, SfSymbolKind::Checkmark, color::WHITE);
             } else {
                 fb.draw_rounded_rect_outline(cb.x, cb.y, cb.w, cb.h, 3, pal.text_muted);
             }
@@ -5070,9 +5541,17 @@ impl AppleUtilsOverlay {
                 if depth == 0 { 168 } else { 52 },
             );
 
-            // Snapshot Card Header
+            // Snapshot Card Header with SF Symbol ClockDial
+            icons::draw_sf_symbol(
+                fb,
+                card.x + 12,
+                card.y + 10,
+                13,
+                SfSymbolKind::ClockDial,
+                if depth == 0 { Color::rgb(120, 190, 255) } else { Color::rgb(160, 174, 206) },
+            );
             let hdr = format!("Snapshot #{} - {}", snap.id, snap.label);
-            draw_text(fb, card.x + 14, card.y + 12, &hdr, 12, color::WHITE, card.w.saturating_sub(28));
+            draw_text(fb, card.x + 30, card.y + 12, &hdr, 12, color::WHITE, card.w.saturating_sub(44));
             if depth == 0 {
                 fb.fill_rect_alpha(card.x + 12, card.y + 32, card.w - 24, 1, color::WHITE, 34);
                 let l1 = format!(
@@ -5169,10 +5648,11 @@ impl AppleUtilsOverlay {
             dp.w - 24,
         );
 
-        // Bottom Frosted Timeline Action Bar
-        draw_pill_btn(
+        // Bottom Frosted Timeline Action Bar with SF Symbols
+        draw_pill_btn_icon(
             fb,
             lay.backup_btn,
+            SfSymbolKind::ClockDial,
             "Back Up Now",
             pal,
             false,
@@ -5182,7 +5662,7 @@ impl AppleUtilsOverlay {
         draw_pill_btn(
             fb,
             lay.older_btn,
-            "▲ Older",
+            "< Older",
             pal,
             false,
             false,
@@ -5191,16 +5671,17 @@ impl AppleUtilsOverlay {
         draw_pill_btn(
             fb,
             lay.newer_btn,
-            "▼ Newer",
+            "Newer >",
             pal,
             false,
             false,
             lay.newer_btn.contains(mouse_pos.0, mouse_pos.1),
         );
-        draw_pill_btn(
+        draw_pill_btn_icon(
             fb,
             lay.restore_btn,
-            "Restore Selected",
+            SfSymbolKind::ArrowRefresh,
+            "Restore",
             pal,
             false,
             true,
@@ -5539,8 +6020,13 @@ impl AppleUtilsOverlay {
 
         // Sidebar device selection
         for i in 0..self.disk.devices.len() {
-            let ry = lay.sidebar.y + 30 + i * 46;
-            let row = Rect::new(lay.sidebar.x + 8, ry, lay.sidebar.w.saturating_sub(16), 40);
+            let ry = lay.sidebar.y + DISK_SIDEBAR_ROW_Y0 + i * DISK_SIDEBAR_ROW_STEP;
+            let row = Rect::new(
+                lay.sidebar.x + 7,
+                ry,
+                lay.sidebar.w.saturating_sub(14),
+                DISK_SIDEBAR_ROW_H,
+            );
             if row.contains(mx, my) {
                 self.disk.selected = i;
                 self.disk.refresh(snap_bytes);
@@ -6214,7 +6700,7 @@ fn fnv1a_pixels(pixels: &[u32]) -> u64 {
     hash
 }
 
-/// Wave 1 (`v90.0.0`) Photo Booth UVC viewfinder, 6 pure-integer filters, UI render,
+/// Wave 1 (`v91.0.0`) Photo Booth UVC viewfinder, 6 pure-integer filters, UI render,
 /// and BMP24 snapshot self-test.
 pub fn photobooth_uvc_gui_v84_selftest() -> bool {
     const VF_W: usize = PB_FRAME_W;

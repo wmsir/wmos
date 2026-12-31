@@ -9809,7 +9809,7 @@ fn canonical_url(parsed: &ParsedUrl) -> String {
     }
 }
 
-/// Canonical Wave 1 (`v90.0.0`) status label for the non-VT-x native modern web engine.
+/// Canonical Wave 1 (`v91.0.0`) status label for the non-VT-x native modern web engine.
 pub const NATIVE_ENGINE_V81_READY_LABEL: &str =
     "Native Engine v81 (Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC — Ready, Zero VT-x Required)";
 
@@ -9846,14 +9846,14 @@ fn build_version_blocks(
     };
     let cfg = net::config();
     let mut blocks = alloc::vec![
-        PageBlock::Heading(1, String::from("WMOS Chrome v90.0.0 (Native Engine v81 + Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC + TLS 1.3)")),
+        PageBlock::Heading(1, String::from("WMOS Chrome v91.0.0 (Native Engine v81 + Flex/Grid + JS/Wasm + WebGL-Q16 + WebRTC + TLS 1.3)")),
         PageBlock::Paragraph(String::from(i18n::tr(
             "Pure Rust #![no_std] Chrome-UI browser with nested Flex/Grid Q16.16 CSS solver, live <script> DOM + inline WebAssembly runtime, <canvas> WebGL-Q16 3D shader pipeline, WebRTC ICE/STUN/SRTP/DataChannel, and RFC 8446 TLS 1.3.",
             "纯 Rust #![no_std] Chrome 浏览器，原生内置嵌套 Flex/Grid Q16.16 排版求解器、实时 <script> DOM 与内联 WebAssembly 运行时、<canvas> WebGL-Q16 3D 着色管线、WebRTC ICE/STUN/SRTP/DataChannel 与 RFC 8446 TLS 1.3（零 VT-x 依赖）。"
         ))),
         PageBlock::Code(format!(
             "Web Engine:  {}\n\
-             HTML Engine: WMOS MiniHTML+CSS v90.0.0 (Flex/Grid/calc + Forms/POST/Remote IMG/WebGL-Q16)\n\
+             HTML Engine: WMOS MiniHTML+CSS v91.0.0 (Flex/Grid/calc + Forms/POST/Remote IMG/WebGL-Q16)\n\
              TLS Engine:  Native RFC 8446 TLS 1.3 (X25519, ChaCha20-Poly1305, AES-128-GCM, WebPKI RSA-2048/4096 + P-256 + Ed25519)\n\
              JS/Wasm:     {}\n\
              Display:     {}x{} ({})\n\
@@ -14101,7 +14101,7 @@ fn resolve_href(href: &str, base: Option<&str>) -> String {
 }
 
 // ============================================================================
-// WMOS v90.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
+// WMOS v91.0.0 Web Engine v5: CSS3 Flexbox/Grid Layout, Integer WebGL, Sandbox
 // ============================================================================
 
 /// Main-axis orientation for CSS3 Flexbox layout (`layout_flex`).
@@ -14952,7 +14952,7 @@ fn build_synthetic_rgba_png_4x4() -> Vec<u8> {
     out
 }
 
-/// Runs deterministic v90.0.0 Chrome-authentic renderer, RGBA PNG alpha, 2D HTML+CSS layout,
+/// Runs deterministic v91.0.0 Chrome-authentic renderer, RGBA PNG alpha, 2D HTML+CSS layout,
 /// inline form row, and address-bar TLS popover self-tests (zero network I/O, zero PIT sleeps).
 #[allow(dead_code)]
 pub fn browser_chrome_v77_selftest() -> bool {
@@ -15264,7 +15264,7 @@ fn build_synthetic_vp8l_webp_4x4() -> Vec<u8> {
     out
 }
 
-/// Runs deterministic v90.0.0 Chrome Browser self-tests (zero network I/O, zero PIT sleeps, pre-PIT safe):
+/// Runs deterministic v91.0.0 Chrome Browser self-tests (zero network I/O, zero PIT sleeps, pre-PIT safe):
 /// 1. Inline `<svg>` + `data:image/svg+xml` + embedded `VP8L` WebP image inside HTML,
 /// 2. GBK-encoded `<meta charset="gbk"><h1>中文门户</h1>` decoded via `render_http_payload`,
 /// 3. HTML5 `<video>` + `<audio>` `PageBlock::MediaEmbed` play/pause click toggle & offscreen render,
@@ -15481,7 +15481,7 @@ pub fn browser_v78_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 1 (v90.0.0): HTTP/1.1 Long-Tail (Redirects, Chunked, Deflate/Zlib, Brotli)
+// Wave 1 (v91.0.0): HTTP/1.1 Long-Tail (Redirects, Chunked, Deflate/Zlib, Brotli)
 // ============================================================================
 
 const MAX_HTTP_DECODE_BYTES: usize = 2 * 1024 * 1024;
@@ -16349,7 +16349,7 @@ pub fn decode_http_content_encoding(body: &[u8], encoding: &str) -> Result<Vec<u
 }
 
 // ============================================================================
-// Wave 1 (v90.0.0) Boot Self-Test
+// Wave 1 (v91.0.0) Boot Self-Test
 // ============================================================================
 
 struct BrBitWriter {
@@ -16384,7 +16384,7 @@ impl BrBitWriter {
     }
 }
 
-/// Comprehensive Wave 1 (`v90.0.0`) self-test covering:
+/// Comprehensive Wave 1 (`v91.0.0`) self-test covering:
 /// 1. Frame-sliced non-blocking `AsyncNavJob` progression and progress bar geometry
 /// 2. Multi-hop HTTP redirects (`301`/`302`/`303` POST->GET + loop guard), `chunked`, `deflate`/`zlib`, and Brotli (`br`)
 /// 3. Full RFC 6265 Cookie Jar (`Domain`, `Path`, `Secure`, `HttpOnly`, `Max-Age=0`, `SameSite`, cross-redirect continuity)
@@ -16723,7 +16723,7 @@ fn measure_chrome_icon_region(
     (hash, distinct.len(), max_l.saturating_sub(min_l), changed)
 }
 
-/// Deterministic self-test for WMOS v90.0.0 Chrome Browser SF Symbol & Portal Brand Emblem upgrade:
+/// Deterministic self-test for WMOS v91.0.0 Chrome Browser SF Symbol & Portal Brand Emblem upgrade:
 /// verifies tab favicons (`LockShield` / `Globe` / `Sparkles`), toolbar icons (`ArrowRefresh`,
 /// `HomeOutline`, `StarOutline` unstarred & starred), omnibox `TLS 1.3 CA` `Padlock`, and the
 /// refined portal brand emblem on `https://wmos.test:18443/avatar.png` render cleanly without panics.

@@ -1,4 +1,4 @@
-//! Wave 1 (`v90.0.0`) System Overlays: 32-Emoji Picker, Print-to-PDF Dialog,
+//! Wave 1 (`v91.0.0`) System Overlays: 32-Emoji Picker, Print-to-PDF Dialog,
 //! Local LAN AirDrop Sheet, Per-App Audio Mixer & Chimes, and Capture HUD helper.
 //!
 //! 100% pure-integer `#![no_std]` Apple Liquid Glass system popovers with zero floating-point math.
@@ -16,6 +16,7 @@ use crate::drivers::keyboard::KeyEvent;
 use crate::fs;
 use crate::gfx::color::{self, Color, ThemePalette};
 use crate::gfx::fb::Framebuffer;
+use crate::gfx::icons::{self, SfSymbolKind};
 use crate::gfx::ime;
 use crate::gfx::productivity::{self, PdfDocument};
 use crate::gfx::richtext::{self, EmojiEntry, EXTENDED_EMOJIS};
@@ -357,6 +358,17 @@ fn draw_liquid_glass_shell(
     let border_alpha = if light { 190 } else { 54 };
 
     fb.draw_glass_panel(x, y, w, h, radius, glass_tint, tint_alpha, border_col, border_alpha, true);
+    if w > 2 && h > 2 {
+        fb.draw_rounded_rect_outline_alpha(
+            x + 1,
+            y + 1,
+            w.saturating_sub(2),
+            h.saturating_sub(2),
+            radius.saturating_sub(1),
+            color::WHITE,
+            if light { 116 } else { 46 },
+        );
+    }
     if w > radius * 2 {
         fb.fill_rect_alpha(
             x + radius,
@@ -364,7 +376,7 @@ fn draw_liquid_glass_shell(
             w - radius * 2,
             1,
             color::WHITE,
-            if light { 165 } else { 72 },
+            if light { 210 } else { 112 },
         );
     }
 }
@@ -407,15 +419,26 @@ fn draw_pill_button(
     pal: ThemePalette,
 ) {
     let light = is_light_theme(pal);
-    let radius = (h / 2).min(10);
+    let radius = 8usize.min(h / 2);
     if primary {
+        let seq_blue = Color::rgb(10, 132, 255);
         let base = if hovered {
-            pal.accent_bright
+            seq_blue.lighten(16)
         } else {
-            pal.accent
+            seq_blue
         };
-        fb.fill_rounded_gradient_v(x, y, w, h, radius, base.lighten(16), base.darken(12));
-        fb.draw_rounded_rect_outline_alpha(x, y, w, h, radius, color::WHITE, 64);
+        fb.fill_rounded_gradient_v(x, y, w, h, radius, base.lighten(14), base.darken(12));
+        fb.draw_rounded_rect_outline_alpha(x, y, w, h, radius, color::WHITE, 72);
+        if w > radius * 2 {
+            fb.fill_rect_alpha(
+                x + radius,
+                y + 1,
+                w.saturating_sub(radius * 2),
+                1,
+                color::WHITE,
+                122,
+            );
+        }
         let ty = y + h.saturating_sub(8) / 2;
         fb.draw_str_centered(x, ty, w, label, color::WHITE, None);
     } else {
@@ -438,8 +461,18 @@ fn draw_pill_button(
             h,
             radius,
             if light { pal.win_border } else { color::WHITE },
-            if light { 160 } else { 36 },
+            if light { 160 } else { 42 },
         );
+        if w > radius * 2 {
+            fb.fill_rect_alpha(
+                x + radius,
+                y + 1,
+                w.saturating_sub(radius * 2),
+                1,
+                color::WHITE,
+                if light { 172 } else { 58 },
+            );
+        }
         let ty = y + h.saturating_sub(8) / 2;
         fb.draw_str_centered(x, ty, w, label, pal.text_primary, None);
     }
@@ -962,7 +995,8 @@ impl SysOverlayManager {
         draw_liquid_glass_shell(fb, x, y, w, h, 16, pal, false, fb.width(), fb.height());
 
         // Header
-        fb.draw_str_clipped(x + 14, y + 14, 240, "Emoji & Symbols", pal.text_primary, None);
+        icons::draw_sf_symbol(fb, x + 14, y + 11, 14, SfSymbolKind::Sparkles, pal.accent_bright);
+        fb.draw_str_clipped(x + 32, y + 14, 220, "Emoji & Symbols", pal.text_primary, None);
         let close_hov = point_in_rect(mouse_pos.0, mouse_pos.1, x + w - 28, y + 8, 22, 22);
         draw_close_circle(fb, x + w - 18, y + 18, close_hov, light);
 
@@ -990,17 +1024,8 @@ impl SysOverlayManager {
             },
             180,
         );
-        // Magnifying glass glyph
-        fb.draw_ring_aa((sx as isize + 12) * 2, (sy as isize + 12) * 2, 9, 6, pal.text_muted, 220);
-        fb.draw_capsule_seg_aa(
-            (sx as i64 + 15) * 16,
-            (sy as i64 + 15) * 16,
-            (sx as i64 + 19) * 16,
-            (sy as i64 + 19) * 16,
-            10,
-            pal.text_muted,
-            220,
-        );
+        // Crisp analytical SF magnifying glass glyph
+        icons::draw_search_icon(fb, sx + 8, sy + 7, pal.text_muted);
         if self.emoji_search.is_empty() {
             fb.draw_str_clipped(sx + 26, sy + 9, sw - 48, "Search 32 emojis...", pal.text_muted, None);
         } else {
@@ -1108,8 +1133,9 @@ impl SysOverlayManager {
         draw_liquid_glass_shell(fb, x, y, w, h, 16, pal, true, screen_w, screen_h);
 
         // Header
-        fb.draw_str_clipped(x + 18, y + 14, 100, "Print", pal.text_primary, None);
-        fb.draw_str_clipped(x + 70, y + 14, 240, &self.print_title, pal.text_muted, None);
+        icons::draw_wmos_emblem(fb, x + 16, y + 10, pal.text_primary);
+        fb.draw_str_clipped(x + 34, y + 14, 72, "Print", pal.text_primary, None);
+        fb.draw_str_clipped(x + 84, y + 14, 226, &self.print_title, pal.text_muted, None);
         let spool_pending = ipp_cups::spool_queue_count();
         if spool_pending > 0 {
             let badge = format!("Spool:{}", spool_pending);
@@ -1132,6 +1158,8 @@ impl SysOverlayManager {
             Color::rgb(18, 20, 28)
         };
         fb.fill_rounded_rect_alpha(wx, wy, ww, wh, 10, well_bg, 220);
+        fb.draw_rounded_rect_outline_alpha(wx, wy, ww, wh, 10, color::WHITE, if light { 145 } else { 36 });
+        fb.fill_rect_alpha(wx + 10, wy + 1, ww.saturating_sub(20), 1, color::WHITE, if light { 172 } else { 64 });
 
         let (pw, ph) = if self.print_landscape {
             (154usize, 112usize)
@@ -1212,10 +1240,22 @@ impl SysOverlayManager {
             if pbox_hov { pal.accent } else { pal.win_border },
             200,
         );
+        icons::draw_sf_symbol(
+            fb,
+            fx + 8,
+            pbox_y + 8,
+            13,
+            if self.print_printer_idx == 0 {
+                SfSymbolKind::CpuChip
+            } else {
+                SfSymbolKind::Globe
+            },
+            pal.accent_bright,
+        );
         fb.draw_str_clipped(
-            fx + 10,
+            fx + 26,
             pbox_y + 11,
-            fw - 32,
+            fw - 48,
             self.current_printer_label(),
             pal.text_primary,
             None,
@@ -1240,15 +1280,17 @@ impl SysOverlayManager {
         let seg_w = (fw - 4) / 2;
         fb.fill_rounded_rect_alpha(fx, seg_y, fw, 28, 8, field_bg, 215);
         let port_active = !self.print_landscape;
+        let active_ox = if port_active { fx + 2 } else { fx + seg_w + 2 };
         fb.fill_rounded_rect_alpha(
-            if port_active { fx + 2 } else { fx + seg_w + 2 },
+            active_ox,
             seg_y + 2,
             seg_w,
             24,
             6,
-            pal.accent,
-            240,
+            Color::rgb(10, 132, 255),
+            244,
         );
+        fb.fill_rect_alpha(active_ox + 6, seg_y + 3, seg_w.saturating_sub(12), 1, color::WHITE, 112);
         fb.draw_str_centered(
             fx + 2,
             seg_y + 10,
@@ -1272,15 +1314,17 @@ impl SysOverlayManager {
         let rseg_y = ry + 14;
         fb.fill_rounded_rect_alpha(fx, rseg_y, fw, 28, 8, field_bg, 215);
         let all_active = !self.print_range_current;
+        let active_rx = if all_active { fx + 2 } else { fx + seg_w + 2 };
         fb.fill_rounded_rect_alpha(
-            if all_active { fx + 2 } else { fx + seg_w + 2 },
+            active_rx,
             rseg_y + 2,
             seg_w,
             24,
             6,
-            pal.accent,
-            240,
+            Color::rgb(10, 132, 255),
+            244,
         );
+        fb.fill_rect_alpha(active_rx + 6, rseg_y + 3, seg_w.saturating_sub(12), 1, color::WHITE, 112);
         fb.draw_str_centered(
             fx + 2,
             rseg_y + 10,
@@ -1321,7 +1365,8 @@ impl SysOverlayManager {
             }
             None => String::from("CUPS IPP/2.0 AirPrint · PDF 1.4 + RaS2"),
         };
-        fb.draw_str_clipped(fx, y + 256, fw, &status_line, pal.text_muted, None);
+        icons::draw_sf_symbol(fb, fx, y + 254, 12, SfSymbolKind::LockShield, pal.accent_bright);
+        fb.draw_str_clipped(fx + 16, y + 256, fw.saturating_sub(16), &status_line, pal.text_muted, None);
 
         // Bottom Action Bar (y+292)
         let by = y + h - 46;
@@ -1353,14 +1398,15 @@ impl SysOverlayManager {
         draw_liquid_glass_shell(fb, x, y, w, h, 18, pal, true, screen_w, screen_h);
 
         // Header
-        fb.draw_str_clipped(x + 18, y + 14, 90, "AirDrop", pal.text_primary, None);
+        icons::draw_sf_symbol(fb, x + 14, y + 11, 14, SfSymbolKind::AirPlay, pal.accent_bright);
+        fb.draw_str_clipped(x + 32, y + 14, 76, "AirDrop", pal.text_primary, None);
         let leaf = self
             .airdrop_path
             .trim_end_matches('/')
             .rsplit('/')
             .next()
             .unwrap_or("file");
-        fb.draw_str_clipped(x + 88, y + 14, 224, leaf, pal.text_muted, None);
+        fb.draw_str_clipped(x + 102, y + 14, 210, leaf, pal.text_muted, None);
         let close_hov = point_in_rect(mouse_pos.0, mouse_pos.1, x + w - 30, y + 8, 22, 22);
         draw_close_circle(fb, x + w - 18, y + 18, close_hov, light);
 
@@ -1375,6 +1421,8 @@ impl SysOverlayManager {
             Color::rgb(20, 24, 38)
         };
         fb.fill_rounded_rect_alpha(ax, ay, aw, ah, 12, arena_bg, 210);
+        fb.draw_rounded_rect_outline_alpha(ax, ay, aw, ah, 12, color::WHITE, if light { 155 } else { 38 });
+        fb.fill_rect_alpha(ax + 12, ay + 1, aw.saturating_sub(24), 1, color::WHITE, if light { 185 } else { 72 });
 
         let rcx = x + w / 2;
         let rcy = y + 114;
@@ -1395,37 +1443,29 @@ impl SysOverlayManager {
             fb.draw_ring_aa(rcx2, rcy2, r2, r2 - 3, pal.accent_bright, alpha);
         }
 
-        // Crisp Apple AirDrop concentric-arc icon at radar center
+        // Crisp Apple AirDrop SF Symbol centered inside shaded glass medallion
         let icon_col = if active_radar {
-            pal.accent
+            Color::rgb(10, 132, 255)
         } else {
             pal.text_muted
         };
-        let cq_x = (rcx as i64) * 16;
-        let cq_y = (rcy as i64) * 16;
         fb.draw_circle_shaded_aa(
             rcx2,
             rcy2,
-            26,
+            28,
             if light { Color::rgb(255, 255, 255) } else { Color::rgb(46, 54, 74) },
             if light { Color::rgb(238, 244, 255) } else { Color::rgb(32, 38, 54) },
             if light { Color::rgb(206, 218, 240) } else { Color::rgb(20, 24, 36) },
             245,
         );
-        for &rad_q4 in &[144i64, 96, 48] {
-            fb.draw_arc_aa(
-                cq_x,
-                cq_y + 16,
-                rad_q4,
-                14,
-                (-192, -168),
-                (192, -168),
-                false,
-                icon_col,
-                245,
-            );
-        }
-        fb.draw_circle_aa_alpha(rcx2, rcy2 + 6, 5, icon_col, 255);
+        icons::draw_sf_symbol(
+            fb,
+            rcx.saturating_sub(10),
+            rcy.saturating_sub(10),
+            20,
+            SfSymbolKind::AirPlay,
+            icon_col,
+        );
 
         // Live Peer Bubbles
         let peers = self.collect_airdrop_peers();
@@ -1465,7 +1505,7 @@ impl SysOverlayManager {
                 if hov {
                     fb.draw_ring_aa(px2, py2, 40, 36, color::WHITE, 210);
                 }
-                // Progress arc when sending/sent
+                // Progress arc + crisp SF Checkmark completion badge when sending/sent
                 if self.airdrop_sending_idx == Some(idx) && self.airdrop_progress_pct > 0 {
                     fb.draw_arc_aa(
                         (px as i64) * 16,
@@ -1477,6 +1517,14 @@ impl SysOverlayManager {
                         true,
                         Color::rgb(52, 211, 153),
                         255,
+                    );
+                    icons::draw_sf_symbol(
+                        fb,
+                        px + 8,
+                        py.saturating_sub(20),
+                        12,
+                        SfSymbolKind::Checkmark,
+                        Color::rgb(52, 211, 153),
                     );
                 }
                 let badge = match peer.form.as_str() {
@@ -1510,7 +1558,8 @@ impl SysOverlayManager {
             let sx = ax + 2 + vi * sw;
             let active = self.airdrop_visibility == vi as u8;
             if active {
-                fb.fill_rounded_rect_alpha(sx, vy + 2, sw, 26, 6, pal.accent, 245);
+                fb.fill_rounded_rect_alpha(sx, vy + 2, sw, 26, 6, Color::rgb(10, 132, 255), 245);
+                fb.fill_rect_alpha(sx + 6, vy + 3, sw.saturating_sub(12), 1, color::WHITE, 112);
             }
             fb.draw_str_centered(
                 sx,
@@ -1524,7 +1573,13 @@ impl SysOverlayManager {
 
         // Footer bar (y + h - 50)
         let fy = y + h - 46;
-        fb.draw_str_clipped(x + 16, fy + 10, 178, &self.airdrop_status, pal.text_muted, None);
+        let vis_sym = match self.airdrop_visibility {
+            0 => SfSymbolKind::Padlock,
+            1 => SfSymbolKind::LockShield,
+            _ => SfSymbolKind::Globe,
+        };
+        icons::draw_sf_symbol(fb, x + 16, fy + 8, 12, vis_sym, pal.accent_bright);
+        fb.draw_str_clipped(x + 32, fy + 10, 162, &self.airdrop_status, pal.text_muted, None);
         let scan_hov = point_in_rect(mouse_pos.0, mouse_pos.1, x + 202, fy, 74, 28);
         let done_hov = point_in_rect(mouse_pos.0, mouse_pos.1, x + 282, fy, 62, 28);
         draw_pill_button(fb, x + 202, fy, 74, 28, "Scan", false, scan_hov, pal);
@@ -1546,7 +1601,8 @@ impl SysOverlayManager {
         draw_liquid_glass_shell(fb, x, y, w, h, 16, pal, false, fb.width(), fb.height());
 
         // Header
-        fb.draw_str_clipped(x + 14, y + 14, 196, "Sound & Audio Mixer", pal.text_primary, None);
+        icons::draw_sf_symbol(fb, x + 14, y + 11, 14, SfSymbolKind::Sliders, pal.accent_bright);
+        fb.draw_str_clipped(x + 32, y + 14, 178, "Sound & Audio Mixer", pal.text_primary, None);
         if self.audio_graph.is_crossfeed_active() {
             fb.fill_rounded_rect_alpha(x + 216, y + 10, 62, 18, 9, pal.accent, 64);
             fb.draw_str_centered(x + 216, y + 15, 62, "Spatial", pal.accent_bright, None);
@@ -1556,6 +1612,7 @@ impl SysOverlayManager {
 
         // Output Device Radio Cards (2x2 grid starting at x+14, y+38, card 162x38, gap 8)
         let active_ep = self.audio_graph.active_endpoint();
+        let seq_blue = Color::rgb(10, 132, 255);
         for (idx, &(ep, label)) in MIXER_ENDPOINTS.iter().enumerate() {
             let col = idx % 2;
             let row = idx / 2;
@@ -1566,7 +1623,7 @@ impl SysOverlayManager {
             let selected = ep == active_ep;
             let hov = point_in_rect(mouse_pos.0, mouse_pos.1, cx, cy, cw, ch);
             let card_bg = if selected {
-                pal.accent.blend(pal.win_bg, 42)
+                seq_blue.blend(pal.win_bg, 42)
             } else if hov {
                 pal.surface_alt
             } else if light {
@@ -1581,22 +1638,30 @@ impl SysOverlayManager {
                 cw,
                 ch,
                 9,
-                if selected { pal.accent } else { pal.win_border },
+                if selected { seq_blue } else { pal.win_border },
                 if selected { 230 } else { 120 },
             );
-            // Radio circle
-            let rx2 = (cx as isize + 14) * 2;
-            let ry2 = (cy as isize + 19) * 2;
-            fb.draw_ring_aa(
-                rx2,
-                ry2,
-                11,
-                8,
-                if selected { pal.accent } else { pal.text_muted },
-                235,
+            fb.fill_rect_alpha(
+                cx + 9,
+                cy + 1,
+                cw.saturating_sub(18),
+                1,
+                color::WHITE,
+                if light { 172 } else { 58 },
             );
+            // Crisp SF Symbol badge replacing plain radio dot
             if selected {
-                fb.draw_circle_aa_alpha(rx2, ry2, 5, pal.accent, 255);
+                fb.fill_rounded_rect_alpha(cx + 6, cy + 10, 18, 18, 6, seq_blue, 245);
+                icons::draw_sf_symbol(fb, cx + 9, cy + 13, 12, SfSymbolKind::Checkmark, color::WHITE);
+            } else {
+                let ep_sym = match ep {
+                    AudioEndpoint::BuiltInSpeaker => SfSymbolKind::SpeakerWave,
+                    AudioEndpoint::HeadphoneJack | AudioEndpoint::UsbAudio => SfSymbolKind::Sliders,
+                    AudioEndpoint::HdmiDisplayPort | AudioEndpoint::BluetoothA2dp => {
+                        SfSymbolKind::AirPlay
+                    }
+                };
+                icons::draw_sf_symbol(fb, cx + 8, cy + 12, 13, ep_sym, pal.text_muted);
             }
             fb.draw_str_clipped(cx + 26, cy + 8, cw - 32, label, pal.text_primary, None);
             fb.draw_str_clipped(
@@ -1637,14 +1702,24 @@ impl SysOverlayManager {
                 Color::rgb(52, 56, 70)
             };
             fb.fill_rounded_rect_alpha(mx_btn, ry, 24, 20, 6, mbg, 230);
-            fb.draw_str_centered(
-                mx_btn,
-                ry + 6,
-                24,
-                if muted { "M" } else { "S" },
-                if muted { color::WHITE } else { pal.text_primary },
-                None,
-            );
+            let mute_fg = if muted { color::WHITE } else { pal.text_primary };
+            let mute_sym = if idx == 0 {
+                SfSymbolKind::Bell
+            } else {
+                SfSymbolKind::SpeakerWave
+            };
+            icons::draw_sf_symbol(fb, mx_btn + 6, ry + 4, 12, mute_sym, mute_fg);
+            if muted {
+                fb.draw_capsule_seg_aa(
+                    ((mx_btn + 6) as i64) * 16,
+                    ((ry + 16) as i64) * 16,
+                    ((mx_btn + 18) as i64) * 16,
+                    ((ry + 4) as i64) * 16,
+                    11,
+                    color::WHITE,
+                    245,
+                );
+            }
 
             // Interactive Apple Slider (x+156, ry+3, w=150)
             let sl_x = x + 156;
@@ -1713,7 +1788,7 @@ impl SysOverlayManager {
                     btn_w,
                     btn_h,
                     11,
-                    if i == 3 { Color::rgb(239, 68, 68) } else { pal.accent },
+                    if i == 3 { Color::rgb(239, 68, 68) } else { Color::rgb(10, 132, 255) },
                     if light { 54 } else { 78 },
                 );
                 fb.draw_rounded_rect_outline_alpha(
@@ -1725,33 +1800,24 @@ impl SysOverlayManager {
                     if i == 3 { Color::rgb(248, 113, 113) } else { pal.accent_bright },
                     185,
                 );
+                fb.fill_rect_alpha(bx + 11, by + 1, btn_w.saturating_sub(22), 1, color::WHITE, 110);
             }
 
             let icx = bx + btn_w / 2;
             let icy = by + 18;
             let fg = pal.text_primary;
             match i {
-                // Full Screen monitor outline
+                // Full Screen display SF Symbol
                 0 => {
-                    fb.draw_rounded_rect_outline_alpha(icx - 11, icy - 8, 22, 15, 3, fg, 235);
-                    fb.fill_rect_alpha(icx - 9, icy - 6, 18, 11, pal.accent, 110);
-                    fb.fill_rect_alpha(icx - 5, icy + 8, 10, 2, fg, 220);
+                    icons::draw_sf_symbol(fb, icx - 9, icy - 9, 18, SfSymbolKind::AirPlay, fg);
                 }
-                // Selection dashed marquee + crosshair
+                // Smart Selection SF Symbol
                 1 => {
-                    for seg in 0..3usize {
-                        fb.fill_rect_alpha(icx - 10 + seg * 7, icy - 7, 4, 2, fg, 235);
-                        fb.fill_rect_alpha(icx - 10 + seg * 7, icy + 6, 4, 2, fg, 235);
-                    }
-                    fb.fill_rect_alpha(icx - 10, icy - 4, 2, 4, fg, 235);
-                    fb.fill_rect_alpha(icx - 10, icy + 2, 2, 4, fg, 235);
-                    fb.fill_rect_alpha(icx + 8, icy - 4, 2, 4, fg, 235);
-                    fb.fill_rect_alpha(icx + 8, icy + 2, 2, 4, fg, 235);
-                    fb.draw_circle_aa_alpha((icx as isize) * 2, (icy as isize) * 2, 5, pal.accent, 235);
+                    icons::draw_sf_symbol(fb, icx - 9, icy - 9, 18, SfSymbolKind::Sparkles, fg);
                 }
-                // Window frame with traffic dots
+                // Window frame with crisp Sequoia traffic dots
                 2 => {
-                    fb.draw_rounded_rect_outline_alpha(icx - 11, icy - 8, 22, 16, 3, fg, 235);
+                    fb.draw_rounded_rect_outline_alpha(icx - 11, icy - 8, 22, 16, 4, fg, 235);
                     fb.fill_rect_alpha(icx - 10, icy - 4, 20, 1, fg, 160);
                     fb.draw_circle_aa_alpha((icx as isize - 7) * 2, (icy as isize - 6) * 2, 3, Color::rgb(255, 95, 87), 255);
                     fb.draw_circle_aa_alpha((icx as isize - 3) * 2, (icy as isize - 6) * 2, 3, Color::rgb(254, 188, 46), 255);
@@ -2187,7 +2253,7 @@ impl SysOverlayManager {
 }
 
 // ============================================================================
-// Self-Test Suite (`v90.0.0`)
+// Self-Test Suite (`v91.0.0`)
 // ============================================================================
 
 /// Verifies all Wave 1 S4 deliverables:
@@ -2413,4 +2479,123 @@ pub fn sys_overlays_v74_selftest() -> bool {
         "[wmos] sys_overlays_v74 selftest ok emoji32=ok ime_phrase=ok print_pdf=ok airdrop=ok audio_mixer=ok"
     );
     true
+}
+
+/// Self-test for WMOS v91.0.0 System Overlays Sequoia Liquid Glass & SF Symbols Polish:
+/// verifies `1px` top specular glass rims, Sequoia `r = 8` capsule primary buttons,
+/// `icons::draw_wmos_emblem`, and all 9 overlay SF Symbols across every modal sheet.
+pub fn desktop_overlays_v91_selftest() -> bool {
+    let sw = 640usize;
+    let sh = 420usize;
+    let mut vram = vec![0u32; sw * sh];
+    let info = FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: sw,
+        height: sh,
+        pitch: sw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(info);
+    let bg = Color::rgb(14, 18, 28);
+    let bg_raw = bg.pack(&info);
+    let mut mgr = SysOverlayManager::new();
+
+    // 1. Render all 5 overlays in Dark and Light themes and assert top specular glass rim + rich paint
+    let kinds = [
+        SysOverlayKind::EmojiPicker,
+        SysOverlayKind::PrintDialog,
+        SysOverlayKind::AirDropSheet,
+        SysOverlayKind::AudioMixer,
+        SysOverlayKind::CaptureHud,
+    ];
+    let mut glass_rim_ok = true;
+    for &theme in &[color::Theme::Dark, color::Theme::Light] {
+        let pal = theme.palette();
+        for &kind in &kinds {
+            fb.clear(bg);
+            match kind {
+                SysOverlayKind::PrintDialog => mgr.open_print("Sequoia Sheet", "Glass & SF check."),
+                SysOverlayKind::AirDropSheet => mgr.open_airdrop("/disk/Documents/handoff.pdf"),
+                _ => mgr.open(kind),
+            }
+            let (ox, oy, ow, oh) = overlay_rect(kind, sw, sh);
+            mgr.draw(&mut fb, sw, sh, pal, (ox + ow / 2, oy + oh / 2));
+            let spec_px = Color::unpack(fb.get_pixel_raw(ox + ow / 2, oy + 1), &info);
+            if spec_px.r <= bg.r || spec_px.g <= bg.g || spec_px.b <= bg.b {
+                glass_rim_ok = false;
+            }
+            let mut lit = 0usize;
+            for py in oy..(oy + oh).min(sh) {
+                for px in ox..(ox + ow).min(sw) {
+                    if fb.get_pixel_raw(px, py) != bg_raw {
+                        lit += 1;
+                    }
+                }
+            }
+            if lit < (ow * oh) / 2 {
+                glass_rim_ok = false;
+            }
+        }
+    }
+
+    // 2. Verify all 9 required SF Symbols + `draw_wmos_emblem` + Sequoia r=8 capsule buttons
+    let syms = [
+        SfSymbolKind::LockShield,
+        SfSymbolKind::CpuChip,
+        SfSymbolKind::Bell,
+        SfSymbolKind::Sliders,
+        SfSymbolKind::Checkmark,
+        SfSymbolKind::Sparkles,
+        SfSymbolKind::Globe,
+        SfSymbolKind::AirPlay,
+        SfSymbolKind::Padlock,
+    ];
+    let mut sf_ok = true;
+    for &sym in &syms {
+        fb.clear(bg);
+        icons::draw_sf_symbol(&mut fb, 32, 32, 18, sym, color::WHITE);
+        let mut lit = 0usize;
+        for py in 30..54usize {
+            for px in 30..54usize {
+                if fb.get_pixel_raw(px, py) != bg_raw {
+                    lit += 1;
+                }
+            }
+        }
+        if lit < 16 {
+            sf_ok = false;
+        }
+    }
+    fb.clear(bg);
+    icons::draw_wmos_emblem(&mut fb, 32, 32, color::WHITE);
+    let mut emblem_lit = 0usize;
+    for py in 30..50usize {
+        for px in 30..50usize {
+            if fb.get_pixel_raw(px, py) != bg_raw {
+                emblem_lit += 1;
+            }
+        }
+    }
+    sf_ok &= emblem_lit >= 40;
+
+    fb.clear(bg);
+    draw_pill_button(&mut fb, 40, 40, 108, 28, "Print", true, false, color::Theme::Dark.palette());
+    let btn_spec = Color::unpack(fb.get_pixel_raw(40 + 14, 40 + 1), &info);
+    let btn_body = Color::unpack(fb.get_pixel_raw(40 + 14, 40 + 14), &info);
+    let capsule_ok = btn_body.b > 200 && btn_spec.r > btn_body.r;
+
+    if glass_rim_ok && sf_ok && capsule_ok {
+        crate::serial_println!(
+            "[wmos] desktop_overlays_v91 selftest ok glass_rim=ok sf_symbols=ok capsule_btns=ok"
+        );
+        true
+    } else {
+        false
+    }
 }

@@ -1941,7 +1941,7 @@ pub fn run_gnu_makefile_with_overrides(
     })
 }
 
-/// Deterministic kernel boot self-test for the WMOS v90.0.0 GNU GCC driver, flag parser,
+/// Deterministic kernel boot self-test for the WMOS v91.0.0 GNU GCC driver, flag parser,
 /// auto static/no-pie/x86-64 link policy, envp builder, binutils allowlist, and status formatter.
 #[allow(dead_code)]
 pub fn gnu_gcc_driver_v87_selftest() -> bool {
@@ -2092,7 +2092,7 @@ pub fn gnu_gcc_driver_v87_selftest() -> bool {
         && status.contains("/disk/bin/tcc.elf")
 }
 
-/// Deterministic kernel boot self-test for the WMOS v90.0.0 GNU G++ C++17/C++20 driver,
+/// Deterministic kernel boot self-test for the WMOS v91.0.0 GNU G++ C++17/C++20 driver,
 /// mixed C/C++ Makefile expansion & source partitioning, 4-slot `<= 4 MiB` hot-binary LRU cache,
 /// and `g++` toolchain status formatting.
 #[allow(dead_code)]

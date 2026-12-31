@@ -1,6 +1,6 @@
-# WMOS (`v90.0.0` — Apple macOS Sequoia / iOS 18 / iPadOS 18 Flagship Dual-Arch UI Icons & 22 Unified SF Symbols: True G2 Superellipse Squircles, Finder-First HIG Dock + Sequoia Trash & 4x Supersampled ARM64 Parity) — Dual-Arch Universal Commercial OS
+# WMOS (`v91.0.0` — Ring-3 C++20 `<filesystem>`/`<chrono>` + `SYS_STATX`/Timed `futex`/`SYS_SELECT`, Zero-Overlap Continuity Banner, Sequoia Finder/Settings/Spotlight/DiskUtil & ARM64 Overlays Parity) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v90.0.0` 全面对标苹果 macOS Sequoia / iOS 18 / iPadOS 18 HIG 完成双架构 UI 图标与 SF Symbols 旗舰级重绘**：全系统升级纯整数 G2 连续超椭圆圆角 + 顶部高光内描边 + 柔和接触阴影，重绘 15 款核心应用与桌面拉丝铝 SSD/磨砂玻璃废纸篓图标；macOS/iPadOS/ARM64 Dock 统一对齐苹果 HIG 布局（访达首位 + 分隔线右侧磨砂废纸篓）；导出 22 枚统一矢量 `SfSymbolKind`，全面替换 Kiosk/ARM64 纯色圆点占位并升级控制中心 `22px` Sequoia 胶囊滑块、Chrome 标签页 Favicon/挂锁/门户徽标、媒体播放器 AirPlay 及球面高光红绿灯；原生 ARM64 同步落地 4×4 超采样抗锯齿 7 槽 Dock（含 Safari 45° 四面指南针）与平滑 ``；随 **10 阶段 QEMU CI** 校验 `h39_v90` 与 `[wmos-arm64] icons_v90` 并发布 **22 项 GitHub Release 资产**；完整继承 `v89.0.0` 真 Ring-3 POSIX 多线程 `pthread`/`std::thread`、`16 MiB` 多块组 `ext4`、原生 C/C++20 Code Studio、GNU `gcc`+`g++` 13.3.0 与 `WMOS-Launcher.apk v90.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v91.0.0` 进一步打通 C++20 `<filesystem>`/`<chrono>` 完整系统调用并全面打磨双架构 macOS Sequoia 应用与交互浮层**：内核新增 256 字节 `SYS_STATX (332)`、`BlockedFutexTimed` 真实超时唤醒（支撑 `std::condition_variable::wait_for`）、管道感知 `SYS_POLL` 与 `SYS_SELECT`/`SYS_PSELECT6`，CI 第 10 阶段在 WMOS Ring-3 实机编译并跑通 `/opt/gcc/examples/cpp20_fs_chrono.cpp`；宽屏右侧终端与右下角 `苹果多端接力` 横幅实现 `10px` 零重叠净空；访达侧边栏、系统设置 7 枚 `20×20` 彩色圆角 SF Symbols 徽标、磁盘工具 4 端口 AHCI 视图、Spotlight/上下文菜单/`sys_overlays` 与原生 ARM64 控制中心 `22px` 胶囊滑块/Spotlight/通知中心全线对齐 Sequoia 质感；随 **10 阶段 QEMU CI** 校验 `h40_v91` 与 `[wmos-arm64] overlays_v91` 并发布 **22 项 GitHub Release 资产**；完整继承 `v90.0.0` 旗舰级 G2 图标与 22 枚 SF Symbols、`v89.0.0` POSIX 多线程与 `16 MiB ext4` 及 `WMOS-Launcher.apk v91.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -25,9 +25,14 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v90.0.0`：对标苹果 macOS Sequoia / iOS 18 旗舰级双架构 UI 图标与 22 枚统一 SF Symbols）
+## 核心特性（`v91.0.0`：C++20 `<filesystem>`/`<chrono>` + 零重叠接力横幅 + 双架构 Sequoia 应用与浮层精修）
 
-- **真 G2 连续超椭圆图标、Sequoia 磨砂废纸篓与苹果 HIG Dock / 控制中心（`v90.0.0` 新增，`kernel/src/gfx/{icons,plugin,desktop,player}.rs`）**：
+- **Ring-3 C++20 `<filesystem>` / `<chrono>` / 定时 `futex` / `SYS_STATX` / `SYS_SELECT`（`v91.0.0` 新增，`kernel/src/arch/syscall.rs`、`scripts/build-gnu-gcc.sh`）**：
+  - 实现 256 字节 `SYS_STATX (332)`、`BlockedFutexTimed` 超时唤醒与单调时钟、`SYS_POLL` 管道就绪及 `SYS_SELECT`/`SYS_PSELECT6`；CI 第 10 阶段实机编译运行 `/opt/gcc/examples/cpp20_fs_chrono.cpp`（目录创建/遍历/重命名/删除与 `condition_variable::wait_for` 超时）。
+- **零重叠接力横幅、Sequoia 访达/系统设置/磁盘工具与 ARM64 交互浮层追平（`v91.0.0` 新增，`kernel/src/gfx/{desktop,sys_overlays,apps,apple_utils}.rs`、`kernel-aarch64/src/{shell_ux,apps_ui}.rs`）**：
+  - 宽屏右半终端与右下角 `苹果多端接力` 横幅留出 `10px` 零重叠纯壁纸净距；访达侧边栏新增 SF Symbols 与 `/opt/gcc`/`/ext4` 实时浏览，系统设置 7 大类目升级 `20×20` 彩色圆角 SF Symbols 徽标，Spotlight/上下文菜单/`sys_overlays` 与 ARM64 控制中心 `22px` 胶囊滑块/通知中心全线对齐苹果 Sequoia 质感（新增 `h40_v91` 与 `[wmos-arm64] overlays_v91` 自检）。
+
+- **真 G2 连续超椭圆图标、Sequoia 磨砂废纸篓与苹果 HIG Dock / 控制中心（`v90.0.0`，`kernel/src/gfx/{icons,plugin,desktop,player}.rs`）**：
   - 全系统采用纯整数 G2 超椭圆 SDF + 顶部高光内描边 + 底部接触阴影，重绘全部 15 款核心应用与桌面图标（Finder 柔化 S 曲线、无铅笔 Sequoia Notes、无白框深石墨 Terminal、12 齿双层金属 Settings、3 层琥珀 Home、放大圆键+橙色 `=` 胶囊 Calculator、4×4 SSAA Chrome、正片叠底 Photos、拉丝铝 Macintosh HD、磨砂玻璃废纸篓）；macOS/iPadOS Dock 统一访达居左第 1 位 + 右侧废纸篓，控制中心升级高对比 SF Symbols 与 `22px` Sequoia 胶囊滑块，媒体播放器启用真 `AirPlay` 符号。
 - **Kiosk/Chrome 全量分级 SF Symbols 与 ARM64 4× 超采样图标追平（`v90.0.0` 新增，`kernel/src/gfx/{kiosk,browser}.rs`、`kernel-aarch64/src/{ui,apps_ui,shell_ux}.rs`）**：
   - 彻底清除 Kiosk 与 ARM64 全部纯色圆点占位并替换为 22 枚统一矢量 `SfSymbolKind`；精修 Chrome 标签页 Favicon、`14px` 挂锁与门户徽标；ARM64 落地 `i128` G2 超椭圆 + 4×4 超采样 7 槽 HIG Dock（含 Safari 45° 四面指南针与磨砂废纸篓）及 16×16 平滑 ``（新增 `h39_v90` 与 `[wmos-arm64] icons_v90` 自检）。
