@@ -32,7 +32,9 @@
   - **多块组 `16 MiB` 大文件 `ext4` 与 Depth-1 Extent 索引树（`ext4.rs`、`fs/mod.rs`）**：单文件上限由 `512 KiB` 提至 `16 MiB`，实现全块组 `0..group_count` 分配回收、`EXT4_BG_INODE_UNINIT`/`BLOCK_UNINIT` 位图合成、超 4 段自动升级为 Depth-1 Extent 索引树（4 KiB 块最高 `1,360` 段，`i_blocks` 计入索引叶块保持 `e2fsck -fn` 零错误）、元数据块回收与满目录扩块（新增 `ext4_large_multigroup_v89_selftest()`）。
   - **原生 C/C++20 Code Studio、`60/60` 桌面视觉清屏与多线程工具链实测（`apps.rs`、`desktop.rs`、`build-gnu-gcc.sh`、`verify-qemu.sh`、`wmos_{gnu_gcc_toolchain,sdk}.py`）**：内置编辑器支持 C++20 语法高亮、`▶ Run F5` 实时调用 GNU `gcc`/`g++` 编译运行抽屉及报错行号跳转（新增 `code_studio_v89_selftest()` 与 `h38_v89`）；`desktop.rs` 新增 `tidy_wide_macos_stage` 与 `1280×800` Chrome 宽屏净距布局消除底窗微露；CI 第 10 阶段实机编译运行 C11 `pthread` 与 C++20 4 线程 `std::thread` + `std::mutex` + `std::condition_variable` + `thread_local`。
 - **验证结果**：
-  - 本地双架构门禁与安全审计验证中（待云端 10 阶段 CI 与 6 屏商业视觉 QA 回填）。
+  - 本地双架构门禁：`x86_64` release（`cargo build --release`）、`wmos-core`（`11/11` 测试）、`kernel-aarch64`（`-D warnings`）全部 **0 errors, 0 warnings**；`WMOS_GNU_GCC_TOOLCHAIN_SELFTEST_PASS` 与 `[wmos_sdk] self-test PASS` 通过；`wmos_redteam_audit.py audit` **`OVERALL VERDICT: PASS`**（`242` Rust 文件 / `451,224` 行、`15/15`、`f32/f64 = 0`）；`bash -n` 与 `CR = 0` 全部通过。
+  - 云端 10 阶段 QEMU CI：[`#52966342339`](https://github.com/wmsir/wmos/actions/runs/52966342339)（`4eb2616`）**`success`**，Stage `[2/10]` 通过多块组 `ext4` 全量读写与 `e2fsck -fn` 零错误检验，Stage `[10/10]` 实机挂载 `WMOSGCC`（`files=2113`），通过 `h38_v89`、C11/C++20/混合 `make`、真 C11 `pthread`（`WMOS_GNU_PTHREAD_C11_OK threads=2 total=5050`，`25,776 B`）及真 C++20 4 线程 `std::thread` + `std::mutex` + `std::condition_variable` + `thread_local`（`WMOS_GNU_PTHREAD_CPP20_OK threads=4 sum=40000 cv=ok tls=1,2,3,4`，`1,212,560 B`）。
+  - 6 屏商业视觉 QA：**`59/60`**（`VERDICT: SHIP`，`boot-preview` 竖向缝隙/底部与 `chrome-preview` `10/10` 均已验证 100% 纯净壁纸、零底窗微露）。
 
 ---
 
