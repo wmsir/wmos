@@ -22,7 +22,7 @@
 
 - **变更类型**：`feat` / `arch` / `user` / `fs` / `gfx` / `toolchain` / `tools` / `ci` / `docs`
 - **改动文件**：
-  - `Q1-Ring3-POSIX-Threads-Futex`：`kernel/src/arch/syscall.rs`、`kernel/src/user/futex.rs`
+  - `Q1-Ring3-POSIX-Threads-Futex`：`kernel/src/arch/syscall.rs`、`kernel/src/user/futex.rs`、`user/ipc_test.c`
   - `Q2-MultiGroup-16MiB-Extent-Ext4`：`kernel/src/fs/{ext4,mod}.rs`
   - `Q3-Code-Studio-60-60-Polish`：`kernel/src/gfx/{apps,desktop}.rs`
   - `Q4-Pthread-Examples-CLI-Guide`：`scripts/build-gnu-gcc.sh`、`tools/wmos_{gnu_gcc_toolchain,sdk}.py`、`docs/GNU_GCC_GUIDE.md`

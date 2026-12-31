@@ -134,6 +134,11 @@ int main(void) {
     }
     uintptr_t top = ((uintptr_t)(tstack + 16384)) & ~(uintptr_t)15;
     long tid = wmos_clone_thread((void *)top, worker_thread_entry, &seed);
+    if (tid > 0) {
+        while (g_futex_word == 0) {
+            (void)syscall(SYS_futex, &g_futex_word, FUTEX_WAIT, 0, NULL, NULL, 0);
+        }
+    }
     free(tstack);
     if (tid <= 0 || g_thread_magic != 42 || g_futex_word != 1) {
         printf("IPC_TEST_FAIL: clone/futex tid=%ld magic=%d futex=%d\n", tid, g_thread_magic, g_futex_word);
