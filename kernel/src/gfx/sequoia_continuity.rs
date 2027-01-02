@@ -487,6 +487,7 @@ pub struct LaunchpadModel {
     pub open: bool,
     pub page: usize,
     pub query: String,
+    pub search_focused: bool,
     pub active_folder: Option<UnifiedAppCategory>,
     pub hovered_idx: Option<usize>,
 }
@@ -503,6 +504,7 @@ impl LaunchpadModel {
             open: false,
             page: 0,
             query: String::new(),
+            search_focused: false,
             active_folder: None,
             hovered_idx: None,
         }
@@ -1044,6 +1046,7 @@ const MIRROR_HOME_APPS: [UnifiedAppId; 12] = [
 #[allow(dead_code)]
 pub struct IphoneMirrorState {
     pub visible: bool,
+    pub focused: bool,
     pub x: usize,
     pub y: usize,
     pub view: MirrorView,
@@ -1060,6 +1063,7 @@ impl IphoneMirrorState {
         let y = screen_h.saturating_sub(IPHONE_MIRROR_H + 86).max(34);
         Self {
             visible: false,
+            focused: false,
             x,
             y,
             view: MirrorView::Home,
@@ -1128,11 +1132,14 @@ impl IphoneMirrorState {
     /// Routes a mouse click at `(mx, my)` inside the `300x600` Titanium `iPhone Mirroring` frame.
     pub fn handle_click(&mut self, mx: usize, my: usize) -> Option<MirrorAction> {
         if !self.visible {
+            self.focused = false;
             return None;
         }
         if mx < self.x || mx >= self.x + IPHONE_MIRROR_W || my < self.y || my >= self.y + IPHONE_MIRROR_H {
+            self.focused = false;
             return None;
         }
+        self.focused = true;
         let lx = mx - self.x;
         let ly = my - self.y;
         self.last_click = Some((lx, ly));
@@ -1140,6 +1147,7 @@ impl IphoneMirrorState {
         // Close button in Titanium header
         if lx >= IPHONE_MIRROR_W - 34 && ly < 32 {
             self.visible = false;
+            self.focused = false;
             return Some(MirrorAction::Close);
         }
         // Dynamic Island hit target

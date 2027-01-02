@@ -1286,6 +1286,7 @@ impl DesktopState {
             }
             self.launchpad_open = !self.launchpad_open;
             self.launchpad_model.open = self.launchpad_open;
+            self.launchpad_model.search_focused = false;
             if self.launchpad_open {
                 self.launchpad_model.active_folder = None;
                 self.launchpad_model.hovered_idx = None;
@@ -1295,6 +1296,8 @@ impl DesktopState {
                 self.about_modal_open = false;
                 self.about_modal_hover = None;
                 self.ios_switcher_open = false;
+            } else {
+                self.launchpad_model.clear_query();
             }
             crate::serial_println!(
                 "[wmos] launchpad {}",
@@ -1408,8 +1411,11 @@ impl DesktopState {
             self.about_modal_hover = None;
             self.launchpad_open = false;
             self.launchpad_model.open = false;
+            self.launchpad_model.search_focused = false;
+            self.launchpad_model.clear_query();
             self.launchpad_model.close_folder();
             self.iphone_mirror.visible = false;
+            self.iphone_mirror.focused = false;
             self.switcher_open = false;
             self.control_center_open = false;
             self.cc_drag_slider = None;
@@ -1437,7 +1443,8 @@ impl DesktopState {
             return;
         }
 
-        // Route keys to active 24-app Launchpad or iPhone Mirroring window
+        // Route keys to active 24-app Launchpad (search keys only when SearchBar focused)
+        // or focused iPhone Mirroring window
         if self.launchpad_open {
             match ev {
                 KeyEvent::Left => {
@@ -1450,12 +1457,12 @@ impl DesktopState {
                     self.redraw_full_with_cursor();
                     return;
                 }
-                KeyEvent::Backspace => {
+                KeyEvent::Backspace if self.launchpad_model.search_focused => {
                     self.launchpad_model.pop_query_char();
                     self.redraw_full_with_cursor();
                     return;
                 }
-                KeyEvent::Char(b) if b >= b' ' && b != 0x7f => {
+                KeyEvent::Char(b) if self.launchpad_model.search_focused && b >= b' ' && b != 0x7f => {
                     self.launchpad_model.push_query_char(b as char);
                     self.redraw_full_with_cursor();
                     return;
@@ -1463,7 +1470,7 @@ impl DesktopState {
                 _ => {}
             }
         }
-        if self.iphone_mirror.visible {
+        if self.iphone_mirror.visible && self.iphone_mirror.focused {
             if let KeyEvent::Char(b) = ev {
                 if self.iphone_mirror.handle_key(b as char) {
                     self.redraw_full_with_cursor();
@@ -2405,6 +2412,12 @@ impl DesktopState {
             }
             ShellAction::ToggleLaunchpad => {
                 self.launchpad_open = !self.launchpad_open;
+                self.launchpad_model.open = self.launchpad_open;
+                self.launchpad_model.search_focused = false;
+                if !self.launchpad_open {
+                    self.launchpad_model.clear_query();
+                    self.launchpad_model.close_folder();
+                }
                 self.control_center_open = false;
                 self.mission_control_open = false;
                 self.menu_open = None;
@@ -8957,6 +8970,8 @@ impl DesktopState {
             LaunchpadHit::Outside => {
                 self.launchpad_open = false;
                 self.launchpad_model.open = false;
+                self.launchpad_model.search_focused = false;
+                self.launchpad_model.clear_query();
                 self.launchpad_model.close_folder();
                 crate::serial_println!("[wmos] launchpad close");
             }
@@ -8972,10 +8987,17 @@ impl DesktopState {
             LaunchpadHit::App(app) => {
                 self.launchpad_open = false;
                 self.launchpad_model.open = false;
+                self.launchpad_model.search_focused = false;
+                self.launchpad_model.clear_query();
                 self.launchpad_model.close_folder();
                 self.open_unified_app_from_launchpad(app);
             }
-            LaunchpadHit::SearchBar | LaunchpadHit::None => {}
+            LaunchpadHit::SearchBar => {
+                self.launchpad_model.search_focused = true;
+            }
+            LaunchpadHit::None => {
+                self.launchpad_model.search_focused = false;
+            }
         }
         true
     }
