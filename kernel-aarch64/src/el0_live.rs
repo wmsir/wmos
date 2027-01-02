@@ -1640,11 +1640,13 @@ pub fn el0_posix_net_v92_selftest() -> bool {
     if frame.x[0] != (-EAGAIN) as u64 {
         return false;
     }
+    frame.x[0] = futex_va;
     frame.x[2] = 42;
     let _ = dispatch_el0_posix_net_svc(&mut state, &mut proc, &mut frame, &mut mem, base);
     if frame.x[0] != 0 || state.futex_waiter_count() != 1 {
         return false;
     }
+    frame.x[0] = futex_va;
     frame.x[1] = (FUTEX_WAKE | FUTEX_PRIVATE_FLAG) as u64;
     frame.x[2] = 1;
     let _ = dispatch_el0_posix_net_svc(&mut state, &mut proc, &mut frame, &mut mem, base);
