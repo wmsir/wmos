@@ -35,7 +35,9 @@
   - **第一方套件与苹果智能/排版/声效**：提醒事项 2×2 看板、四合一时钟、可视化快捷指令链、iPadOS 18 `Math Notes`（`Q16.16` 求解+曲线绘制）、Numbers CSV 与柱/折线图、Keynote/PDF 批注序列化、时间机器层叠星空时间轴、Freeform 无限白板；8 模式 `Writing Tools`、流光 Siri、`AppIntent`+TTS、专注模式通知摘要、照片语义搜索/`Clean Up`/直方图、CoreText 彩色 Emoji 与 4 档字重、`RichDragPayload`、6 枚 CoreAudio 系统声效与菜单栏 `Now Playing`。
   - **Ring-3 `AF_INET` TCP/UDP + `epoll` 与 ARM64 追平**：完整 `OpenFileKind::InetSocket` 回环 TCP/UDP + 外部 IPv4 桥接、`epoll`/`poll`/`select` 与协作式 `pthread` 让权唤醒、Stage `[10/10]` 机内真编译 `posix_net_epoll.cpp`（`WMOS_GNU_POSIX_NET_EPOLL_OK tcp_http=200 epoll_events=2 udp_bytes=6`）与 `brew`/`open -a`/`osascript` 升级；ARM64 动态 `1280×800` HD VirtIO-GPU 切换、`wmos-core` 第 12 条单测与 EL0 `clone`/`futex`/`statx`/`AF_INET` Socket/`epoll` SVC 追平（新增 `h41_v92` 与 `[wmos-arm64] parity_v92` 自检）。
 - **验证结果**：
-  - 本地双架构门禁与安全审计验证中（待云端 10 阶段 CI 与 6 屏商业视觉 QA 回填）。
+  - 本地双架构门禁：`x86_64` release（`cargo build --release`）、`wmos-core`（`12/12` 测试）、`kernel-aarch64`（`-D warnings`）全部 **0 errors, 0 warnings**；`wmos_gnu_gcc_toolchain.py` 与 `wmos_sdk.py` 自测通过；`wmos_redteam_audit.py audit` **`OVERALL VERDICT: PASS`**（`244` Rust 文件 / `480,475` 行、`15/15`、`f32/f64 = 0`）；`bash -n` 与 `CR = 0` 全部通过。
+  - 云端 10 阶段 QEMU CI：[`#53264947505`](https://github.com/wmsir/wmos/actions/runs/53264947505)（`00ecbfc`）全绿 **`success`**，实机通过 `[wmos] h41_v92 selftest ok fluid_mirror=ok finder_pw_xcode=ok apps_math_tm=ok ai_emoji_audio=ok inet_epoll_brew=ok`（含全部 5 项子模块标记）、双链路 `[wmos-arm64] parity_v92 ok hd1280_snap=ok el0_posix_net=ok`，并在 Stage `[10/10]` 机内真编译运行 C++20 多线程 `AF_INET` TCP/UDP + `epoll`（`WMOS_GNU_POSIX_NET_EPOLL_OK tcp_http=200 epoll_events=2 udp_bytes=6`）；Benchmark Scorecard 零回归（`PASS`）、OSS Certification `10/10 CERTIFIED`。
+  - 6 屏商业视觉 QA：**`58.6 / 60`（PASS，0 Blockers / 0 Minor UI Bugs）**，`boot-preview-v92.png` 终端与接力卡零重叠、全屏 `v92.0.0` / `WMOS 92` 徽章无遮挡（`boot` 9.8 / `chrome` 9.7 / `ios` 9.8 / `ipados` 9.7 / `kiosk` 9.9 / `arm64` 9.7）。
 
 ---
 
