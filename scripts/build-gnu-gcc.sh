@@ -129,7 +129,8 @@ verify_x64_v1_static_elf() {
        || "${base_name}" == "mix_smoke.elf" \
        || "${base_name}" == "pthread_c11_smoke.elf" \
        || "${base_name}" == "pthread_cpp20_smoke.elf" \
-       || "${base_name}" == "cpp20_fs_chrono_smoke.elf" ]]; then
+       || "${base_name}" == "cpp20_fs_chrono_smoke.elf" \
+       || "${base_name}" == "posix_net_epoll_smoke.elf" ]]; then
         # Programs compiled BY WMOS GNU GCC/G++ must contain ZERO non-x86-64-v1 instructions.
         bad_insns="$(printf '%s\n' "${raw_bad}" | grep -v '^$' | sort | uniq -c | head -n 20 || true)"
     else
@@ -975,6 +976,253 @@ if [[ "${CPP20_FS_CHRONO_SMOKE_OUT}" != "${EXPECTED_CPP20_FS_CHRONO}" ]]; then
 fi
 echo "[wmos-gcc] Host C++20 <filesystem>/<chrono> smoke-test PASS"
 
+cat > "${STAGE_DIR}/examples/posix_net_epoll.cpp" <<'NETEPOLLEOF'
+#include <arpa/inet.h>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <netinet/in.h>
+#include <sys/epoll.h>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+
+static bool send_all(int fd, const char* buf, std::size_t len) {
+    std::size_t off = 0;
+    while (off < len) {
+        ssize_t n = send(fd, buf + off, len - off, 0);
+        if (n <= 0) {
+            return false;
+        }
+        off += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
+int main() {
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    if (srv < 0) {
+        std::fprintf(stderr, "tcp socket() failed\n");
+        return 1;
+    }
+    int one = 1;
+    (void)setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(srv, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
+        std::fprintf(stderr, "tcp bind() failed\n");
+        close(srv);
+        return 2;
+    }
+    socklen_t alen = sizeof(addr);
+    if (getsockname(srv, reinterpret_cast<sockaddr*>(&addr), &alen) != 0) {
+        std::fprintf(stderr, "tcp getsockname() failed\n");
+        close(srv);
+        return 3;
+    }
+    unsigned short srv_port = ntohs(addr.sin_port);
+    if (srv_port == 0 || listen(srv, 8) != 0) {
+        std::fprintf(stderr, "tcp listen() failed\n");
+        close(srv);
+        return 4;
+    }
+
+    int ep = epoll_create1(0);
+    if (ep < 0) {
+        std::fprintf(stderr, "epoll_create1() failed\n");
+        close(srv);
+        return 5;
+    }
+    epoll_event ev{};
+    ev.events = EPOLLIN;
+    ev.data.fd = srv;
+    if (epoll_ctl(ep, EPOLL_CTL_ADD, srv, &ev) != 0) {
+        std::fprintf(stderr, "epoll_ctl(ADD srv) failed\n");
+        close(ep);
+        close(srv);
+        return 6;
+    }
+
+    std::atomic<int> client_http{0};
+    std::atomic<bool> client_ok{false};
+    std::thread client([srv_port, &client_http, &client_ok]() {
+        int c = socket(AF_INET, SOCK_STREAM, 0);
+        if (c < 0) {
+            return;
+        }
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        dst.sin_port = htons(srv_port);
+        if (connect(c, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) != 0) {
+            close(c);
+            return;
+        }
+        const char* req = "GET /apple HTTP/1.1\r\n\r\n";
+        if (!send_all(c, req, std::strlen(req))) {
+            close(c);
+            return;
+        }
+        char resp[128];
+        std::memset(resp, 0, sizeof(resp));
+        std::size_t total = 0;
+        while (total + 1 < sizeof(resp)) {
+            ssize_t r = recv(c, resp + total, sizeof(resp) - 1 - total, 0);
+            if (r <= 0) {
+                break;
+            }
+            total += static_cast<std::size_t>(r);
+            if (std::strstr(resp, "WMOS92") != nullptr) {
+                break;
+            }
+        }
+        close(c);
+        if (std::strstr(resp, "200 OK") != nullptr && std::strstr(resp, "WMOS92") != nullptr) {
+            client_http.store(200, std::memory_order_release);
+            client_ok.store(true, std::memory_order_release);
+        }
+    });
+
+    int epoll_events = 0;
+    int conn = -1;
+    bool got_req = false;
+    epoll_event evs[8]{};
+    for (int iter = 0; iter < 64 && !got_req; ++iter) {
+        int n = epoll_wait(ep, evs, 8, 250);
+        if (n < 0) {
+            break;
+        }
+        for (int i = 0; i < n; ++i) {
+            if (evs[i].data.fd == srv) {
+                sockaddr_in peer{};
+                socklen_t plen = sizeof(peer);
+                int acc = accept(srv, reinterpret_cast<sockaddr*>(&peer), &plen);
+                if (acc >= 0) {
+                    conn = acc;
+                    ++epoll_events;
+                    epoll_event cev{};
+                    cev.events = EPOLLIN;
+                    cev.data.fd = conn;
+                    if (epoll_ctl(ep, EPOLL_CTL_ADD, conn, &cev) != 0) {
+                        close(conn);
+                        conn = -1;
+                    }
+                }
+            } else if (conn >= 0 && evs[i].data.fd == conn) {
+                char req_buf[128];
+                std::memset(req_buf, 0, sizeof(req_buf));
+                ssize_t r = recv(conn, req_buf, sizeof(req_buf) - 1, 0);
+                if (r > 0 && std::strstr(req_buf, "GET /apple") != nullptr) {
+                    ++epoll_events;
+                    const char* resp = "HTTP/1.1 200 OK\r\n\r\nWMOS92";
+                    (void)send_all(conn, resp, std::strlen(resp));
+                    got_req = true;
+                }
+                close(conn);
+                conn = -1;
+            }
+        }
+    }
+    if (conn >= 0) {
+        close(conn);
+    }
+    client.join();
+    close(ep);
+    close(srv);
+
+    if (!client_ok.load(std::memory_order_acquire) || !got_req || epoll_events != 2) {
+        std::fprintf(stderr, "tcp/epoll failed: client_ok=%d got_req=%d events=%d\n",
+                     client_ok.load() ? 1 : 0, got_req ? 1 : 0, epoll_events);
+        return 7;
+    }
+
+    int usrv = socket(AF_INET, SOCK_DGRAM, 0);
+    int ucli = socket(AF_INET, SOCK_DGRAM, 0);
+    if (usrv < 0 || ucli < 0) {
+        std::fprintf(stderr, "udp socket() failed\n");
+        if (usrv >= 0) close(usrv);
+        if (ucli >= 0) close(ucli);
+        return 8;
+    }
+    sockaddr_in uaddr{};
+    uaddr.sin_family = AF_INET;
+    uaddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    uaddr.sin_port = 0;
+    sockaddr_in caddr = uaddr;
+    if (bind(usrv, reinterpret_cast<const sockaddr*>(&uaddr), sizeof(uaddr)) != 0 ||
+        bind(ucli, reinterpret_cast<const sockaddr*>(&caddr), sizeof(caddr)) != 0) {
+        std::fprintf(stderr, "udp bind() failed\n");
+        close(usrv);
+        close(ucli);
+        return 9;
+    }
+    socklen_t ulen = sizeof(uaddr);
+    socklen_t clen = sizeof(caddr);
+    if (getsockname(usrv, reinterpret_cast<sockaddr*>(&uaddr), &ulen) != 0 ||
+        getsockname(ucli, reinterpret_cast<sockaddr*>(&caddr), &clen) != 0) {
+        std::fprintf(stderr, "udp getsockname() failed\n");
+        close(usrv);
+        close(ucli);
+        return 10;
+    }
+
+    const char msg[6] = { 'W', 'M', 'O', 'S', '9', '2' };
+    ssize_t sent = sendto(ucli, msg, sizeof(msg), 0,
+                          reinterpret_cast<const sockaddr*>(&uaddr), sizeof(uaddr));
+    char ubuf[32]{};
+    sockaddr_in from{};
+    socklen_t flen = sizeof(from);
+    ssize_t got = recvfrom(usrv, ubuf, sizeof(ubuf), 0,
+                           reinterpret_cast<sockaddr*>(&from), &flen);
+    if (sent != 6 || got != 6 || std::memcmp(ubuf, msg, 6) != 0) {
+        std::fprintf(stderr, "udp srv recv failed: sent=%zd got=%zd\n", sent, got);
+        close(usrv);
+        close(ucli);
+        return 11;
+    }
+    ssize_t esent = sendto(usrv, ubuf, static_cast<std::size_t>(got), 0,
+                           reinterpret_cast<const sockaddr*>(&from), flen);
+    char ebuf[32]{};
+    sockaddr_in efrom{};
+    socklen_t eflen = sizeof(efrom);
+    ssize_t egot = recvfrom(ucli, ebuf, sizeof(ebuf), 0,
+                            reinterpret_cast<sockaddr*>(&efrom), &eflen);
+    close(usrv);
+    close(ucli);
+    if (esent != 6 || egot != 6 || std::memcmp(ebuf, msg, 6) != 0) {
+        std::fprintf(stderr, "udp echo failed: esent=%zd egot=%zd\n", esent, egot);
+        return 12;
+    }
+
+    std::printf("WMOS_GNU_POSIX_NET_EPOLL_OK tcp_http=%d epoll_events=%d udp_bytes=%d\n",
+                client_http.load(std::memory_order_acquire), epoll_events, static_cast<int>(egot));
+    return 0;
+}
+NETEPOLLEOF
+
+echo "[wmos-gcc] Running mandatory host C++20 multithreaded TCP/UDP+epoll smoke-test..."
+env -i PATH="${STAGE_DIR}/bin" TMPDIR="${SMOKE_DIR}" \
+    "${STAGE_DIR}/bin/g++" \
+    --sysroot="${STAGE_DIR}" \
+    -static -O2 -Wall -Wextra -std=c++20 -pthread \
+    "${STAGE_DIR}/examples/posix_net_epoll.cpp" -o "${SMOKE_DIR}/posix_net_epoll_smoke.elf"
+
+verify_x64_v1_static_elf "${SMOKE_DIR}/posix_net_epoll_smoke.elf"
+
+POSIX_NET_EPOLL_SMOKE_OUT="$("${SMOKE_DIR}/posix_net_epoll_smoke.elf")"
+EXPECTED_POSIX_NET_EPOLL="WMOS_GNU_POSIX_NET_EPOLL_OK tcp_http=200 epoll_events=2 udp_bytes=6"
+echo "[wmos-gcc] POSIX net+epoll smoke output: ${POSIX_NET_EPOLL_SMOKE_OUT}"
+if [[ "${POSIX_NET_EPOLL_SMOKE_OUT}" != "${EXPECTED_POSIX_NET_EPOLL}" ]]; then
+    echo "ERROR: POSIX net+epoll smoke test output mismatch" >&2
+    echo "  expected: ${EXPECTED_POSIX_NET_EPOLL}" >&2
+    echo "  actual:   ${POSIX_NET_EPOLL_SMOKE_OUT}" >&2
+    exit 1
+fi
+echo "[wmos-gcc] Host C++20 multithreaded TCP/UDP+epoll smoke-test PASS"
+
 # ==============================================================================
 # Stage 6: Write Manifest & Build FAT32 Disk Image (WMOSGCC) + Tarball
 # ==============================================================================
@@ -999,6 +1247,7 @@ MANIFEST_PATH="${STAGE_DIR}/WMOS_GCC_MANIFEST.txt"
     echo "Pthread C11:  ${PTHREAD_C11_SMOKE_OUT}"
     echo "Pthread C++20: ${PTHREAD_CPP20_SMOKE_OUT}"
     echo "C++20 FS+Chrono: ${CPP20_FS_CHRONO_SMOKE_OUT}"
+    echo "Net+Epoll C++20: ${POSIX_NET_EPOLL_SMOKE_OUT}"
     echo "Staged Size:  $(du -sh "${STAGE_DIR}" | awk '{print $1}')"
     echo "Staged Files: $(find "${STAGE_DIR}" -type f | wc -l | tr -d ' ')"
     echo ""
@@ -1084,6 +1333,7 @@ for fat_check in \
     "::/examples/pthread_c11.c" \
     "::/examples/pthread_cpp20.cpp" \
     "::/examples/cpp20_fs_chrono.cpp" \
+    "::/examples/posix_net_epoll.cpp" \
     "::/examples/mix_proj/Makefile" \
     "::/examples/mix_proj/math_ops.c" \
     "::/examples/mix_proj/main.cpp" \

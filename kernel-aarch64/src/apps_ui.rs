@@ -8,6 +8,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
@@ -20,8 +21,9 @@ use crate::ui::{
 
 #[allow(unused_imports)]
 pub use wmos_core::unified_suite::{
-    UnifiedAppCategory, UnifiedAppDescriptor, UnifiedAppId, UnifiedDrawCmd, UnifiedFormFactor,
-    UnifiedRect, UnifiedSuiteState, UNIFIED_APP_COUNT,
+    preview_writing_tool_transform, QuickLookCategory, QuickLookDescriptor, UnifiedAppCategory,
+    UnifiedAppDescriptor, UnifiedAppId, UnifiedDrawCmd, UnifiedFormFactor, UnifiedRect,
+    UnifiedSuiteState, WritingToolMode, WritingToolTransform, UNIFIED_APP_COUNT,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -324,7 +326,7 @@ pub fn editor_v70_selftest_status() -> (bool, bool) {
 }
 
 // ============================================================================
-// Wave 2 (`v91.0.0`) Stateful App Engines (Pure-Integer, Zero-Float, `#![no_std]`)
+// Wave 2 (`v92.0.0`) Stateful App Engines (Pure-Integer, Zero-Float, `#![no_std]`)
 // ============================================================================
 
 #[inline]
@@ -3157,7 +3159,7 @@ fn draw_editor_pane(
 }
 
 // ============================================================================
-// Wave 2 (`v91.0.0`) 6 New Apple Liquid Glass App Renderers
+// Wave 2 (`v92.0.0`) 6 New Apple Liquid Glass App Renderers
 // ============================================================================
 
 fn draw_calculator_pane(
@@ -6261,13 +6263,13 @@ pub fn apps_ui_selftest() -> bool {
     EDITOR_SELFTEST_RENDER_OK.store(false, Ordering::Relaxed);
 
     let lines: [&str; 4] = [
-        "[wmos-arm64] boot ok (v91.0.0)",
+        "[wmos-arm64] boot ok (v92.0.0)",
         "[wmos-arm64] virtio-blk ok sectors=2048",
         "[wmos-arm64] virtio-net ok mac=52:54:00:12:34:56",
         "ready for unified multi-form UI",
     ];
     let mut view = ArmShellView {
-        version: "v91.0.0",
+        version: "v92.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -6458,7 +6460,7 @@ pub fn verify_rounded_corner_clip_selftest() -> bool {
 
     let lines: [&str; 2] = ["[wmos-arm64] clip check", "ready"];
     let view = ArmShellView {
-        version: "v91.0.0",
+        version: "v92.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::TextEditor,
         el: 1,
@@ -6525,7 +6527,7 @@ pub fn verify_rounded_corner_clip_selftest() -> bool {
 pub fn verify_glass_themes_selftest() -> bool {
     let lines: [&str; 2] = ["[wmos-arm64] theme check", "Liquid Glass v73"];
     let view = ArmShellView {
-        version: "v91.0.0",
+        version: "v92.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -6571,7 +6573,7 @@ pub fn verify_glass_themes_selftest() -> bool {
     restored && hashes[0] != hashes[1] && hashes[1] != hashes[2] && hashes[0] != hashes[2]
 }
 
-/// Wave 2 (`v91.0.0`) Self-Test: verifies all 6 new interactive Apple Liquid Glass apps
+/// Wave 2 (`v92.0.0`) Self-Test: verifies all 6 new interactive Apple Liquid Glass apps
 /// (`Calculator`, `Calendar`, `Notes`, `Settings`, `Browser`, `MediaPlayer`) across logic APIs
 /// and multi-form-factor rendering on static `.bss` `SELFTEST_FB` (`320x240`), asserting non-zero
 /// luminance variance, distinct rendered frames, rounded-corner clipping, and zero panics.
@@ -6632,12 +6634,12 @@ pub fn apps_v75_selftest() -> bool {
 
     // 6. Render ALL 6 new apps onto static `SELFTEST_FB` (`320x240`) & check pixel stats + uniqueness
     let lines: [&str; 3] = [
-        "[wmos-arm64] boot ok (v91.0.0)",
+        "[wmos-arm64] boot ok (v92.0.0)",
         "[wmos-arm64] 10-app Liquid Glass suite ready",
         "wmos-arm64> apps_v75_selftest",
     ];
     let mut view = ArmShellView {
-        version: "v91.0.0",
+        version: "v92.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Calculator,
         el: 1,
@@ -6742,7 +6744,7 @@ pub fn apps_v75_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 3 (`v91.0.0`) Dual-Arch 24-App Commercial Suite Integration (`wmos-core`)
+// Wave 3 (`v92.0.0`) Dual-Arch 24-App Commercial Suite Integration (`wmos-core`)
 // ============================================================================
 
 static UNIFIED_SUITE_LOCK: AtomicBool = AtomicBool::new(false);
@@ -7041,7 +7043,7 @@ pub fn render_unified_app_scene(
     render_unified_app_scene_canvas(&mut canvas, rect, app, form);
 }
 
-/// Wave 3 (`v91.0.0`) Self-Test: verifies `wmos_core::unified_suite::unified_suite_core_selftest()`,
+/// Wave 3 (`v92.0.0`) Self-Test: verifies `wmos_core::unified_suite::unified_suite_core_selftest()`,
 /// dispatches live interactive commands across Mail, HomeIoT, Chat, and AppStore, and rasterizes
 /// all 24 `UnifiedAppId::ALL` apps across Desktop, Tablet, and Phone into `SELFTEST_FB` (`320x240`),
 /// verifying non-zero distinct rendered pixel checksums for every app and form factor.
@@ -7126,7 +7128,7 @@ pub fn unified_24apps_v83_selftest() -> bool {
     // then restore `None` so default Overview / legacy `ArmActiveApp` rendering is untouched.
     let lines: [&str; 2] = ["[wmos-arm64] unified 24-app suite ok", "ready"];
     let view = ArmShellView {
-        version: "v91.0.0",
+        version: "v92.0.0",
         form_factor: ArmFormFactor::Desktop,
         active_app: ArmActiveApp::Overview,
         el: 1,
@@ -7156,4 +7158,414 @@ pub fn unified_24apps_v83_selftest() -> bool {
     let (default_shell_hash, _, _) = measure_frame_stats(fb, 320, 240);
 
     mail_distinct >= 20 && mail_span >= 100 && mail_shell_hash != default_shell_hash
+}
+
+// ============================================================================
+// WMOS v92.0.0 Sequoia Snap Tiling, Multi-Window Manager, Quick Look & Writing Tools
+// ============================================================================
+
+/// Sequoia snap-tiling window placement zones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArmSnapZone {
+    Left,
+    Right,
+    Fill,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl ArmSnapZone {
+    pub const ALL: [Self; 7] = [
+        Self::Left,
+        Self::Right,
+        Self::Fill,
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomRight,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Tile Left",
+            Self::Right => "Tile Right",
+            Self::Fill => "Fill Screen",
+            Self::TopLeft => "Top Left",
+            Self::TopRight => "Top Right",
+            Self::BottomLeft => "Bottom Left",
+            Self::BottomRight => "Bottom Right",
+        }
+    }
+
+    /// Computes clipped tile geometry inside the usable desktop area between menu bar and Dock.
+    pub const fn compute_rect(
+        self,
+        scr_w: usize,
+        scr_h: usize,
+        menu_h: usize,
+        dock_h: usize,
+    ) -> UnifiedRect {
+        const PAD: usize = 8;
+        const GAP: usize = 6;
+        let top = if menu_h + PAD < scr_h { menu_h + PAD } else { 0 };
+        let bottom_reserve = dock_h + PAD;
+        let usable_h = if scr_h > top + bottom_reserve {
+            scr_h - top - bottom_reserve
+        } else {
+            scr_h.saturating_sub(top)
+        };
+        let usable_w = if scr_w > PAD * 2 {
+            scr_w - PAD * 2
+        } else {
+            scr_w
+        };
+        let half_w = usable_w.saturating_sub(GAP) / 2;
+        let half_h = usable_h.saturating_sub(GAP) / 2;
+        let right_x = PAD + half_w + GAP;
+        let bottom_y = top + half_h + GAP;
+
+        match self {
+            Self::Fill => UnifiedRect::new(PAD, top, usable_w, usable_h),
+            Self::Left => UnifiedRect::new(PAD, top, half_w, usable_h),
+            Self::Right => UnifiedRect::new(right_x, top, usable_w.saturating_sub(half_w + GAP), usable_h),
+            Self::TopLeft => UnifiedRect::new(PAD, top, half_w, half_h),
+            Self::TopRight => UnifiedRect::new(right_x, top, usable_w.saturating_sub(half_w + GAP), half_h),
+            Self::BottomLeft => UnifiedRect::new(PAD, bottom_y, half_w, usable_h.saturating_sub(half_h + GAP)),
+            Self::BottomRight => UnifiedRect::new(
+                right_x,
+                bottom_y,
+                usable_w.saturating_sub(half_w + GAP),
+                usable_h.saturating_sub(half_h + GAP),
+            ),
+        }
+    }
+}
+
+/// Bounds and focus descriptor for a floating Sequoia desktop window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArmFloatingWindow {
+    pub id: u32,
+    pub app: UnifiedAppId,
+    pub rect: UnifiedRect,
+    pub snap_zone: Option<ArmSnapZone>,
+    pub focused: bool,
+    pub minimized: bool,
+}
+
+/// Floating multi-window bounds and snap-tiling preview state manager.
+pub struct ArmWindowManager {
+    pub windows: Vec<ArmFloatingWindow>,
+    pub next_id: u32,
+    pub active_snap_preview: Option<ArmSnapZone>,
+}
+
+impl Default for ArmWindowManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ArmWindowManager {
+    pub fn new() -> Self {
+        Self {
+            windows: Vec::new(),
+            next_id: 1,
+            active_snap_preview: None,
+        }
+    }
+
+    pub fn open_window(&mut self, app: UnifiedAppId, rect: UnifiedRect) -> u32 {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        for w in &mut self.windows {
+            w.focused = false;
+        }
+        self.windows.push(ArmFloatingWindow {
+            id,
+            app,
+            rect,
+            snap_zone: None,
+            focused: true,
+            minimized: false,
+        });
+        id
+    }
+
+    pub fn focus_window(&mut self, id: u32) -> bool {
+        let mut found = false;
+        for w in &mut self.windows {
+            let is_target = w.id == id;
+            w.focused = is_target;
+            if is_target {
+                w.minimized = false;
+                found = true;
+            }
+        }
+        found
+    }
+
+    pub fn snap_window(
+        &mut self,
+        id: u32,
+        zone: ArmSnapZone,
+        scr_w: usize,
+        scr_h: usize,
+    ) -> bool {
+        let target_rect = zone.compute_rect(scr_w, scr_h, 24, 58);
+        for w in &mut self.windows {
+            if w.id == id {
+                w.rect = target_rect;
+                w.snap_zone = Some(zone);
+                w.minimized = false;
+                self.active_snap_preview = None;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn set_snap_preview(&mut self, zone: Option<ArmSnapZone>) {
+        self.active_snap_preview = zone;
+    }
+
+    pub fn focused_window(&self) -> Option<&ArmFloatingWindow> {
+        self.windows.iter().find(|w| w.focused)
+    }
+
+    pub fn close_window(&mut self, id: u32) -> bool {
+        if let Some(pos) = self.windows.iter().position(|w| w.id == id) {
+            self.windows.remove(pos);
+            if let Some(last) = self.windows.last_mut() {
+                last.focused = true;
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Renders a frosted Sequoia snap-tiling preview overlay inside `zone`.
+pub fn render_snap_preview_overlay(fb: &mut [u32], w: usize, h: usize, zone: ArmSnapZone) {
+    if w == 0 || h == 0 || fb.len() < w.saturating_mul(h) {
+        return;
+    }
+    let rect = zone.compute_rect(w, h, 24, 58);
+    if rect.w < 16 || rect.h < 16 {
+        return;
+    }
+    let pal = active_glass_palette();
+    let mut c = Canvas::new(fb, w, h);
+    let rad = 14usize.min(rect.w / 3).min(rect.h / 3);
+    c.fill_rounded_rect(rect.x, rect.y, rect.w, rect.h, rad, pal.accent_blue, 46);
+    c.stroke_rounded_rect(rect.x, rect.y, rect.w, rect.h, rad, pal.accent_cyan, 210);
+    c.stroke_rounded_rect(
+        rect.x + 1,
+        rect.y + 1,
+        rect.w.saturating_sub(2),
+        rect.h.saturating_sub(2),
+        rad.saturating_sub(1),
+        0xFFFFFF,
+        72,
+    );
+    let label = zone.label();
+    let lw = label.len() * 6;
+    let tx = rect.x + rect.w.saturating_sub(lw) / 2;
+    let ty = rect.y + rect.h.saturating_sub(10) / 2;
+    draw_text_aa_shadow(
+        c.fb,
+        c.w,
+        c.h,
+        tx,
+        ty,
+        rect.w.saturating_sub(12),
+        label,
+        pal.fg_primary,
+        true,
+        120,
+    );
+}
+
+/// Renders a centered Liquid Glass Quick Look modal driven by `wmos_core::unified_suite::QuickLookDescriptor`.
+pub fn render_quick_look_modal(
+    fb: &mut [u32],
+    w: usize,
+    h: usize,
+    path: &str,
+    size_bytes: u64,
+    line_or_page_count: u32,
+    preview_lines: &[&str],
+) {
+    if w < 120 || h < 96 || fb.len() < w.saturating_mul(h) {
+        return;
+    }
+    let desc = QuickLookDescriptor::from_file(path, size_bytes, line_or_page_count);
+    let (scaled_sz, unit) = desc.formatted_size_unit();
+    let pal = active_glass_palette();
+
+    let mw = (w * 64 / 100).clamp(180, 560).min(w.saturating_sub(24));
+    let mh = (h * 60 / 100).clamp(120, 360).min(h.saturating_sub(40));
+    let mx = (w - mw) / 2;
+    let my = (h - mh) / 2;
+
+    let mut c = Canvas::new(fb, w, h);
+    c.fill_rounded_rect(mx, my, mw, mh, 14, pal.window_tint, 218);
+    c.stroke_rounded_rect(mx, my, mw, mh, 14, pal.border_col, 88);
+    draw_top_specular_rim_slice(c.fb, c.w, c.h, mx, my, mw, 14, 120);
+
+    // Header bar with category accent pill
+    let badge_w = (desc.badge.len() * 6 + 16).min(mw.saturating_sub(24));
+    c.fill_rounded_rect(mx + 14, my + 12, badge_w, 18, 6, desc.accent_rgb, 210);
+    draw_text_aa(
+        c.fb,
+        c.w,
+        c.h,
+        mx + 22,
+        my + 17,
+        badge_w.saturating_sub(8),
+        desc.badge,
+        0xFFFFFF,
+        true,
+    );
+    let title_x = mx + 22 + badge_w;
+    draw_text_aa(
+        c.fb,
+        c.w,
+        c.h,
+        title_x,
+        my + 17,
+        mw.saturating_sub(badge_w + 36),
+        path,
+        pal.fg_primary,
+        true,
+    );
+
+    let meta = format!("{} {}  |  {} items/lines", scaled_sz, unit, desc.line_or_page_count);
+    draw_text_aa(
+        c.fb,
+        c.w,
+        c.h,
+        mx + 14,
+        my + 38,
+        mw.saturating_sub(28),
+        &meta,
+        pal.fg_muted,
+        false,
+    );
+    c.blend_rect(mx + 14, my + 52, mw.saturating_sub(28), 1, pal.divider_col, 44);
+
+    let mut ly = my + 60;
+    for line in preview_lines {
+        if ly + 12 > my + mh.saturating_sub(12) {
+            break;
+        }
+        draw_text_aa(
+            c.fb,
+            c.w,
+            c.h,
+            mx + 16,
+            ly,
+            mw.saturating_sub(32),
+            line,
+            pal.fg_secondary,
+            false,
+        );
+        ly += 13;
+    }
+}
+
+/// Renders an Apple Intelligence Writing Tools popover driven by `wmos_core::unified_suite::WritingToolMode`.
+pub fn render_writing_tools_popover(
+    fb: &mut [u32],
+    w: usize,
+    h: usize,
+    mode: WritingToolMode,
+    input: &str,
+) {
+    if w < 140 || h < 100 || fb.len() < w.saturating_mul(h) {
+        return;
+    }
+    let tr = preview_writing_tool_transform(mode, input);
+    let pal = active_glass_palette();
+
+    let pw = (w * 56 / 100).clamp(200, 440).min(w.saturating_sub(24));
+    let ph = (h * 46 / 100).clamp(116, 240).min(h.saturating_sub(36));
+    let px = (w - pw) / 2;
+    let py = (h - ph) / 2;
+
+    let mut c = Canvas::new(fb, w, h);
+    c.fill_rounded_rect(px, py, pw, ph, 14, pal.card_tint, 224);
+    c.stroke_rounded_rect(px, py, pw, ph, 14, mode.accent_rgb(), 196);
+    draw_top_specular_rim_slice(c.fb, c.w, c.h, px, py, pw, 14, 140);
+
+    draw_text_aa_shadow(
+        c.fb,
+        c.w,
+        c.h,
+        px + 14,
+        py + 12,
+        pw.saturating_sub(28),
+        "Writing Tools",
+        pal.fg_primary,
+        true,
+        128,
+    );
+    let stats = format!(
+        "Mode: {}  |  {} words / {} chars",
+        mode.label_en(),
+        tr.input_words,
+        tr.input_chars
+    );
+    draw_text_aa(
+        c.fb,
+        c.w,
+        c.h,
+        px + 14,
+        py + 28,
+        pw.saturating_sub(28),
+        &stats,
+        mode.accent_rgb(),
+        false,
+    );
+
+    // Compact row of mode selector pills
+    let mut pill_x = px + 14;
+    let pill_y = py + 44;
+    for &m in WritingToolMode::ALL.iter().take(4) {
+        let label = m.label_en();
+        let pill_w = (label.len() * 6 + 10).min(88);
+        if pill_x + pill_w + 10 > px + pw {
+            break;
+        }
+        let bg = if m == mode { m.accent_rgb() } else { pal.pill_bg };
+        let alpha = if m == mode { 220 } else { 42 };
+        c.fill_rounded_rect(pill_x, pill_y, pill_w, 16, 6, bg, alpha);
+        draw_text_aa(
+            c.fb,
+            c.w,
+            c.h,
+            pill_x + 5,
+            pill_y + 4,
+            pill_w.saturating_sub(8),
+            label,
+            pal.fg_primary,
+            m == mode,
+        );
+        pill_x += pill_w + 6;
+    }
+
+    c.blend_rect(px + 14, py + 68, pw.saturating_sub(28), 1, pal.divider_col, 44);
+    draw_text_aa(
+        c.fb,
+        c.w,
+        c.h,
+        px + 14,
+        py + 78,
+        pw.saturating_sub(28),
+        &tr.output_preview,
+        pal.fg_secondary,
+        false,
+    );
 }

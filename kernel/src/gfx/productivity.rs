@@ -2648,3 +2648,842 @@ pub fn productivity_selftest() -> bool {
 
     true
 }
+
+// ============================================================================
+// v92.0.0 Keynote Slideshow, Preview PDF Annotator & Freeform Infinite Board
+// ============================================================================
+
+/// Built-in visual theme templates for Keynote presentations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum SlideTheme {
+    KeynoteMidnight,
+    EditorialPaper,
+    AuroraGlass,
+    SolarMinimal,
+}
+
+impl SlideTheme {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::KeynoteMidnight => "Midnight",
+            Self::EditorialPaper => "Editorial",
+            Self::AuroraGlass => "Aurora",
+            Self::SolarMinimal => "Solar",
+        }
+    }
+
+    pub const fn bg_colors(self) -> (crate::gfx::color::Color, crate::gfx::color::Color) {
+        use crate::gfx::color::Color;
+        match self {
+            Self::KeynoteMidnight => (Color::rgb(12, 18, 36), Color::rgb(28, 36, 68)),
+            Self::EditorialPaper => (Color::rgb(250, 248, 244), Color::rgb(238, 232, 222)),
+            Self::AuroraGlass => (Color::rgb(14, 34, 54), Color::rgb(24, 68, 78)),
+            Self::SolarMinimal => (Color::rgb(255, 250, 238), Color::rgb(252, 232, 198)),
+        }
+    }
+
+    pub const fn text_colors(self) -> (crate::gfx::color::Color, crate::gfx::color::Color) {
+        use crate::gfx::color::Color;
+        match self {
+            Self::KeynoteMidnight | Self::AuroraGlass => {
+                (Color::rgb(248, 250, 252), Color::rgb(186, 204, 228))
+            }
+            Self::EditorialPaper | Self::SolarMinimal => {
+                (Color::rgb(24, 24, 27), Color::rgb(82, 82, 91))
+            }
+        }
+    }
+
+    pub const fn accent_color(self) -> crate::gfx::color::Color {
+        use crate::gfx::color::Color;
+        match self {
+            Self::KeynoteMidnight => Color::rgb(56, 189, 248),
+            Self::EditorialPaper => Color::rgb(190, 24, 93),
+            Self::AuroraGlass => Color::rgb(52, 211, 153),
+            Self::SolarMinimal => Color::rgb(217, 119, 6),
+        }
+    }
+}
+
+/// Single slide inside a [`KeynoteDeck`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeynoteSlide {
+    pub title: String,
+    pub subtitle: String,
+    pub bullets: Vec<String>,
+    pub speaker_notes: String,
+    pub theme: SlideTheme,
+}
+
+impl KeynoteSlide {
+    pub fn new(title: &str, subtitle: &str, theme: SlideTheme) -> Self {
+        Self {
+            title: String::from(title.trim()),
+            subtitle: String::from(subtitle.trim()),
+            bullets: Vec::new(),
+            speaker_notes: String::new(),
+            theme,
+        }
+    }
+}
+
+/// Multi-slide Keynote presentation deck with theme templates and presenter fullscreen toggle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeynoteDeck {
+    pub title: String,
+    pub slides: Vec<KeynoteSlide>,
+    pub current_index: usize,
+    pub presenter_fullscreen: bool,
+}
+
+impl KeynoteDeck {
+    pub fn new(title: &str) -> Self {
+        Self {
+            title: String::from(title.trim()),
+            slides: Vec::new(),
+            current_index: 0,
+            presenter_fullscreen: false,
+        }
+    }
+
+    pub fn add_slide(&mut self, slide: KeynoteSlide) -> usize {
+        self.slides.push(slide);
+        self.slides.len() - 1
+    }
+
+    pub fn current_slide(&self) -> Option<&KeynoteSlide> {
+        self.slides.get(self.current_index)
+    }
+
+    pub fn next_slide(&mut self) -> bool {
+        if self.current_index + 1 < self.slides.len() {
+            self.current_index += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn prev_slide(&mut self) -> bool {
+        if self.current_index > 0 {
+            self.current_index -= 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn goto_slide(&mut self, idx: usize) -> bool {
+        if idx < self.slides.len() {
+            self.current_index = idx;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn toggle_presenter_fullscreen(&mut self) -> bool {
+        self.presenter_fullscreen = !self.presenter_fullscreen;
+        self.presenter_fullscreen
+    }
+
+    #[allow(dead_code)]
+    pub fn apply_theme_all(&mut self, theme: SlideTheme) {
+        for s in &mut self.slides {
+            s.theme = theme;
+        }
+    }
+
+    /// Renders the active slide canvas with themed gradient, bullets, and footer indicator.
+    pub fn draw_slide_stage(
+        &self,
+        fb: &mut crate::gfx::fb::Framebuffer,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        _pal: crate::gfx::color::ThemePalette,
+    ) {
+        let Some(slide) = self.current_slide() else {
+            return;
+        };
+        if w < 140 || h < 100 {
+            return;
+        }
+        let (top, bot) = slide.theme.bg_colors();
+        let (fg, muted) = slide.theme.text_colors();
+        let accent = slide.theme.accent_color();
+        fb.fill_gradient_v_region(x, y, w, h, h, top, bot);
+        fb.draw_rounded_rect_outline_alpha(x, y, w, h, if self.presenter_fullscreen { 0 } else { 10 }, accent, 180);
+        fb.fill_rounded_rect_alpha(x + 20, y + 18, 48, 4, 2, accent, 240);
+        fb.draw_str_clipped(x + 20, y + 30, w.saturating_sub(40), &slide.title, fg, None);
+        if !slide.subtitle.is_empty() {
+            fb.draw_str_clipped(x + 20, y + 50, w.saturating_sub(40), &slide.subtitle, muted, None);
+        }
+        let mut by = y + 78;
+        for b in &slide.bullets {
+            if by + 18 > y + h.saturating_sub(26) {
+                break;
+            }
+            fb.draw_circle_aa_alpha(((x + 26) as isize) * 2, ((by + 6) as isize) * 2, 5, accent, 240);
+            fb.draw_str_clipped(x + 38, by, w.saturating_sub(54), b, fg, None);
+            by += 22;
+        }
+        let counter = format!(
+            "{} / {}  [{}]",
+            self.current_index + 1,
+            self.slides.len(),
+            slide.theme.label()
+        );
+        fb.draw_str_clipped(
+            x + 20,
+            (y + h).saturating_sub(20),
+            w.saturating_sub(40),
+            &counter,
+            muted,
+            None,
+        );
+    }
+}
+
+/// Preview PDF highlight marker colors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PdfHighlightColor {
+    Yellow,
+    Green,
+    Pink,
+}
+
+impl PdfHighlightColor {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Yellow => "Y",
+            Self::Green => "G",
+            Self::Pink => "P",
+        }
+    }
+
+    pub fn from_code(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "Y" | "y" | "yellow" => Some(Self::Yellow),
+            "G" | "g" | "green" => Some(Self::Green),
+            "P" | "p" | "pink" => Some(Self::Pink),
+            _ => None,
+        }
+    }
+
+    pub const fn to_color(self) -> crate::gfx::color::Color {
+        use crate::gfx::color::Color;
+        match self {
+            Self::Yellow => Color::rgb(250, 204, 21),
+            Self::Green => Color::rgb(74, 222, 128),
+            Self::Pink => Color::rgb(244, 114, 182),
+        }
+    }
+}
+
+/// A highlighted character span on a PDF page line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PdfHighlightSpan {
+    pub page: usize,
+    pub line: usize,
+    pub start_col: usize,
+    pub end_col: usize,
+    pub color: PdfHighlightColor,
+}
+
+/// A vector signature polyline stamped onto a PDF page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PdfSignatureStroke {
+    pub page: usize,
+    pub points: Vec<(i32, i32)>,
+    pub color_rgb: u32,
+}
+
+/// Sidebar thumbnail metadata for a PDF page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PdfThumbnailMeta {
+    pub page_index: usize,
+    pub width_pt: u32,
+    pub height_pt: u32,
+    pub line_count: usize,
+    pub annotation_count: usize,
+}
+
+/// Preview PDF annotator supporting thumbnail metadata, yellow/green/pink highlights,
+/// vector signature strokes, and lossless serialize/deserialize persistence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PdfAnnotator {
+    pub doc_title: String,
+    pub pages: Vec<PdfPage>,
+    pub highlights: Vec<PdfHighlightSpan>,
+    pub signatures: Vec<PdfSignatureStroke>,
+}
+
+impl PdfAnnotator {
+    /// Builds an annotator wrapping a [`PdfDocument`].
+    pub fn from_document(doc: &PdfDocument) -> Self {
+        Self {
+            doc_title: doc.title.clone(),
+            pages: doc.pages.clone(),
+            highlights: Vec::new(),
+            signatures: Vec::new(),
+        }
+    }
+
+    pub fn add_highlight(
+        &mut self,
+        page: usize,
+        line: usize,
+        start_col: usize,
+        end_col: usize,
+        color: PdfHighlightColor,
+    ) -> usize {
+        let (s, e) = if start_col <= end_col {
+            (start_col, end_col)
+        } else {
+            (end_col, start_col)
+        };
+        self.highlights.push(PdfHighlightSpan {
+            page,
+            line,
+            start_col: s,
+            end_col: e,
+            color,
+        });
+        self.highlights.len() - 1
+    }
+
+    pub fn add_signature_stroke(
+        &mut self,
+        page: usize,
+        points: Vec<(i32, i32)>,
+        color_rgb: u32,
+    ) -> usize {
+        self.signatures.push(PdfSignatureStroke {
+            page,
+            points,
+            color_rgb: color_rgb & 0x00FF_FFFF,
+        });
+        self.signatures.len() - 1
+    }
+
+    #[allow(dead_code)]
+    pub fn remove_highlight(&mut self, index: usize) -> bool {
+        if index < self.highlights.len() {
+            self.highlights.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn clear_page_signatures(&mut self, page: usize) {
+        self.signatures.retain(|s| s.page != page);
+    }
+
+    /// Generates thumbnail sidebar metadata for all pages including annotation counts.
+    pub fn thumbnails(&self) -> Vec<PdfThumbnailMeta> {
+        self.pages
+            .iter()
+            .enumerate()
+            .map(|(idx, page)| {
+                let hl = self.highlights.iter().filter(|h| h.page == idx).count();
+                let sg = self.signatures.iter().filter(|s| s.page == idx).count();
+                PdfThumbnailMeta {
+                    page_index: idx,
+                    width_pt: page.width_pt,
+                    height_pt: page.height_pt,
+                    line_count: page.lines.len(),
+                    annotation_count: hl + sg,
+                }
+            })
+            .collect()
+    }
+
+    /// Serializes all highlights and vector signatures to a compact line-oriented text format.
+    pub fn serialize_annotations(&self) -> String {
+        let mut out = String::from("WMOS_PDF_ANNOT_V1\n");
+        for hl in &self.highlights {
+            out.push_str(&format!(
+                "HL|{}|{}|{}|{}|{}\n",
+                hl.page,
+                hl.line,
+                hl.start_col,
+                hl.end_col,
+                hl.color.code()
+            ));
+        }
+        for sig in &self.signatures {
+            out.push_str(&format!("SIG|{}|{:06X}|", sig.page, sig.color_rgb & 0x00FF_FFFF));
+            for (i, &(px, py)) in sig.points.iter().enumerate() {
+                if i > 0 {
+                    out.push(';');
+                }
+                out.push_str(&format!("{},{}", px, py));
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Replaces annotations from a payload produced by [`Self::serialize_annotations`].
+    /// Returns the total count of loaded annotation records.
+    pub fn deserialize_annotations(&mut self, data: &str) -> Result<usize, &'static str> {
+        let mut lines = data.lines();
+        let header = lines.next().ok_or("empty_annotations")?.trim();
+        if header != "WMOS_PDF_ANNOT_V1" {
+            return Err("invalid_header");
+        }
+        let mut hls = Vec::new();
+        let mut sigs = Vec::new();
+        for raw in lines {
+            let line = raw.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("HL|") {
+                let parts: Vec<&str> = rest.split('|').collect();
+                if parts.len() != 5 {
+                    return Err("bad_highlight_record");
+                }
+                let page = parts[0].parse::<usize>().map_err(|_| "bad_page")?;
+                let ln = parts[1].parse::<usize>().map_err(|_| "bad_line")?;
+                let s = parts[2].parse::<usize>().map_err(|_| "bad_col")?;
+                let e = parts[3].parse::<usize>().map_err(|_| "bad_col")?;
+                let color = PdfHighlightColor::from_code(parts[4]).ok_or("bad_color")?;
+                hls.push(PdfHighlightSpan {
+                    page,
+                    line: ln,
+                    start_col: s,
+                    end_col: e,
+                    color,
+                });
+            } else if let Some(rest) = line.strip_prefix("SIG|") {
+                let parts: Vec<&str> = rest.split('|').collect();
+                if parts.len() != 3 {
+                    return Err("bad_sig_record");
+                }
+                let page = parts[0].parse::<usize>().map_err(|_| "bad_page")?;
+                let color_rgb = u32::from_str_radix(parts[1], 16).map_err(|_| "bad_color")?;
+                let mut pts = Vec::new();
+                if !parts[2].is_empty() {
+                    for pair in parts[2].split(';') {
+                        let (xs, ys) = pair.split_once(',').ok_or("bad_point")?;
+                        let px = xs.parse::<i32>().map_err(|_| "bad_coord")?;
+                        let py = ys.parse::<i32>().map_err(|_| "bad_coord")?;
+                        pts.push((px, py));
+                    }
+                }
+                sigs.push(PdfSignatureStroke {
+                    page,
+                    points: pts,
+                    color_rgb: color_rgb & 0x00FF_FFFF,
+                });
+            } else {
+                return Err("unknown_record");
+            }
+        }
+        let total = hls.len() + sigs.len();
+        self.highlights = hls;
+        self.signatures = sigs;
+        Ok(total)
+    }
+
+    /// Renders thumbnail sidebar + active PDF page + highlight overlays + vector signatures.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_annotator_view(
+        &self,
+        fb: &mut crate::gfx::fb::Framebuffer,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        active_page: usize,
+        pal: crate::gfx::color::ThemePalette,
+    ) {
+        use crate::gfx::color::Color;
+        if w < 180 || h < 120 {
+            return;
+        }
+        let sidebar_w = 64usize;
+        fb.fill_rounded_rect_alpha(x, y, sidebar_w, h, 8, pal.surface_alt, 230);
+        for meta in self.thumbnails().iter().take(6) {
+            let ty = y + 8 + meta.page_index * 48;
+            if ty + 40 > y + h {
+                break;
+            }
+            let selected = meta.page_index == active_page;
+            fb.fill_rounded_rect_alpha(
+                x + 8,
+                ty,
+                sidebar_w - 16,
+                40,
+                4,
+                Color::rgb(255, 255, 255),
+                245,
+            );
+            fb.draw_rounded_rect_outline_alpha(
+                x + 8,
+                ty,
+                sidebar_w - 16,
+                40,
+                4,
+                if selected { pal.accent } else { pal.win_border },
+                240,
+            );
+            let tag = format!("P{}", meta.page_index + 1);
+            fb.draw_str_centered(x + 8, ty + 12, sidebar_w - 16, &tag, Color::rgb(30, 41, 59), None);
+        }
+
+        let px = x + sidebar_w + 10;
+        let pw = w.saturating_sub(sidebar_w + 10);
+        fb.fill_rounded_rect_alpha(px, y, pw, h, 8, Color::rgb(252, 252, 250), 255);
+        fb.draw_rounded_rect_outline_alpha(px, y, pw, h, 8, pal.win_border, 190);
+
+        if let Some(page) = self.pages.get(active_page) {
+            for hl in self.highlights.iter().filter(|h| h.page == active_page) {
+                let hy = y + 16 + hl.line * 18;
+                let hx = px + 14 + hl.start_col * 8;
+                let hw = (hl.end_col.saturating_sub(hl.start_col).max(1)) * 8;
+                if hy + 14 <= y + h && hx < px + pw {
+                    fb.fill_rect_alpha(
+                        hx,
+                        hy,
+                        hw.min((px + pw).saturating_sub(hx)),
+                        14,
+                        hl.color.to_color(),
+                        115,
+                    );
+                }
+            }
+            for (li, line) in page.lines.iter().enumerate() {
+                let ly = y + 16 + li * 18;
+                if ly + 16 > y + h {
+                    break;
+                }
+                fb.draw_str_clipped(px + 14, ly, pw.saturating_sub(28), line, Color::rgb(24, 24, 27), None);
+            }
+            for sig in self.signatures.iter().filter(|s| s.page == active_page) {
+                let col = Color::rgb(
+                    ((sig.color_rgb >> 16) & 0xFF) as u8,
+                    ((sig.color_rgb >> 8) & 0xFF) as u8,
+                    (sig.color_rgb & 0xFF) as u8,
+                );
+                for seg in sig.points.windows(2) {
+                    let x0 = (px as i64) + (seg[0].0 as i64);
+                    let y0 = (y as i64) + (seg[0].1 as i64);
+                    let x1 = (px as i64) + (seg[1].0 as i64);
+                    let y1 = (y as i64) + (seg[1].1 as i64);
+                    fb.draw_line_aa(x0, y0, x1, y1, 14, col, 245);
+                }
+            }
+        }
+    }
+}
+
+/// Content variants placed onto a [`FreeformBoard`] infinite canvas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum FreeformItemKind {
+    StickyNote { color_rgb: u32, text: String },
+    ShapeRect { fill_rgb: u32, label: String },
+    ShapeEllipse { fill_rgb: u32, label: String },
+    ArrowConnector { to_x: i32, to_y: i32, color_rgb: u32 },
+}
+
+/// A single positioned item on the Freeform infinite board.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FreeformItem {
+    pub id: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub kind: FreeformItemKind,
+}
+
+/// Pan/zoom dot-grid infinite whiteboard (`无边记`) holding sticky notes, shapes, and arrows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FreeformBoard {
+    pub cam_x: i32,
+    pub cam_y: i32,
+    /// Zoom percentage clamped to `25..=400`.
+    pub zoom_pct: i32,
+    pub items: Vec<FreeformItem>,
+    pub selected_id: Option<u32>,
+    next_id: u32,
+}
+
+impl Default for FreeformBoard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FreeformBoard {
+    pub fn new() -> Self {
+        Self {
+            cam_x: 0,
+            cam_y: 0,
+            zoom_pct: 100,
+            items: Vec::new(),
+            selected_id: None,
+            next_id: 1,
+        }
+    }
+
+    pub fn add_sticky(&mut self, x: i32, y: i32, w: i32, h: i32, color_rgb: u32, text: &str) -> u32 {
+        let id = self.next_id.max(1);
+        self.next_id = id.saturating_add(1);
+        self.items.push(FreeformItem {
+            id,
+            x,
+            y,
+            w: w.max(24),
+            h: h.max(24),
+            kind: FreeformItemKind::StickyNote {
+                color_rgb: color_rgb & 0x00FF_FFFF,
+                text: String::from(text),
+            },
+        });
+        id
+    }
+
+    pub fn add_rect(&mut self, x: i32, y: i32, w: i32, h: i32, fill_rgb: u32, label: &str) -> u32 {
+        let id = self.next_id.max(1);
+        self.next_id = id.saturating_add(1);
+        self.items.push(FreeformItem {
+            id,
+            x,
+            y,
+            w: w.max(16),
+            h: h.max(16),
+            kind: FreeformItemKind::ShapeRect {
+                fill_rgb: fill_rgb & 0x00FF_FFFF,
+                label: String::from(label),
+            },
+        });
+        id
+    }
+
+    #[allow(dead_code)]
+    pub fn add_ellipse(&mut self, x: i32, y: i32, w: i32, h: i32, fill_rgb: u32, label: &str) -> u32 {
+        let id = self.next_id.max(1);
+        self.next_id = id.saturating_add(1);
+        self.items.push(FreeformItem {
+            id,
+            x,
+            y,
+            w: w.max(16),
+            h: h.max(16),
+            kind: FreeformItemKind::ShapeEllipse {
+                fill_rgb: fill_rgb & 0x00FF_FFFF,
+                label: String::from(label),
+            },
+        });
+        id
+    }
+
+    pub fn add_arrow(&mut self, from_x: i32, from_y: i32, to_x: i32, to_y: i32, color_rgb: u32) -> u32 {
+        let id = self.next_id.max(1);
+        self.next_id = id.saturating_add(1);
+        self.items.push(FreeformItem {
+            id,
+            x: from_x,
+            y: from_y,
+            w: (to_x - from_x).abs().max(8),
+            h: (to_y - from_y).abs().max(8),
+            kind: FreeformItemKind::ArrowConnector {
+                to_x,
+                to_y,
+                color_rgb: color_rgb & 0x00FF_FFFF,
+            },
+        });
+        id
+    }
+
+    pub fn pan(&mut self, dx: i32, dy: i32) {
+        self.cam_x = self.cam_x.saturating_add(dx);
+        self.cam_y = self.cam_y.saturating_add(dy);
+    }
+
+    pub fn set_zoom(&mut self, pct: i32) {
+        self.zoom_pct = pct.clamp(25, 400);
+    }
+
+    /// Maps a world coordinate to screen coordinates inside viewport anchored at `(vx, vy)`.
+    pub fn world_to_screen(&self, wx: i32, wy: i32, vx: i32, vy: i32) -> (i32, i32) {
+        let z = self.zoom_pct.clamp(25, 400) as i64;
+        let sx = (vx as i64) + (((wx as i64) - (self.cam_x as i64)) * z) / 100;
+        let sy = (vy as i64) + (((wy as i64) - (self.cam_y as i64)) * z) / 100;
+        (sx as i32, sy as i32)
+    }
+
+    /// Maps a screen coordinate back into infinite-board world coordinates.
+    pub fn screen_to_world(&self, sx: i32, sy: i32, vx: i32, vy: i32) -> (i32, i32) {
+        let z = self.zoom_pct.clamp(25, 400) as i64;
+        let wx = (self.cam_x as i64) + (((sx as i64) - (vx as i64)) * 100) / z;
+        let wy = (self.cam_y as i64) + (((sy as i64) - (vy as i64)) * 100) / z;
+        (wx as i32, wy as i32)
+    }
+
+    /// Hit-tests items top-to-bottom at screen coordinate `(sx, sy)` inside viewport `(vx, vy)`.
+    pub fn hit_test(&self, sx: i32, sy: i32, vx: i32, vy: i32) -> Option<u32> {
+        let (wx, wy) = self.screen_to_world(sx, sy, vx, vy);
+        for item in self.items.iter().rev() {
+            match item.kind {
+                FreeformItemKind::ArrowConnector { to_x, to_y, .. } => {
+                    let min_x = item.x.min(to_x) - 6;
+                    let max_x = item.x.max(to_x) + 6;
+                    let min_y = item.y.min(to_y) - 6;
+                    let max_y = item.y.max(to_y) + 6;
+                    if wx >= min_x && wx <= max_x && wy >= min_y && wy <= max_y {
+                        return Some(item.id);
+                    }
+                }
+                _ => {
+                    if wx >= item.x
+                        && wx <= item.x.saturating_add(item.w)
+                        && wy >= item.y
+                        && wy <= item.y.saturating_add(item.h)
+                    {
+                        return Some(item.id);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Renders the clipped dot-grid background and transformed board elements.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_board(
+        &self,
+        fb: &mut crate::gfx::fb::Framebuffer,
+        vx: usize,
+        vy: usize,
+        vw: usize,
+        vh: usize,
+        pal: crate::gfx::color::ThemePalette,
+    ) {
+        use crate::gfx::color::Color;
+        if vw < 80 || vh < 60 {
+            return;
+        }
+        let is_light = pal.win_bg.r > 180;
+        let bg = if is_light {
+            Color::rgb(248, 250, 252)
+        } else {
+            Color::rgb(20, 24, 32)
+        };
+        let dot_col = if is_light {
+            Color::rgb(203, 213, 225)
+        } else {
+            Color::rgb(51, 65, 85)
+        };
+        fb.fill_rect(vx, vy, vw, vh, bg);
+
+        let step = ((24 * self.zoom_pct.clamp(25, 400)) / 100).max(8) as usize;
+        let off_x = ((-self.cam_x * self.zoom_pct) / 100).rem_euclid(step as i32) as usize;
+        let off_y = ((-self.cam_y * self.zoom_pct) / 100).rem_euclid(step as i32) as usize;
+        let mut gy = vy + off_y;
+        while gy < vy + vh {
+            let mut gx = vx + off_x;
+            while gx < vx + vw {
+                fb.put_pixel(gx, gy, dot_col);
+                gx += step;
+            }
+            gy += step;
+        }
+
+        let z = self.zoom_pct.clamp(25, 400);
+        let right = (vx + vw) as i32;
+        let bottom = (vy + vh) as i32;
+
+        for item in &self.items {
+            let (sx, sy) = self.world_to_screen(item.x, item.y, vx as i32, vy as i32);
+            let sw = ((item.w as i64 * z as i64) / 100).max(4) as i32;
+            let sh = ((item.h as i64 * z as i64) / 100).max(4) as i32;
+            let selected = self.selected_id == Some(item.id);
+            let rgb = |v: u32| Color::rgb(((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8);
+
+            match &item.kind {
+                FreeformItemKind::StickyNote { color_rgb, text } => {
+                    if sx + sw < vx as i32 || sx >= right || sy + sh < vy as i32 || sy >= bottom {
+                        continue;
+                    }
+                    let cx0 = sx.max(vx as i32) as usize;
+                    let cy0 = sy.max(vy as i32) as usize;
+                    let cx1 = (sx + sw).min(right) as usize;
+                    let cy1 = (sy + sh).min(bottom) as usize;
+                    let cw = cx1.saturating_sub(cx0);
+                    let ch = cy1.saturating_sub(cy0);
+                    if cw > 2 && ch > 2 {
+                        fb.fill_rounded_rect_alpha(cx0, cy0, cw, ch, 6, rgb(*color_rgb), 240);
+                        fb.draw_rounded_rect_outline_alpha(
+                            cx0,
+                            cy0,
+                            cw,
+                            ch,
+                            6,
+                            if selected { pal.accent } else { Color::rgb(120, 100, 40) },
+                            220,
+                        );
+                        fb.draw_str_clipped(cx0 + 6, cy0 + 8, cw.saturating_sub(12), text, Color::rgb(24, 24, 27), None);
+                    }
+                }
+                FreeformItemKind::ShapeRect { fill_rgb, label } => {
+                    if sx + sw < vx as i32 || sx >= right || sy + sh < vy as i32 || sy >= bottom {
+                        continue;
+                    }
+                    let cx0 = sx.max(vx as i32) as usize;
+                    let cy0 = sy.max(vy as i32) as usize;
+                    let cx1 = (sx + sw).min(right) as usize;
+                    let cy1 = (sy + sh).min(bottom) as usize;
+                    let cw = cx1.saturating_sub(cx0);
+                    let ch = cy1.saturating_sub(cy0);
+                    if cw > 2 && ch > 2 {
+                        fb.fill_rounded_rect_alpha(cx0, cy0, cw, ch, 8, rgb(*fill_rgb), 220);
+                        if selected {
+                            fb.draw_rounded_rect_outline_alpha(cx0, cy0, cw, ch, 8, pal.accent, 255);
+                        }
+                        if !label.is_empty() {
+                            fb.draw_str_centered(cx0, cy0 + ch / 2 - 6, cw, label, Color::rgb(255, 255, 255), None);
+                        }
+                    }
+                }
+                FreeformItemKind::ShapeEllipse { fill_rgb, label } => {
+                    let cx = sx + sw / 2;
+                    let cy = sy + sh / 2;
+                    if cx >= vx as i32 && cx < right && cy >= vy as i32 && cy < bottom {
+                        fb.fill_ellipse_aa(
+                            (cx as i64) * 16,
+                            (cy as i64) * 16,
+                            ((sw / 2).max(2) as i64) * 16,
+                            ((sh / 2).max(2) as i64) * 16,
+                            rgb(*fill_rgb),
+                            225,
+                        );
+                        if !label.is_empty() {
+                            let lx = (cx - sw / 2).max(vx as i32) as usize;
+                            fb.draw_str_centered(lx, (cy - 6).max(vy as i32) as usize, sw as usize, label, Color::rgb(255, 255, 255), None);
+                        }
+                    }
+                }
+                FreeformItemKind::ArrowConnector { to_x, to_y, color_rgb } => {
+                    let (ex, ey) = self.world_to_screen(*to_x, *to_y, vx as i32, vy as i32);
+                    let x0 = sx.clamp(vx as i32, right - 1) as i64;
+                    let y0 = sy.clamp(vy as i32, bottom - 1) as i64;
+                    let x1 = ex.clamp(vx as i32, right - 1) as i64;
+                    let y1 = ey.clamp(vy as i32, bottom - 1) as i64;
+                    fb.draw_line_aa(x0, y0, x1, y1, 18, rgb(*color_rgb), 235);
+                    fb.draw_circle_aa_alpha((x1 as isize) * 2, (y1 as isize) * 2, 7, rgb(*color_rgb), 245);
+                }
+            }
+        }
+    }
+}

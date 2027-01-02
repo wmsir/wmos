@@ -1,4 +1,4 @@
-//! Wave 2 (`v91.0.0`) Native ARM64 Multi-Touch Gestures, Control Center, Spotlight Calculator,
+//! Wave 2 (`v92.0.0`) Native ARM64 Multi-Touch Gestures, Control Center, Spotlight Calculator,
 //! Notification Center & App Switcher Overlay Engine.
 //!
 //! 100% Stable Rust `#![no_std]` pure-integer Apple Liquid Glass overlay compositor with
@@ -25,7 +25,7 @@ use crate::ui::{
 };
 
 // ============================================================================
-// Locked Public Contract Types (`v91.0.0`)
+// Locked Public Contract Types (`v92.0.0`)
 // ============================================================================
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,7 +175,7 @@ pub const ARM64_APPS: [ArmAppMeta; ARM64_APP_COUNT] = [
 
 pub const ARM64_VFS_CATALOG: [(&str, &str); 8] = [
     ("/etc/hostname", "Host Identity Configuration"),
-    ("/etc/os-release", "WMOS v91.0.0 Release Info"),
+    ("/etc/os-release", "WMOS v92.0.0 Release Info"),
     ("/home/wmos/README.txt", "ARM64 Quickstart Guide"),
     ("/home/wmos/Documents/notes.txt", "User Notes Document"),
     ("/proc/version", "Live ARM64 Kernel Version"),
@@ -2507,7 +2507,7 @@ fn draw_text_mixed_shadow(
 }
 
 // ============================================================================
-// Pure-Integer Sequoia SDF SF Symbols & Specular Primitives (`v91.0.0`)
+// Pure-Integer Sequoia SDF SF Symbols & Specular Primitives (`v92.0.0`)
 // ============================================================================
 
 /// High-contrast inactive SF Symbol ink (`Color::rgb(232, 238, 246)`) on Sequoia dark/light circles.
@@ -3873,7 +3873,7 @@ fn measure_overlay_region(
     (hash, distinct, min_l, max_l)
 }
 
-/// Deterministic `v91.0.0` Self-Test for Native ARM64 Sequoia Overlays:
+/// Deterministic `v92.0.0` Self-Test for Native ARM64 Sequoia Overlays:
 /// renders Control Center (at 100% brightness & 100% volume verifying `2px` concentric inner
 /// capsule slider margin, `22px` height, embedded SDF Sun/SpeakerWave AA glyphs, and `1px` top
 /// specular border), Spotlight (SDF magnifying glass & Sequoia `r=6` blue active pill),
@@ -4071,7 +4071,7 @@ pub fn arm64_overlays_v91_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 2 (`v91.0.0`) End-to-End Self-Test
+// Wave 2 (`v92.0.0`) End-to-End Self-Test
 // ============================================================================
 
 pub fn shell_ux_v75_selftest() -> bool {
@@ -4186,7 +4186,7 @@ pub fn shell_ux_v75_selftest() -> bool {
     ux.set_spotlight_query("(24+16)*3");
 
     ux.push_notification("Wi-Fi", "Connected to WMOS-5G");
-    ux.push_notification("System", "ARM64 v91.0.0 ready");
+    ux.push_notification("System", "ARM64 v92.0.0 ready");
     if ux.notifications.len() != 2 {
         return false;
     }
@@ -4240,4 +4240,165 @@ pub fn shell_ux_v75_selftest() -> bool {
 
     ux.clear_notifications();
     ux.notifications.is_empty()
+}
+
+/// Deterministic `v92.0.0` Self-Test for ARM64 Apple Parity:
+/// exercises dynamic `1280x800` HD VirtIO-GPU switching, Sequoia snap-tiling preview overlays,
+/// floating multi-window bounds manager, Quick Look modal, Writing Tools popover, Q12 parabolic
+/// Dock magnification (idle strictly `1.0x`), `wmos_core` shared Sequoia descriptors, and
+/// `el0_live::el0_posix_net_v92_selftest()`.
+///
+/// Always restores VirtIO-GPU resolution back to `640x480` before returning.
+pub fn arm64_apple_parity_v92_selftest() -> bool {
+    use crate::apps_ui::{
+        render_quick_look_modal, render_snap_preview_overlay, render_writing_tools_popover,
+        ArmSnapZone, ArmWindowManager, UnifiedAppId, UnifiedRect, WritingToolMode,
+    };
+    use crate::gpu;
+    use wmos_core::unified_suite::{
+        analyze_math_note, preview_writing_tool_transform, QuickLookCategory, QuickLookDescriptor,
+        TotpEntryMeta, TOTP_PERIOD_SECS,
+    };
+
+    let saved_scale = gpu::active_hidpi_scale_x100();
+    let saved_theme = current_glass_theme().as_str();
+    let _ = ui::set_glass_theme("dark");
+
+    let ok = (|| {
+        // 1. Dynamic 1280x800 HD VirtIO-GPU resize + invalid resolution rejection
+        if gpu::active_resolution() != (640, 480) {
+            return false;
+        }
+        if gpu::set_resolution(999, 777) {
+            return false;
+        }
+        if !gpu::set_resolution(1280, 800) {
+            return false;
+        }
+        if gpu::active_resolution() != (1280, 800) || gpu::active_hidpi_scale_x100() != 200 {
+            return false;
+        }
+
+        // 2. Render adaptive HD desktop, snap previews, Quick Look & Writing Tools into active 1280x800 buffer
+        let (hd_fb, hd_w, hd_h) = gpu::active_framebuffer_mut();
+        if hd_w != gpu::HD_FB_W || hd_h != gpu::HD_FB_H || hd_fb.len() < gpu::HD_FB_PIXELS {
+            return false;
+        }
+        let telem = ui::DesktopTelemetry {
+            el: 1,
+            midr: 0x410F_D080,
+            timer_mhz: 62,
+            virtio_active: 3,
+            gpu_res: (hd_w as u32, hd_h as u32),
+            gpu_ver: 2,
+            sha256_ok: true,
+            uptime_ms: 1200,
+            heap_used_kib: 512,
+            heap_total_kib: 4096,
+            vfs_files: 12,
+            mmu_enabled: true,
+        };
+        ui::render_desktop_dynamic(hd_fb, hd_w, hd_h, &telem);
+        ui::render_desktop_dynamic_with_hover(hd_fb, hd_w, hd_h, &telem, Some(3));
+        let (base_hash, base_dist, _, _) = measure_overlay_region(hd_fb, hd_w, 0, 0, 320, 200);
+        if base_dist < 4 {
+            return false;
+        }
+
+        // 3. Verify all 7 Sequoia snap-tiling zones & floating window manager
+        let mut wm = ArmWindowManager::new();
+        let win_id = wm.open_window(UnifiedAppId::Mail, UnifiedRect::new(40, 40, 480, 320));
+        let win2_id = wm.open_window(UnifiedAppId::Finder, UnifiedRect::new(80, 80, 400, 280));
+        if wm.focused_window().map(|w| w.id) != Some(win2_id) || !wm.focus_window(win_id) {
+            return false;
+        }
+        if wm.focused_window().map(|w| w.id) != Some(win_id) {
+            return false;
+        }
+        for &zone in &ArmSnapZone::ALL {
+            wm.set_snap_preview(Some(zone));
+            if !wm.snap_window(win_id, zone, hd_w, hd_h) {
+                return false;
+            }
+            let r = zone.compute_rect(hd_w, hd_h, 24, 58);
+            if r.w == 0 || r.h == 0 || r.right() > hd_w || r.bottom() > hd_h {
+                return false;
+            }
+        }
+        if !wm.close_window(win2_id) || !wm.close_window(win_id) {
+            return false;
+        }
+        render_snap_preview_overlay(hd_fb, hd_w, hd_h, ArmSnapZone::Left);
+        let (snap_hash, _, _, _) = measure_overlay_region(hd_fb, hd_w, 0, 0, 320, 200);
+        if snap_hash == base_hash {
+            return false;
+        }
+
+        // 4. Quick Look modal & Writing Tools popover
+        render_quick_look_modal(
+            hd_fb,
+            hd_w,
+            hd_h,
+            "/home/wmos/README.txt",
+            4096,
+            42,
+            &["WMOS v92.0.0 Apple Parity", "ARM64 HD 1280x800 Ready"],
+        );
+        render_writing_tools_popover(
+            hd_fb,
+            hd_w,
+            hd_h,
+            WritingToolMode::Rewrite,
+            "WMOS Sequoia dual arch parity",
+        );
+
+        // 5. Q12 parabolic Dock magnification: idle strictly 1.0x (4096), symmetric peak on hover
+        let max_q12 = ui::DOCK_MAG_Q12_ONE + 2048; // 1.5x
+        for i in 0..7 {
+            if ui::dock_magnify_q12(i, None, max_q12) != ui::DOCK_MAG_Q12_ONE {
+                return false;
+            }
+        }
+        let peak = ui::dock_magnify_q12(3, Some(3), max_q12);
+        let n1_l = ui::dock_magnify_q12(2, Some(3), max_q12);
+        let n1_r = ui::dock_magnify_q12(4, Some(3), max_q12);
+        let n2 = ui::dock_magnify_q12(1, Some(3), max_q12);
+        let far = ui::dock_magnify_q12(0, Some(3), max_q12);
+        if peak != max_q12
+            || n1_l != n1_r
+            || !(peak > n1_l && n1_l > n2 && n2 > far && far == ui::DOCK_MAG_Q12_ONE)
+        {
+            return false;
+        }
+
+        // 6. Cross-arch wmos_core shared Sequoia helpers
+        if QuickLookCategory::from_path("test.elf") != QuickLookCategory::ElfBinary {
+            return false;
+        }
+        let ql = QuickLookDescriptor::from_file("test.elf", 8192, 1);
+        if ql.formatted_size_unit() != (8, "KiB") {
+            return false;
+        }
+        let (_toks, mn) = analyze_math_note("x = (40 + 2) * 3");
+        if !mn.expr_ok || mn.value != 126 {
+            return false;
+        }
+        let totp = TotpEntryMeta::from_epoch("WMOS", "user", 0x55, 89, 6);
+        if totp.period_secs != TOTP_PERIOD_SECS || totp.remaining_secs != 1 || !totp.is_expiring_soon() {
+            return false;
+        }
+        let wt = preview_writing_tool_transform(WritingToolMode::Summarize, "one two three");
+        if wt.input_words != 3 || wt.output_preview.is_empty() {
+            return false;
+        }
+
+        // 7. EL0 POSIX threads, statx, AF_INET loopback socket & epoll parity
+        crate::el0_live::el0_posix_net_v92_selftest()
+    })();
+
+    // Always restore boot resolution back to 640x480 & prior theme/scale.
+    let restored = gpu::set_resolution(640, 480) && gpu::active_resolution() == (640, 480);
+    let _ = gpu::set_hidpi_scale_x100(saved_scale);
+    let _ = ui::set_glass_theme(saved_theme);
+    ok && restored
 }

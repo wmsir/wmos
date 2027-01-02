@@ -745,3 +745,374 @@ pub fn parse_desktop_file(path: &str) -> Option<(String, ShortcutTarget)> {
     }
     None
 }
+
+// ============================================================================
+// v92.0.0 Visual Shortcuts Studio (`快捷指令编排器`)
+// ============================================================================
+
+/// Action block categories in a visual chained Shortcuts workflow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutBlockKind {
+    FetchRead,
+    TransformSummarize,
+    WriteNote,
+    NotifySetting,
+}
+
+impl ShortcutBlockKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::FetchRead => "Fetch / Read",
+            Self::TransformSummarize => "Transform / Summarize",
+            Self::WriteNote => "Write Note",
+            Self::NotifySetting => "Notify / Setting",
+        }
+    }
+
+    pub const fn accent(self) -> Color {
+        match self {
+            Self::FetchRead => Color::rgb(0x0A, 0x84, 0xFF),
+            Self::TransformSummarize => Color::rgb(0xBF, 0x5A, 0xF2),
+            Self::WriteNote => Color::rgb(0xF5, 0x9E, 0x0B),
+            Self::NotifySetting => Color::rgb(0x30, 0xD1, 0x58),
+        }
+    }
+}
+
+/// Live per-block execution status badge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockRunStatus {
+    Idle,
+    Running,
+    Ok,
+    Skipped,
+    Failed,
+}
+
+impl BlockRunStatus {
+    pub const fn badge_text(self) -> &'static str {
+        match self {
+            Self::Idle => "IDLE",
+            Self::Running => "RUN",
+            Self::Ok => "OK",
+            Self::Skipped => "SKIP",
+            Self::Failed => "ERR",
+        }
+    }
+
+    pub const fn color(self) -> Color {
+        match self {
+            Self::Idle => Color::rgb(100, 116, 139),
+            Self::Running => Color::rgb(0x0A, 0x84, 0xFF),
+            Self::Ok => Color::rgb(0x30, 0xD1, 0x58),
+            Self::Skipped => Color::rgb(0xF5, 0x9E, 0x0B),
+            Self::Failed => Color::rgb(0xFF, 0x45, 0x3A),
+        }
+    }
+}
+
+/// A single graphical action block inside a visual [`ShortcutWorkflow`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutBlock {
+    pub id: u32,
+    pub kind: ShortcutBlockKind,
+    pub title: String,
+    pub config: String,
+    pub enabled: bool,
+    pub status: BlockRunStatus,
+    pub last_output: String,
+}
+
+/// Trace record captured for each step of a workflow execution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutStepTrace {
+    pub step_index: usize,
+    pub block_id: u32,
+    pub kind: ShortcutBlockKind,
+    pub enabled: bool,
+    pub status: BlockRunStatus,
+    pub input_preview: String,
+    pub output_preview: String,
+}
+
+/// Graphical chained action-block workflow studio engine & renderer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutWorkflow {
+    pub id: String,
+    pub name: String,
+    pub blocks: Vec<ShortcutBlock>,
+    pub traces: Vec<ShortcutStepTrace>,
+    pub last_run_ok: bool,
+    pub last_notification: Option<String>,
+    next_block_id: u32,
+}
+
+fn preview_trunc(s: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= max_chars {
+            break;
+        }
+        out.push(if ch == '\n' || ch == '\r' { ' ' } else { ch });
+    }
+    out
+}
+
+impl ShortcutWorkflow {
+    /// Creates an empty visual Shortcuts workflow.
+    pub fn new(id: &str, name: &str) -> Self {
+        Self {
+            id: sanitize_id(id),
+            name: String::from(name.trim()),
+            blocks: Vec::new(),
+            traces: Vec::new(),
+            last_run_ok: false,
+            last_notification: None,
+            next_block_id: 1,
+        }
+    }
+
+    /// Creates the default 4-step workflow: Fetch/Read -> Transform/Summarize -> Write Note -> Notify/Setting.
+    pub fn default_note_summary_flow() -> Self {
+        let mut wf = Self::new("daily-brief", "Daily Brief Pipeline");
+        wf.add_block(ShortcutBlockKind::FetchRead, "Read Input", "clipboard_or_arg");
+        wf.add_block(ShortcutBlockKind::TransformSummarize, "Summarize Lines", "summary");
+        wf.add_block(ShortcutBlockKind::WriteNote, "Save Summary Note", "note:daily-brief.md");
+        wf.add_block(ShortcutBlockKind::NotifySetting, "Notify Complete", "toast:Brief ready");
+        wf
+    }
+
+    /// Appends a new action block to the chain and returns its block ID.
+    pub fn add_block(&mut self, kind: ShortcutBlockKind, title: &str, config: &str) -> u32 {
+        let id = self.next_block_id.max(1);
+        self.next_block_id = id.saturating_add(1);
+        self.blocks.push(ShortcutBlock {
+            id,
+            kind,
+            title: String::from(title.trim()),
+            config: String::from(config.trim()),
+            enabled: true,
+            status: BlockRunStatus::Idle,
+            last_output: String::new(),
+        });
+        id
+    }
+
+    /// Removes block `id` from the workflow, returning `true` if removed.
+    #[allow(dead_code)]
+    pub fn remove_block(&mut self, id: u32) -> bool {
+        let before = self.blocks.len();
+        self.blocks.retain(|b| b.id != id);
+        self.blocks.len() < before
+    }
+
+    /// Reorders a block from `from_idx` to `to_idx`.
+    #[allow(dead_code)]
+    pub fn move_block(&mut self, from_idx: usize, to_idx: usize) -> bool {
+        if from_idx >= self.blocks.len() || to_idx >= self.blocks.len() || from_idx == to_idx {
+            return false;
+        }
+        let item = self.blocks.remove(from_idx);
+        self.blocks.insert(to_idx, item);
+        true
+    }
+
+    /// Toggles enabled/disabled state for block `id`.
+    #[allow(dead_code)]
+    pub fn toggle_block(&mut self, id: u32) -> Option<bool> {
+        let blk = self.blocks.iter_mut().find(|b| b.id == id)?;
+        blk.enabled = !blk.enabled;
+        if !blk.enabled {
+            blk.status = BlockRunStatus::Skipped;
+        } else {
+            blk.status = BlockRunStatus::Idle;
+        }
+        Some(blk.enabled)
+    }
+
+    /// Executes the workflow sequentially, recording per-block status badges and step traces.
+    pub fn execute_with_input(&mut self, initial_input: &str) -> &[ShortcutStepTrace] {
+        self.traces.clear();
+        self.last_notification = None;
+        let mut payload = String::from(initial_input);
+        let mut all_ok = true;
+
+        for (step_index, blk) in self.blocks.iter_mut().enumerate() {
+            let input_prev = preview_trunc(&payload, 48);
+            if !blk.enabled {
+                blk.status = BlockRunStatus::Skipped;
+                blk.last_output = payload.clone();
+                self.traces.push(ShortcutStepTrace {
+                    step_index,
+                    block_id: blk.id,
+                    kind: blk.kind,
+                    enabled: false,
+                    status: BlockRunStatus::Skipped,
+                    input_preview: input_prev.clone(),
+                    output_preview: input_prev,
+                });
+                continue;
+            }
+
+            blk.status = BlockRunStatus::Running;
+            let (next_payload, status) = match blk.kind {
+                ShortcutBlockKind::FetchRead => {
+                    if payload.trim().is_empty() && blk.config.starts_with('/') {
+                        match fs::read_to_string(&blk.config) {
+                            Some(txt) => (txt, BlockRunStatus::Ok),
+                            None => (String::from("missing_source"), BlockRunStatus::Failed),
+                        }
+                    } else if payload.trim().is_empty() {
+                        (blk.config.clone(), BlockRunStatus::Ok)
+                    } else {
+                        (payload.clone(), BlockRunStatus::Ok)
+                    }
+                }
+                ShortcutBlockKind::TransformSummarize => {
+                    let words = payload.split_whitespace().count();
+                    let lines = payload.lines().count().max(usize::from(!payload.is_empty()));
+                    let mode = blk.config.to_ascii_lowercase();
+                    let out = if mode.contains("upper") {
+                        payload.to_ascii_uppercase()
+                    } else if mode.contains("trim") {
+                        String::from(payload.trim())
+                    } else {
+                        let first = payload.lines().next().unwrap_or("").trim();
+                        format!("[{} lines, {} words] {}", lines, words, first)
+                    };
+                    (out, BlockRunStatus::Ok)
+                }
+                ShortcutBlockKind::WriteNote => {
+                    let tag = blk
+                        .config
+                        .strip_prefix("note:")
+                        .unwrap_or(blk.config.as_str())
+                        .trim();
+                    let note_out = format!("NOTE({}): {}", tag, payload);
+                    (note_out, BlockRunStatus::Ok)
+                }
+                ShortcutBlockKind::NotifySetting => {
+                    let prefix = blk
+                        .config
+                        .strip_prefix("toast:")
+                        .unwrap_or(blk.config.as_str())
+                        .trim();
+                    let msg = format!("{}: {}", prefix, preview_trunc(&payload, 40));
+                    self.last_notification = Some(msg.clone());
+                    (msg, BlockRunStatus::Ok)
+                }
+            };
+
+            if status == BlockRunStatus::Failed {
+                all_ok = false;
+            }
+            blk.status = status;
+            blk.last_output = next_payload.clone();
+            let out_prev = preview_trunc(&next_payload, 48);
+            self.traces.push(ShortcutStepTrace {
+                step_index,
+                block_id: blk.id,
+                kind: blk.kind,
+                enabled: true,
+                status,
+                input_preview: input_prev,
+                output_preview: out_prev,
+            });
+            payload = next_payload;
+        }
+
+        self.last_run_ok = all_ok;
+        &self.traces
+    }
+
+    /// Renders the visual chained action-block workflow studio with connectors & status badges.
+    pub fn draw_workflow_studio(
+        &self,
+        fb: &mut crate::gfx::fb::Framebuffer,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        pal: crate::gfx::color::ThemePalette,
+    ) {
+        if w < 180 || h < 120 {
+            return;
+        }
+        let is_light = pal.win_bg.r > 180;
+        let card_bg = if is_light {
+            Color::rgb(255, 255, 255)
+        } else {
+            Color::rgb(32, 36, 46)
+        };
+        let border_col = if is_light {
+            Color::rgb(214, 220, 230)
+        } else {
+            Color::rgb(64, 72, 92)
+        };
+
+        fb.draw_str_clipped(x + 8, y + 4, w.saturating_sub(16), &self.name, pal.text_primary, None);
+
+        let block_h = 46usize;
+        let gap = 14usize;
+        let mut cy = y + 26;
+        let card_w = w.saturating_sub(16);
+        let cx = x + 8;
+
+        for (idx, blk) in self.blocks.iter().enumerate() {
+            if cy + block_h > y + h {
+                break;
+            }
+            let accent = if blk.enabled {
+                blk.kind.accent()
+            } else {
+                Color::rgb(120, 128, 142)
+            };
+            fb.fill_rounded_rect_alpha(cx, cy, card_w, block_h, 10, card_bg, if blk.enabled { 240 } else { 140 });
+            fb.draw_rounded_rect_outline_alpha(cx, cy, card_w, block_h, 10, border_col, 190);
+            fb.fill_rounded_rect_alpha(cx + 6, cy + 8, 6, block_h - 16, 3, accent, 240);
+
+            let header = format!("{}. {}", idx + 1, blk.title);
+            fb.draw_str_clipped(
+                cx + 18,
+                cy + 7,
+                card_w.saturating_sub(96),
+                &header,
+                if blk.enabled { pal.text_primary } else { pal.text_muted },
+                None,
+            );
+            fb.draw_str_clipped(
+                cx + 18,
+                cy + 25,
+                card_w.saturating_sub(96),
+                blk.kind.label(),
+                pal.text_muted,
+                None,
+            );
+
+            // Live status pill badge on the right edge.
+            let pill_w = 48usize;
+            let pill_h = 18usize;
+            let px = (cx + card_w).saturating_sub(pill_w + 10);
+            let py = cy + 14;
+            let scol = blk.status.color();
+            fb.fill_rounded_rect_alpha(px, py, pill_w, pill_h, 9, scol, 230);
+            fb.draw_str_centered(px, py + 2, pill_w, blk.status.badge_text(), Color::rgb(255, 255, 255), None);
+
+            // Downward connector arrow to next block.
+            if idx + 1 < self.blocks.len() && cy + block_h + gap <= y + h {
+                let mid_x = (cx + card_w / 2) as i64;
+                let ay0 = (cy + block_h) as i64;
+                let ay1 = (cy + block_h + gap - 2) as i64;
+                fb.draw_line_aa(mid_x, ay0, mid_x, ay1, 14, accent, 200);
+                fb.fill_triangle_aa(
+                    (mid_x * 16, (ay1 + 2) * 16),
+                    ((mid_x - 4) * 16, (ay1 - 4) * 16),
+                    ((mid_x + 4) * 16, (ay1 - 4) * 16),
+                    accent,
+                    220,
+                );
+            }
+            cy += block_h + gap;
+        }
+    }
+}

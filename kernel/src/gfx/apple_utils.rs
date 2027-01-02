@@ -1,4 +1,4 @@
-//! Wave 1 (`v91.0.0`) Apple Media & Utilities Suite: Photos Library, Preview/PDF Reader,
+//! Wave 1 (`v92.0.0`) Apple Media & Utilities Suite: Photos Library, Preview/PDF Reader,
 //! Voice Memos, Disk Utility, Archive Utility, and Time Machine GUI.
 //!
 //! 100% Stable Rust `#![no_std]` pure-integer implementation with Apple Liquid Glass UI,
@@ -13,6 +13,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::arch::{pit, rtc};
+use crate::auth::keychain;
 use crate::boot_info::FramebufferInfo;
 use crate::drivers::audio;
 use crate::drivers::block::{self, BlockBus};
@@ -48,10 +49,11 @@ pub enum AppleUtilTab {
     Archive,
     TimeMachine,
     PhotoBooth,
+    Passwords,
 }
 
 impl AppleUtilTab {
-    const ALL: [AppleUtilTab; 7] = [
+    const ALL: [AppleUtilTab; 8] = [
         AppleUtilTab::Photos,
         AppleUtilTab::Preview,
         AppleUtilTab::VoiceMemos,
@@ -59,6 +61,7 @@ impl AppleUtilTab {
         AppleUtilTab::Archive,
         AppleUtilTab::TimeMachine,
         AppleUtilTab::PhotoBooth,
+        AppleUtilTab::Passwords,
     ];
 
     const fn label(self) -> &'static str {
@@ -70,6 +73,7 @@ impl AppleUtilTab {
             Self::Archive => "归档 Archive",
             Self::TimeMachine => "时间机器 TM",
             Self::PhotoBooth => "拍照 Booth",
+            Self::Passwords => "密码 Keys",
         }
     }
 
@@ -82,6 +86,7 @@ impl AppleUtilTab {
             Self::Archive => "Archive",
             Self::TimeMachine => "TM",
             Self::PhotoBooth => "Booth",
+            Self::Passwords => "Keys",
         }
     }
 
@@ -94,6 +99,7 @@ impl AppleUtilTab {
             Self::Archive => 4,
             Self::TimeMachine => 5,
             Self::PhotoBooth => 6,
+            Self::Passwords => 7,
         }
     }
 
@@ -106,6 +112,7 @@ impl AppleUtilTab {
             Self::Archive => SfSymbolKind::GridLaunchpad,
             Self::TimeMachine => SfSymbolKind::ClockDial,
             Self::PhotoBooth => SfSymbolKind::SunMax,
+            Self::Passwords => SfSymbolKind::Padlock,
         }
     }
 }
@@ -1063,7 +1070,7 @@ impl PreviewState {
     fn build_sample_guide_pdf() -> Vec<u8> {
         let mut doc = PdfDocument::new("WMOS v74 User Guide", "WMOS Engineering");
         doc.add_a4_page(vec![
-            String::from("WMOS v91.0.0 - Apple Liquid Glass Desktop Guide"),
+            String::from("WMOS v92.0.0 - Apple Liquid Glass Desktop Guide"),
             String::from("================================================"),
             String::from("1. Overview of the Unified Media & Utilities Suite"),
             String::from("WMOS delivers a 100% pure-integer Rust kernel desktop."),
@@ -2402,7 +2409,7 @@ impl DiskUtilityState {
                 vol.list_root().len()
             );
         }
-        let mut report = String::from("WMOS v91.0.0 Disk Utility Volume Report\n");
+        let mut report = String::from("WMOS v92.0.0 Disk Utility Volume Report\n");
         report.push_str(&format!("Generated: {}\n", format_rtc_now()));
         report.push_str(&format!("exFAT Verification: {}\n\n", exfat_status));
         for d in &self.devices {
@@ -2845,12 +2852,12 @@ impl ArchiveState {
         let sample_tar = pack_ustar_tar(&[
             (
                 String::from("README.txt"),
-                b"WMOS v91.0.0 Archive Utility\nSupports POSIX USTAR .tar, .tar.gz, .gz, and PKZIP .zip.\n"
+                b"WMOS v92.0.0 Archive Utility\nSupports POSIX USTAR .tar, .tar.gz, .gz, and PKZIP .zip.\n"
                     .to_vec(),
             ),
             (
                 String::from("manifest.json"),
-                b"{\"os\":\"WMOS\",\"version\":\"91.0.0\",\"format\":\"ustar\"}\n".to_vec(),
+                b"{\"os\":\"WMOS\",\"version\":\"92.0.0\",\"format\":\"ustar\"}\n".to_vec(),
             ),
         ]);
         if let Ok((fmt, members)) = parse_any_archive("wmos_sample.tar", &sample_tar) {
@@ -3762,6 +3769,465 @@ fn photobooth_layout(area: Rect) -> PhotoBoothLayout {
 }
 
 // ============================================================================
+// Standalone Sequoia / iOS 18 Passwords (密码) App State & Layout
+// ============================================================================
+
+/// 2x3 bento category tiles in the standalone Sequoia Passwords app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordCategory {
+    All,
+    Passkeys,
+    Totp,
+    Wifi,
+    Security,
+    Deleted,
+}
+
+impl PasswordCategory {
+    pub const ALL: [PasswordCategory; 6] = [
+        PasswordCategory::All,
+        PasswordCategory::Passkeys,
+        PasswordCategory::Totp,
+        PasswordCategory::Wifi,
+        PasswordCategory::Security,
+        PasswordCategory::Deleted,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Passkeys => "Passkeys",
+            Self::Totp => "Codes",
+            Self::Wifi => "Wi-Fi",
+            Self::Security => "Security",
+            Self::Deleted => "Deleted",
+        }
+    }
+
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Passkeys => "通行密钥",
+            Self::Totp => "验证码",
+            Self::Wifi => "Wi-Fi",
+            Self::Security => "安全",
+            Self::Deleted => "已删除",
+        }
+    }
+
+    pub const fn badge_color(self) -> Color {
+        match self {
+            Self::All => Color::rgb(10, 132, 255),
+            Self::Passkeys => Color::rgb(94, 92, 230),
+            Self::Totp => Color::rgb(52, 199, 89),
+            Self::Wifi => Color::rgb(48, 176, 199),
+            Self::Security => Color::rgb(255, 69, 58),
+            Self::Deleted => Color::rgb(142, 142, 147),
+        }
+    }
+
+    const fn sf_symbol(self) -> SfSymbolKind {
+        match self {
+            Self::All => SfSymbolKind::Padlock,
+            Self::Passkeys => SfSymbolKind::LockShield,
+            Self::Totp => SfSymbolKind::ClockDial,
+            Self::Wifi => SfSymbolKind::AntennaWaves,
+            Self::Security => SfSymbolKind::HeartEcg,
+            Self::Deleted => SfSymbolKind::ArrowRefresh,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct PasswordEntry {
+    service: String,
+    account: String,
+    secret: String,
+    category: PasswordCategory,
+    totp_secret_b32: Option<String>,
+    totp_alg: keychain::TotpAlgorithm,
+    wifi_security: &'static str,
+    deleted: bool,
+}
+
+struct PasswordsState {
+    entries: Vec<PasswordEntry>,
+    synced_keychain: bool,
+    active_cat: PasswordCategory,
+    selected_idx: usize,
+    scroll: usize,
+    reveal_secret: bool,
+    audit: keychain::PasswordAuditReport,
+    time_override: Option<u64>,
+    last_totp_bucket: u64,
+}
+
+impl PasswordsState {
+    fn new() -> Self {
+        let entries = default_password_entries();
+        let audit = compute_entries_audit(&entries);
+        Self {
+            entries,
+            synced_keychain: false,
+            active_cat: PasswordCategory::All,
+            selected_idx: 0,
+            scroll: 0,
+            reveal_secret: false,
+            audit,
+            time_override: None,
+            last_totp_bucket: 0,
+        }
+    }
+
+    fn current_unix_secs(&self) -> u64 {
+        if let Some(t) = self.time_override {
+            t
+        } else {
+            let ts = rtc::unix_timestamp();
+            if ts > 0 { ts as u64 } else { 1_735_689_600 }
+        }
+    }
+
+    fn ensure_synced(&mut self) {
+        if self.synced_keychain {
+            return;
+        }
+        self.synced_keychain = true;
+        let kc_items = keychain::keychain_snapshot();
+        for item in kc_items {
+            let exists = self
+                .entries
+                .iter()
+                .any(|e| e.service == item.service && e.account == item.account);
+            if !exists {
+                let low = item.service.to_ascii_lowercase();
+                let cat = if low.contains("wifi") || low.contains("wlan") {
+                    PasswordCategory::Wifi
+                } else if low.contains("passkey") || low.contains("fido") {
+                    PasswordCategory::Passkeys
+                } else if low.contains("totp") || low.contains("2fa") {
+                    PasswordCategory::Totp
+                } else {
+                    PasswordCategory::All
+                };
+                self.entries.push(PasswordEntry {
+                    service: item.service,
+                    account: item.account,
+                    secret: item.secret,
+                    category: cat,
+                    totp_secret_b32: None,
+                    totp_alg: keychain::TotpAlgorithm::Sha1,
+                    wifi_security: "WPA3",
+                    deleted: false,
+                });
+            }
+        }
+        self.recompute_audit();
+    }
+
+    fn recompute_audit(&mut self) {
+        self.audit = compute_entries_audit(&self.entries);
+    }
+
+    fn entry_has_finding(&self, entry: &PasswordEntry) -> Option<keychain::PasswordFindingKind> {
+        self.audit
+            .findings
+            .iter()
+            .find(|f| f.service == entry.service && f.account == entry.account)
+            .map(|f| f.kind)
+    }
+
+    fn filtered_indices(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        for (i, e) in self.entries.iter().enumerate() {
+            let include = match self.active_cat {
+                PasswordCategory::All => !e.deleted,
+                PasswordCategory::Passkeys => !e.deleted && e.category == PasswordCategory::Passkeys,
+                PasswordCategory::Totp => !e.deleted && e.totp_secret_b32.is_some(),
+                PasswordCategory::Wifi => !e.deleted && e.category == PasswordCategory::Wifi,
+                PasswordCategory::Security => !e.deleted && self.entry_has_finding(e).is_some(),
+                PasswordCategory::Deleted => e.deleted,
+            };
+            if include {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    fn count_for_cat(&self, cat: PasswordCategory) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| match cat {
+                PasswordCategory::All => !e.deleted,
+                PasswordCategory::Passkeys => !e.deleted && e.category == PasswordCategory::Passkeys,
+                PasswordCategory::Totp => !e.deleted && e.totp_secret_b32.is_some(),
+                PasswordCategory::Wifi => !e.deleted && e.category == PasswordCategory::Wifi,
+                PasswordCategory::Security => !e.deleted && self.entry_has_finding(e).is_some(),
+                PasswordCategory::Deleted => e.deleted,
+            })
+            .count()
+    }
+
+    fn clamp_selection(&mut self) {
+        let len = self.filtered_indices().len();
+        if len == 0 {
+            self.selected_idx = 0;
+            self.scroll = 0;
+        } else if self.selected_idx >= len {
+            self.selected_idx = len - 1;
+        }
+    }
+
+    fn selected_entry_index(&self) -> Option<usize> {
+        let filt = self.filtered_indices();
+        filt.get(self.selected_idx).copied()
+    }
+
+    fn toggle_delete_selected(&mut self) -> bool {
+        if let Some(real_idx) = self.selected_entry_index() {
+            self.entries[real_idx].deleted = !self.entries[real_idx].deleted;
+            self.recompute_audit();
+            self.clamp_selection();
+            return true;
+        }
+        false
+    }
+
+    fn tick(&mut self) -> bool {
+        let bucket = self.current_unix_secs();
+        if bucket != self.last_totp_bucket {
+            self.last_totp_bucket = bucket;
+            return true;
+        }
+        false
+    }
+}
+
+fn default_password_entries() -> Vec<PasswordEntry> {
+    vec![
+        PasswordEntry {
+            service: String::from("WMOS Cloud"),
+            account: String::from("admin@wmos.local"),
+            secret: String::from("W9!mK2#qZ7@rT4$x"),
+            category: PasswordCategory::Totp,
+            totp_secret_b32: Some(String::from("JBSWY3DPEHPK3PXP")),
+            totp_alg: keychain::TotpAlgorithm::Sha1,
+            wifi_security: "WPA3",
+            deleted: false,
+        },
+        PasswordEntry {
+            service: String::from("GitHub"),
+            account: String::from("wmos-dev"),
+            secret: String::from("Passkey-Ed25519-SE"),
+            category: PasswordCategory::Passkeys,
+            totp_secret_b32: Some(String::from("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")),
+            totp_alg: keychain::TotpAlgorithm::Sha1,
+            wifi_security: "WPA3",
+            deleted: false,
+        },
+        PasswordEntry {
+            service: String::from("Prod SSH Bastion"),
+            account: String::from("ops@corp.net"),
+            secret: String::from("N4^pL9&sV2*cX8!d"),
+            category: PasswordCategory::Totp,
+            totp_secret_b32: Some(String::from("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA")),
+            totp_alg: keychain::TotpAlgorithm::Sha256,
+            wifi_security: "WPA3",
+            deleted: false,
+        },
+        PasswordEntry {
+            service: String::from("WMOS-Studio-6E"),
+            account: String::from("WMOS-Studio-6E"),
+            secret: String::from("SequoiaMesh!2026"),
+            category: PasswordCategory::Wifi,
+            totp_secret_b32: None,
+            totp_alg: keychain::TotpAlgorithm::Sha1,
+            wifi_security: "WPA3",
+            deleted: false,
+        },
+        PasswordEntry {
+            service: String::from("Legacy Portal"),
+            account: String::from("user@legacy.lan"),
+            secret: String::from("password123"),
+            category: PasswordCategory::All,
+            totp_secret_b32: None,
+            totp_alg: keychain::TotpAlgorithm::Sha1,
+            wifi_security: "WPA2",
+            deleted: false,
+        },
+        PasswordEntry {
+            service: String::from("Old Forum"),
+            account: String::from("user@forum.lan"),
+            secret: String::from("password123"),
+            category: PasswordCategory::All,
+            totp_secret_b32: None,
+            totp_alg: keychain::TotpAlgorithm::Sha1,
+            wifi_security: "WPA2",
+            deleted: false,
+        },
+        PasswordEntry {
+            service: String::from("Archived VPN"),
+            account: String::from("vpn-old"),
+            secret: String::from("123456"),
+            category: PasswordCategory::All,
+            totp_secret_b32: None,
+            totp_alg: keychain::TotpAlgorithm::Sha1,
+            wifi_security: "WPA2",
+            deleted: true,
+        },
+    ]
+}
+
+fn compute_entries_audit(entries: &[PasswordEntry]) -> keychain::PasswordAuditReport {
+    let active: Vec<(String, String, String)> = entries
+        .iter()
+        .filter(|e| !e.deleted && e.category != PasswordCategory::Wifi)
+        .map(|e| (e.service.clone(), e.account.clone(), e.secret.clone()))
+        .collect();
+    keychain::audit_password_entries(&active)
+}
+
+struct PasswordsLayout {
+    bento_tiles: [Rect; 6],
+    list_pane: Rect,
+    detail_pane: Rect,
+    reveal_btn: Rect,
+    delete_btn: Rect,
+    audit_btn: Rect,
+}
+
+fn passwords_layout(area: Rect) -> PasswordsLayout {
+    let pad = 12usize;
+    let inner_x = area.x + pad;
+    let inner_w = area.w.saturating_sub(pad * 2);
+    let top_y = area.y + 10;
+
+    // 2 rows x 3 columns Bento category tiles
+    let gap = 8usize;
+    let tile_w = inner_w.saturating_sub(gap * 2) / 3;
+    let tile_h = 48usize;
+    let mut bento_tiles = [Rect::new(0, 0, 0, 0); 6];
+    for idx in 0..6 {
+        let r = idx / 3;
+        let c = idx % 3;
+        bento_tiles[idx] = Rect::new(
+            inner_x + c * (tile_w + gap),
+            top_y + r * (tile_h + 6),
+            tile_w,
+            tile_h,
+        );
+    }
+
+    let split_y = top_y + tile_h * 2 + 16;
+    let split_h = area.bottom().saturating_sub(split_y + 10);
+    let list_w = (inner_w * 36 / 100).clamp(160, 260);
+    let list_pane = Rect::new(inner_x, split_y, list_w, split_h);
+    let detail_x = list_pane.right() + 10;
+    let detail_w = inner_x.saturating_add(inner_w).saturating_sub(detail_x);
+    let detail_pane = Rect::new(detail_x, split_y, detail_w, split_h);
+
+    let reveal_btn = Rect::new(detail_pane.right().saturating_sub(148), detail_pane.y + 14, 62, 22);
+    let delete_btn = Rect::new(detail_pane.right().saturating_sub(78), detail_pane.y + 14, 66, 22);
+    let audit_btn = Rect::new(detail_pane.x + 14, detail_pane.bottom().saturating_sub(32), 116, 22);
+
+    PasswordsLayout {
+        bento_tiles,
+        list_pane,
+        detail_pane,
+        reveal_btn,
+        delete_btn,
+        audit_btn,
+    }
+}
+
+/// Pure-integer circular progress ring used for the 30-second TOTP countdown gauge.
+fn draw_totp_countdown_ring(
+    fb: &mut Framebuffer,
+    cx: usize,
+    cy: usize,
+    radius: usize,
+    remaining_secs: u64,
+    period: u64,
+    ring_col: Color,
+    track_col: Color,
+) {
+    let r2 = (radius as isize) * 2;
+    let inner2 = ((radius.saturating_sub(4)) as isize) * 2;
+    fb.draw_ring_aa((cx as isize) * 2, (cy as isize) * 2, r2, inner2, track_col, 90);
+
+    let p = period.max(1);
+    let filled_segs = ((remaining_secs.min(p) * 30) / p) as usize;
+    // 30 discrete clockwise ticks around the circle using a compact integer lookup table (Q10 * 1000)
+    const COS_SIN_30: [(i32, i32); 30] = [
+        (0, -1000), (208, -978), (407, -914), (588, -809), (743, -669),
+        (866, -500), (951, -309), (995, -105), (995, 105), (951, 309),
+        (866, 500), (743, 669), (588, 809), (407, 914), (208, 978),
+        (0, 1000), (-208, 978), (-407, 914), (-588, 809), (-743, 669),
+        (-866, 500), (-951, 309), (-995, 105), (-995, -105), (-951, -309),
+        (-866, -500), (-743, -669), (-588, -809), (-407, -914), (-208, -978),
+    ];
+    let mid_r = radius.saturating_sub(2) as i32;
+    for s in 0..filled_segs.min(30) {
+        let (dx, dy) = COS_SIN_30[s];
+        let px = (cx as i32 + (dx * mid_r) / 1000).max(0) as isize;
+        let py = (cy as i32 + (dy * mid_r) / 1000).max(0) as isize;
+        fb.draw_circle_aa(px * 2, py * 2, 4, ring_col);
+    }
+}
+
+/// Renders a crisp pure-integer 25x25 Wi-Fi QR matrix share card onto a white rounded backdrop.
+fn draw_wifi_qr_card(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    card_w: usize,
+    card_h: usize,
+    ssid: &str,
+    secret: &str,
+    security: &str,
+    pal: ThemePalette,
+) {
+    if card_w < 84 || card_h < 68 {
+        return;
+    }
+    fb.fill_rounded_rect(x, y, card_w, card_h, 10, color::WHITE);
+    fb.draw_rounded_rect_outline_alpha(x, y, card_w, card_h, 10, pal.win_border, 128);
+
+    let qr = keychain::wifi_qr_matrix(ssid, secret, security);
+    let max_qr = card_h.saturating_sub(14).min(card_w.saturating_sub(100));
+    let mod_px = (max_qr / keychain::WIFI_QR_SIZE).max(2);
+    let qr_px = mod_px * keychain::WIFI_QR_SIZE;
+    let qx = x + 8;
+    let qy = y + card_h.saturating_sub(qr_px) / 2;
+
+    for row in 0..keychain::WIFI_QR_SIZE {
+        for col in 0..keychain::WIFI_QR_SIZE {
+            if qr[row][col] {
+                fb.fill_rect(
+                    qx + col * mod_px,
+                    qy + row * mod_px,
+                    mod_px,
+                    mod_px,
+                    Color::rgb(16, 18, 24),
+                );
+            }
+        }
+    }
+
+    let tx = qx + qr_px + 12;
+    let tw = x.saturating_add(card_w).saturating_sub(tx + 8);
+    if tw >= 48 {
+        draw_text(fb, tx, y + 10, "Wi-Fi Share Card", 12, Color::rgb(20, 24, 34), tw);
+        let ssid_line = format!("SSID: {}", ssid);
+        draw_text(fb, tx, y + 28, &ssid_line, 11, Color::rgb(42, 48, 62), tw);
+        let sec_line = format!("Security: {}", security);
+        draw_text(fb, tx, y + 44, &sec_line, 10, Color::rgb(94, 102, 118), tw);
+        draw_text(fb, tx, y + 60, "Scan to join network", 10, pal.accent, tw);
+    }
+}
+
+// ============================================================================
 // Main AppleUtilsOverlay Struct & Public API
 // ============================================================================
 
@@ -3775,6 +4241,7 @@ pub struct AppleUtilsOverlay {
     archive: ArchiveState,
     timemachine: TimeMachineState,
     photobooth: PhotoBoothState,
+    passwords: PasswordsState,
     status_hint: String,
 }
 
@@ -3796,8 +4263,17 @@ impl AppleUtilsOverlay {
             archive: ArchiveState::new(),
             timemachine: TimeMachineState::new(),
             photobooth: PhotoBoothState::new(),
-            status_hint: String::from("WMOS v84 Apple Media & Utilities Suite"),
+            passwords: PasswordsState::new(),
+            status_hint: String::from("WMOS v92 Apple Media, Utilities & Passwords Suite"),
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn open_passwords(&mut self) {
+        self.tab = AppleUtilTab::Passwords;
+        self.open = true;
+        self.passwords.ensure_synced();
+        self.status_hint = String::from("Sequoia Passwords & RFC 6238 TOTP Vault");
     }
 
     pub fn open(&mut self, tab: AppleUtilTab) {
@@ -3861,6 +4337,7 @@ impl AppleUtilsOverlay {
             AppleUtilTab::Archive => self.archive.ensure_initialized(),
             AppleUtilTab::TimeMachine => self.timemachine.ensure_initialized(),
             AppleUtilTab::PhotoBooth => self.photobooth.ensure_live_frame(),
+            AppleUtilTab::Passwords => self.passwords.ensure_synced(),
         }
     }
 
@@ -3969,7 +4446,7 @@ impl AppleUtilsOverlay {
             if light { 120 } else { 24 },
         );
 
-        let compact_tabs = seg_bar.w < 580;
+        let compact_tabs = seg_bar.w < 740;
         for (idx, tab) in AppleUtilTab::ALL.iter().enumerate() {
             let tr = segmented_tab_rect(panel, idx);
             let active = *tab == self.tab;
@@ -4030,6 +4507,7 @@ impl AppleUtilsOverlay {
             AppleUtilTab::Archive => self.draw_archive(fb, area, pal, mouse_pos),
             AppleUtilTab::TimeMachine => self.draw_timemachine(fb, area, pal, mouse_pos),
             AppleUtilTab::PhotoBooth => self.draw_photobooth(fb, area, pal, mouse_pos),
+            AppleUtilTab::Passwords => self.draw_passwords(fb, area, pal, mouse_pos),
         }
 
         // 5. Bottom Status Bar
@@ -4057,10 +4535,357 @@ impl AppleUtilsOverlay {
             fb,
             panel.right().saturating_sub(156),
             sy + 6,
-            "F1-F6/Tab | Esc Close",
+            "F1-F7/Tab | Esc Close",
             10,
             pal.text_muted,
             148,
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // Draw Utility 8: Standalone Sequoia / iOS 18 Passwords (密码) App
+    // ------------------------------------------------------------------------
+    fn draw_passwords(
+        &mut self,
+        fb: &mut Framebuffer,
+        area: Rect,
+        pal: ThemePalette,
+        mouse_pos: (usize, usize),
+    ) {
+        self.passwords.ensure_synced();
+        let lay = passwords_layout(area);
+        let light = is_light_pal(pal);
+        let card_bg = if light {
+            Color::rgb(255, 255, 255)
+        } else {
+            Color::rgb(34, 38, 52)
+        };
+        let list_bg = if light {
+            Color::rgb(248, 250, 254)
+        } else {
+            Color::rgb(26, 30, 42)
+        };
+
+        // 1. 2x3 Bento Category Tiles
+        for (i, &cat) in PasswordCategory::ALL.iter().enumerate() {
+            let r = lay.bento_tiles[i];
+            let active = self.passwords.active_cat == cat;
+            let hovered = r.contains(mouse_pos.0, mouse_pos.1);
+            let tint = cat.badge_color();
+            let bg = if active {
+                tint.blend(card_bg, if light { 215 } else { 190 })
+            } else if hovered {
+                card_bg.lighten(6)
+            } else {
+                card_bg
+            };
+            fb.fill_rounded_rect_alpha(r.x, r.y, r.w, r.h, 11, bg, 236);
+            fb.draw_rounded_rect_outline_alpha(
+                r.x,
+                r.y,
+                r.w,
+                r.h,
+                11,
+                if active { tint } else { pal.win_border },
+                if active { 196 } else { 96 },
+            );
+
+            // 24x24 Colored Rounded-Square SF Symbol Badge
+            fb.fill_rounded_rect(r.x + 10, r.y + 8, 22, 22, 6, tint);
+            icons::draw_sf_symbol(fb, r.x + 14, r.y + 12, 14, cat.sf_symbol(), color::WHITE);
+
+            let count_str = format!("{}", self.passwords.count_for_cat(cat));
+            let cw_px = ttf::text_width_px(&count_str, 15).min(48);
+            draw_text(
+                fb,
+                r.right().saturating_sub(cw_px + 12),
+                r.y + 9,
+                &count_str,
+                15,
+                if active { tint } else { pal.text_primary },
+                cw_px + 4,
+            );
+            let lbl = if crate::gfx::i18n::is_zh() {
+                cat.label_zh()
+            } else {
+                cat.label()
+            };
+            draw_text(
+                fb,
+                r.x + 10,
+                r.bottom().saturating_sub(15),
+                lbl,
+                11,
+                pal.text_primary,
+                r.w.saturating_sub(20),
+            );
+        }
+
+        // 2. Left Credential List Pane
+        fb.fill_rounded_rect_alpha(
+            lay.list_pane.x,
+            lay.list_pane.y,
+            lay.list_pane.w,
+            lay.list_pane.h,
+            10,
+            list_bg,
+            236,
+        );
+        fb.draw_rounded_rect_outline_alpha(
+            lay.list_pane.x,
+            lay.list_pane.y,
+            lay.list_pane.w,
+            lay.list_pane.h,
+            10,
+            pal.win_border,
+            110,
+        );
+        let filt = self.passwords.filtered_indices();
+        if filt.is_empty() {
+            draw_text_centered(fb, lay.list_pane, "No items in category", 11, pal.text_muted);
+        } else {
+            let row_h = 40usize;
+            let max_vis = (lay.list_pane.h.saturating_sub(10) / row_h).max(1);
+            for (slot, &real_idx) in filt.iter().skip(self.passwords.scroll).take(max_vis).enumerate() {
+                let vis_idx = self.passwords.scroll + slot;
+                let entry = &self.passwords.entries[real_idx];
+                let ry = lay.list_pane.y + 6 + slot * row_h;
+                let rr = Rect::new(lay.list_pane.x + 6, ry, lay.list_pane.w.saturating_sub(12), row_h - 4);
+                let is_sel = vis_idx == self.passwords.selected_idx;
+                let is_hov = !is_sel && rr.contains(mouse_pos.0, mouse_pos.1);
+                if is_sel {
+                    fb.fill_rounded_rect(rr.x, rr.y, rr.w, rr.h, 8, pal.accent);
+                } else if is_hov {
+                    fb.fill_rounded_rect_alpha(rr.x, rr.y, rr.w, rr.h, 8, pal.surface_alt, 190);
+                }
+                let badge_col = if entry.category == PasswordCategory::Wifi {
+                    Color::rgb(48, 176, 199)
+                } else if entry.category == PasswordCategory::Passkeys {
+                    Color::rgb(94, 92, 230)
+                } else if entry.totp_secret_b32.is_some() {
+                    Color::rgb(52, 199, 89)
+                } else {
+                    Color::rgb(10, 132, 255)
+                };
+                fb.fill_rounded_rect(
+                    rr.x + 6,
+                    rr.y + 7,
+                    22,
+                    22,
+                    6,
+                    if is_sel { color::WHITE } else { badge_col },
+                );
+                icons::draw_sf_symbol(
+                    fb,
+                    rr.x + 10,
+                    rr.y + 11,
+                    14,
+                    entry.category.sf_symbol(),
+                    if is_sel { pal.accent } else { color::WHITE },
+                );
+                let fg_title = if is_sel { color::WHITE } else { pal.text_primary };
+                let fg_sub = if is_sel { Color::rgb(224, 238, 255) } else { pal.text_muted };
+                let text_w = rr.w.saturating_sub(54);
+                draw_text(fb, rr.x + 34, rr.y + 4, &entry.service, 11, fg_title, text_w);
+                draw_text(fb, rr.x + 34, rr.y + 19, &entry.account, 10, fg_sub, text_w);
+
+                if self.passwords.entry_has_finding(entry).is_some() {
+                    fb.draw_circle_aa(
+                        (rr.right().saturating_sub(11)) as isize * 2,
+                        (rr.y + rr.h / 2) as isize * 2,
+                        7,
+                        Color::rgb(255, 69, 58),
+                    );
+                } else if entry.totp_secret_b32.is_some() {
+                    fb.draw_circle_aa(
+                        (rr.right().saturating_sub(11)) as isize * 2,
+                        (rr.y + rr.h / 2) as isize * 2,
+                        6,
+                        if is_sel { color::WHITE } else { Color::rgb(52, 199, 89) },
+                    );
+                }
+            }
+        }
+
+        // 3. Right Split Credential Inspector
+        fb.fill_rounded_rect_alpha(
+            lay.detail_pane.x,
+            lay.detail_pane.y,
+            lay.detail_pane.w,
+            lay.detail_pane.h,
+            10,
+            card_bg,
+            238,
+        );
+        fb.draw_rounded_rect_outline_alpha(
+            lay.detail_pane.x,
+            lay.detail_pane.y,
+            lay.detail_pane.w,
+            lay.detail_pane.h,
+            10,
+            pal.win_border,
+            110,
+        );
+
+        let Some(real_idx) = self.passwords.selected_entry_index() else {
+            draw_text_centered(fb, lay.detail_pane, "Select a credential to inspect", 12, pal.text_muted);
+            return;
+        };
+        let entry = self.passwords.entries[real_idx].clone();
+        let finding = self.passwords.entry_has_finding(&entry);
+        let dx = lay.detail_pane.x + 14;
+        let dw = lay.detail_pane.w.saturating_sub(28);
+        let mut dy = lay.detail_pane.y + 12;
+
+        draw_text(fb, dx, dy, &entry.service, 15, pal.text_primary, dw.saturating_sub(150));
+        draw_text(fb, dx, dy + 20, &entry.account, 11, pal.text_muted, dw.saturating_sub(150));
+
+        draw_pill_btn(
+            fb,
+            lay.reveal_btn,
+            if self.passwords.reveal_secret { "Hide" } else { "Reveal" },
+            pal,
+            self.passwords.reveal_secret,
+            false,
+            lay.reveal_btn.contains(mouse_pos.0, mouse_pos.1),
+        );
+        draw_pill_btn(
+            fb,
+            lay.delete_btn,
+            if entry.deleted { "Restore" } else { "Delete" },
+            pal,
+            false,
+            entry.deleted,
+            lay.delete_btn.contains(mouse_pos.0, mouse_pos.1),
+        );
+        dy += 44;
+
+        // Secret box
+        fb.fill_rounded_rect_alpha(dx, dy, dw, 32, 8, list_bg, 220);
+        fb.draw_rounded_rect_outline_alpha(dx, dy, dw, 32, 8, pal.win_border, 96);
+        let shown_secret = if self.passwords.reveal_secret {
+            entry.secret.clone()
+        } else {
+            String::from("••••••••••••")
+        };
+        draw_text(fb, dx + 10, dy + 9, "Password", 10, pal.text_muted, 64);
+        draw_text(fb, dx + 78, dy + 8, &shown_secret, 12, pal.text_primary, dw.saturating_sub(92));
+        dy += 40;
+
+        // Live RFC 6238 6-digit TOTP card with 30s countdown ring
+        if let Some(ref b32) = entry.totp_secret_b32 {
+            let now_secs = self.passwords.current_unix_secs();
+            if let Some((code, rem)) = keychain::totp_from_base32(b32, now_secs, 30, entry.totp_alg) {
+                let card_h = 58usize;
+                fb.fill_rounded_rect_alpha(
+                    dx,
+                    dy,
+                    dw,
+                    card_h,
+                    10,
+                    Color::rgb(52, 199, 89).blend(list_bg, if light { 232 } else { 216 }),
+                    236,
+                );
+                fb.draw_rounded_rect_outline_alpha(
+                    dx,
+                    dy,
+                    dw,
+                    card_h,
+                    10,
+                    Color::rgb(52, 199, 89),
+                    150,
+                );
+                let spaced = if code.len() == 6 {
+                    format!("{} {}", &code[..3], &code[3..])
+                } else {
+                    code
+                };
+                let hdr = format!("RFC 6238 TOTP ({})", entry.totp_alg.label());
+                draw_text(fb, dx + 12, dy + 8, &hdr, 10, pal.text_muted, dw.saturating_sub(80));
+                draw_text(fb, dx + 12, dy + 24, &spaced, 18, pal.accent_bright, dw.saturating_sub(80));
+
+                let ring_cx = dx + dw.saturating_sub(30);
+                let ring_cy = dy + card_h / 2;
+                let ring_col = if rem <= 5 {
+                    Color::rgb(255, 69, 58)
+                } else {
+                    Color::rgb(52, 199, 89)
+                };
+                draw_totp_countdown_ring(
+                    fb,
+                    ring_cx,
+                    ring_cy,
+                    18,
+                    rem,
+                    30,
+                    ring_col,
+                    pal.win_border,
+                );
+                let rem_s = format!("{}s", rem);
+                draw_text_centered(
+                    fb,
+                    Rect::new(ring_cx.saturating_sub(14), ring_cy.saturating_sub(7), 28, 14),
+                    &rem_s,
+                    10,
+                    pal.text_primary,
+                );
+                dy += card_h + 8;
+            }
+        }
+
+        // Wi-Fi QR Share Card
+        if entry.category == PasswordCategory::Wifi {
+            let qr_h = lay.audit_btn.y.saturating_sub(dy + 12).min(98);
+            draw_wifi_qr_card(
+                fb,
+                dx,
+                dy,
+                dw,
+                qr_h,
+                &entry.service,
+                &entry.secret,
+                entry.wifi_security,
+                pal,
+            );
+            dy += qr_h + 8;
+        }
+
+        // Security Audit Warning Banner
+        if let Some(kind) = finding {
+            let score = keychain::password_strength_score(&entry.secret);
+            let warn_h = 34usize;
+            if dy + warn_h <= lay.audit_btn.y.saturating_sub(4) {
+                fb.fill_rounded_rect_alpha(dx, dy, dw, warn_h, 8, Color::rgb(255, 69, 58), if light { 32 } else { 52 });
+                fb.draw_rounded_rect_outline_alpha(dx, dy, dw, warn_h, 8, Color::rgb(255, 69, 58), 160);
+                let msg = format!("Security Warning: {} (score {}/100)", kind.label(), score);
+                draw_text(fb, dx + 10, dy + 10, &msg, 11, Color::rgb(255, 92, 82), dw.saturating_sub(20));
+            }
+        }
+
+        // Bottom audit summary & refresh button
+        draw_pill_btn(
+            fb,
+            lay.audit_btn,
+            "Run Audit",
+            pal,
+            false,
+            true,
+            lay.audit_btn.contains(mouse_pos.0, mouse_pos.1),
+        );
+        let summary = format!(
+            "Checked {} | Weak {} | Reused {}",
+            self.passwords.audit.total_checked,
+            self.passwords.audit.weak_count,
+            self.passwords.audit.reused_count
+        );
+        draw_text(
+            fb,
+            lay.audit_btn.right() + 10,
+            lay.audit_btn.y + 5,
+            &summary,
+            10,
+            pal.text_muted,
+            lay.detail_pane.right().saturating_sub(lay.audit_btn.right() + 20),
         );
     }
 
@@ -5740,7 +6565,63 @@ impl AppleUtilsOverlay {
             AppleUtilTab::Archive => self.click_archive(mx, my, area),
             AppleUtilTab::TimeMachine => self.click_timemachine(mx, my, area),
             AppleUtilTab::PhotoBooth => self.click_photobooth(mx, my, area),
+            AppleUtilTab::Passwords => self.click_passwords(mx, my, area),
         }
+    }
+
+    fn click_passwords(&mut self, mx: usize, my: usize, area: Rect) -> AppleUtilAction {
+        self.passwords.ensure_synced();
+        let lay = passwords_layout(area);
+
+        // 2x3 Bento category tiles
+        for (i, &cat) in PasswordCategory::ALL.iter().enumerate() {
+            if lay.bento_tiles[i].contains(mx, my) {
+                self.passwords.active_cat = cat;
+                self.passwords.selected_idx = 0;
+                self.passwords.scroll = 0;
+                self.passwords.reveal_secret = false;
+                self.status_hint = format!("Passwords: {}", cat.label());
+                return AppleUtilAction::Redraw;
+            }
+        }
+
+        // Inspector buttons
+        if lay.reveal_btn.contains(mx, my) {
+            self.passwords.reveal_secret = !self.passwords.reveal_secret;
+            return AppleUtilAction::Redraw;
+        }
+        if lay.delete_btn.contains(mx, my) {
+            if self.passwords.toggle_delete_selected() {
+                self.status_hint = String::from("Updated credential status");
+            }
+            return AppleUtilAction::Redraw;
+        }
+        if lay.audit_btn.contains(mx, my) {
+            self.passwords.recompute_audit();
+            self.status_hint = format!(
+                "Audit: {} weak, {} reused",
+                self.passwords.audit.weak_count,
+                self.passwords.audit.reused_count
+            );
+            return AppleUtilAction::Redraw;
+        }
+
+        // Left list pane row click
+        if lay.list_pane.contains(mx, my) {
+            let row_h = 40usize;
+            if my >= lay.list_pane.y + 6 {
+                let slot = (my - (lay.list_pane.y + 6)) / row_h;
+                let idx = self.passwords.scroll + slot;
+                let filt_len = self.passwords.filtered_indices().len();
+                if idx < filt_len {
+                    self.passwords.selected_idx = idx;
+                    self.passwords.reveal_secret = false;
+                    return AppleUtilAction::Redraw;
+                }
+            }
+        }
+
+        AppleUtilAction::Redraw
     }
 
     fn click_photos(&mut self, mx: usize, my: usize, area: Rect) -> AppleUtilAction {
@@ -6286,6 +7167,10 @@ impl AppleUtilsOverlay {
                 self.open(AppleUtilTab::TimeMachine);
                 AppleUtilAction::Redraw
             }
+            KeyEvent::Ctrl(b'7') | KeyEvent::Ctrl(b'p') => {
+                self.open(AppleUtilTab::Passwords);
+                AppleUtilAction::Redraw
+            }
             KeyEvent::Tab => {
                 let next_idx = (self.tab.index() + 1) % AppleUtilTab::ALL.len();
                 self.open(AppleUtilTab::ALL[next_idx]);
@@ -6341,6 +7226,11 @@ impl AppleUtilsOverlay {
                     self.timemachine.step_older();
                     return AppleUtilAction::Redraw;
                 }
+                if self.tab == AppleUtilTab::Passwords {
+                    self.passwords.selected_idx = self.passwords.selected_idx.saturating_sub(1);
+                    self.passwords.reveal_secret = false;
+                    return AppleUtilAction::Redraw;
+                }
                 if self.handle_scroll(-1) {
                     AppleUtilAction::Redraw
                 } else {
@@ -6352,11 +7242,25 @@ impl AppleUtilsOverlay {
                     self.timemachine.step_newer();
                     return AppleUtilAction::Redraw;
                 }
+                if self.tab == AppleUtilTab::Passwords {
+                    let max_i = self.passwords.filtered_indices().len().saturating_sub(1);
+                    self.passwords.selected_idx = (self.passwords.selected_idx + 1).min(max_i);
+                    self.passwords.reveal_secret = false;
+                    return AppleUtilAction::Redraw;
+                }
                 if self.handle_scroll(1) {
                     AppleUtilAction::Redraw
                 } else {
                     AppleUtilAction::None
                 }
+            }
+            KeyEvent::Char(b'r') | KeyEvent::Char(b'R') if self.tab == AppleUtilTab::Passwords => {
+                self.passwords.reveal_secret = !self.passwords.reveal_secret;
+                AppleUtilAction::Redraw
+            }
+            KeyEvent::Delete if self.tab == AppleUtilTab::Passwords => {
+                let _ = self.passwords.toggle_delete_selected();
+                AppleUtilAction::Redraw
             }
             KeyEvent::Char(b' ') if self.tab == AppleUtilTab::VoiceMemos => {
                 self.voice.toggle_play();
@@ -6421,6 +7325,16 @@ impl AppleUtilsOverlay {
                 }
                 self.timemachine.selected_idx != prev
             }
+            AppleUtilTab::Passwords => {
+                let prev = self.passwords.selected_idx;
+                let max_i = self.passwords.filtered_indices().len().saturating_sub(1);
+                if delta > 0 {
+                    self.passwords.selected_idx = (self.passwords.selected_idx + 1).min(max_i);
+                } else {
+                    self.passwords.selected_idx = self.passwords.selected_idx.saturating_sub(1);
+                }
+                self.passwords.selected_idx != prev
+            }
             _ => false,
         }
     }
@@ -6436,6 +7350,7 @@ impl AppleUtilsOverlay {
                 (self.timemachine.star_tick % 12) == 0
             }
             AppleUtilTab::PhotoBooth => self.photobooth.tick(),
+            AppleUtilTab::Passwords => self.passwords.tick(),
             _ => false,
         }
     }
@@ -6700,7 +7615,7 @@ fn fnv1a_pixels(pixels: &[u32]) -> u64 {
     hash
 }
 
-/// Wave 1 (`v91.0.0`) Photo Booth UVC viewfinder, 6 pure-integer filters, UI render,
+/// Wave 1 (`v92.0.0`) Photo Booth UVC viewfinder, 6 pure-integer filters, UI render,
 /// and BMP24 snapshot self-test.
 pub fn photobooth_uvc_gui_v84_selftest() -> bool {
     const VF_W: usize = PB_FRAME_W;
@@ -6815,4 +7730,81 @@ pub fn photobooth_uvc_gui_v84_selftest() -> bool {
         "[wmos] photobooth_v84 selftest ok uvc_viewfinder=ok filters6=ok snapshot_bmp=ok"
     );
     true
+}
+
+/// Deterministic self-test for the standalone Sequoia Passwords app (2x3 bento tiles,
+/// category filtering, live RFC 6238 TOTP ring, security audit, and Wi-Fi QR share card).
+#[allow(dead_code)]
+pub fn passwords_v92_selftest() -> bool {
+    let fw = 800usize;
+    let fh = 540usize;
+    let mut vram = vec![0u32; fw * fh];
+    let info = FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: fw,
+        height: fh,
+        pitch: fw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(info);
+    let mut overlay = AppleUtilsOverlay::new();
+    overlay.open_passwords();
+    overlay.passwords.time_override = Some(59);
+    overlay.passwords.recompute_audit();
+
+    let all_cnt = overlay.passwords.count_for_cat(PasswordCategory::All);
+    let totp_cnt = overlay.passwords.count_for_cat(PasswordCategory::Totp);
+    let wifi_cnt = overlay.passwords.count_for_cat(PasswordCategory::Wifi);
+    let sec_cnt = overlay.passwords.count_for_cat(PasswordCategory::Security);
+    let del_cnt = overlay.passwords.count_for_cat(PasswordCategory::Deleted);
+    if all_cnt < 5 || totp_cnt < 2 || wifi_cnt < 1 || sec_cnt < 2 || del_cnt < 1 {
+        return false;
+    }
+
+    // Dark render with TOTP card active
+    fb.clear(Color::rgb(0, 0, 0));
+    overlay.draw(&mut fb, fw, fh, Theme::Dark.palette(), (400, 200));
+    let px_dark = fb.get_pixel_raw(520, 260);
+
+    // Light render with TOTP card active
+    fb.clear(Color::rgb(255, 255, 255));
+    overlay.draw(&mut fb, fw, fh, Theme::Light.palette(), (400, 200));
+    let px_light = fb.get_pixel_raw(520, 260);
+
+    // Click Wi-Fi bento tile (index 3) and render QR share card
+    let panel = panel_rect(fw, fh);
+    let area = content_rect(panel);
+    let lay = passwords_layout(area);
+    let wifi_tile = lay.bento_tiles[3];
+    let _ = overlay.handle_click(wifi_tile.x + 16, wifi_tile.y + 16, fw, fh);
+    if overlay.passwords.active_cat != PasswordCategory::Wifi {
+        return false;
+    }
+    fb.clear(Color::rgb(0, 0, 0));
+    overlay.draw(&mut fb, fw, fh, Theme::Dark.palette(), (400, 200));
+    let mut non_zero = 0usize;
+    for py in (lay.detail_pane.y..lay.detail_pane.bottom()).step_by(6) {
+        for px in (lay.detail_pane.x..lay.detail_pane.right()).step_by(6) {
+            if fb.get_pixel_raw(px, py) != 0 {
+                non_zero += 1;
+            }
+        }
+    }
+
+    // Toggle reveal & security filter
+    let _ = overlay.handle_click(lay.reveal_btn.x + 10, lay.reveal_btn.y + 8, fw, fh);
+    let revealed_ok = overlay.passwords.reveal_secret;
+    let sec_tile = lay.bento_tiles[4];
+    let _ = overlay.handle_click(sec_tile.x + 16, sec_tile.y + 16, fw, fh);
+    let sec_switch_ok = overlay.passwords.active_cat == PasswordCategory::Security
+        && overlay.passwords.audit.reused_count >= 2;
+    overlay.close();
+
+    px_dark != px_light && non_zero >= 80 && revealed_ok && sec_switch_ok
 }

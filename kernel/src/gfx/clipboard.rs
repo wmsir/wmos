@@ -326,7 +326,267 @@ pub fn clear_unpinned() {
     }
 }
 
-/// Verifies v91.0.0 rich clipboard payloads (`Text`, `Image`, `FilePaths`), deduplication,
+/// Wire magic tag for Universal Clipboard SoftBus sync packets.
+pub const SOFTBUS_CLIP_MAGIC: [u8; 4] = *b"WMCL";
+/// Wire format version for Universal Clipboard SoftBus sync packets.
+pub const SOFTBUS_CLIP_VERSION: u8 = 1;
+
+/// Compact image descriptor carried inside Universal Clipboard history & sync packets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipImageMeta {
+    pub w: usize,
+    pub h: usize,
+    pub byte_len: usize,
+    pub hash: u32,
+}
+
+/// Serializable Universal Clipboard sync packet for SoftBus peer replication.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SoftBusClipPacket {
+    pub version: u8,
+    pub kind: ClipKind,
+    pub seq: u64,
+    pub source_node: String,
+    pub text_or_summary: String,
+    pub image_meta: Option<ClipImageMeta>,
+}
+
+/// Pure-integer 32-bit FNV-1a digest used to deduplicate image metadata entries.
+#[inline]
+pub fn fnv1a_32(bytes: &[u8]) -> u32 {
+    let mut h: u32 = 0x811C_9DC5;
+    for &b in bytes {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// Computes a compact 32-bit FNV-1a hash over `XRGB8888` pixels.
+#[inline]
+fn hash_pixels(pixels: &[u32]) -> u32 {
+    let mut h: u32 = 0x811C_9DC5;
+    for &px in pixels {
+        for b in px.to_le_bytes() {
+            h ^= b as u32;
+            h = h.wrapping_mul(0x0100_0193);
+        }
+    }
+    h
+}
+
+/// Serializes a [`SoftBusClipPacket`] into a bounded little-endian binary frame.
+#[allow(dead_code)]
+pub fn encode_softbus_clip_packet(pkt: &SoftBusClipPacket) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&SOFTBUS_CLIP_MAGIC);
+    out.push(pkt.version);
+    let kind_b = match pkt.kind {
+        ClipKind::Text => 0u8,
+        ClipKind::Image => 1u8,
+        ClipKind::FilePaths => 2u8,
+    };
+    out.push(kind_b);
+    out.push(if pkt.image_meta.is_some() { 1u8 } else { 0u8 });
+    out.push(0u8); // reserved flags byte
+    out.extend_from_slice(&pkt.seq.to_le_bytes());
+
+    let src = pkt.source_node.as_bytes();
+    let src_len = src.len().min(64) as u16;
+    out.extend_from_slice(&src_len.to_le_bytes());
+    out.extend_from_slice(&src[..src_len as usize]);
+
+    let body = pkt.text_or_summary.as_bytes();
+    let body_len = body.len().min(4096) as u16;
+    out.extend_from_slice(&body_len.to_le_bytes());
+    out.extend_from_slice(&body[..body_len as usize]);
+
+    if let Some(meta) = pkt.image_meta {
+        out.extend_from_slice(&(meta.w as u32).to_le_bytes());
+        out.extend_from_slice(&(meta.h as u32).to_le_bytes());
+        out.extend_from_slice(&(meta.byte_len as u32).to_le_bytes());
+        out.extend_from_slice(&meta.hash.to_le_bytes());
+    }
+    out
+}
+
+/// Parses a binary frame produced by [`encode_softbus_clip_packet`], rejecting malformed inputs.
+#[allow(dead_code)]
+pub fn decode_softbus_clip_packet(bytes: &[u8]) -> Option<SoftBusClipPacket> {
+    if bytes.len() < 20 || bytes[0..4] != SOFTBUS_CLIP_MAGIC {
+        return None;
+    }
+    let version = bytes[4];
+    if version != SOFTBUS_CLIP_VERSION {
+        return None;
+    }
+    let kind = match bytes[5] {
+        0 => ClipKind::Text,
+        1 => ClipKind::Image,
+        2 => ClipKind::FilePaths,
+        _ => return None,
+    };
+    let has_meta = bytes[6] != 0;
+    let seq = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
+
+    let mut cur = 16usize;
+    if cur + 2 > bytes.len() {
+        return None;
+    }
+    let src_len = u16::from_le_bytes(bytes[cur..cur + 2].try_into().ok()?) as usize;
+    cur += 2;
+    if cur + src_len + 2 > bytes.len() {
+        return None;
+    }
+    let source_node = core::str::from_utf8(&bytes[cur..cur + src_len]).ok()?;
+    let source_node = String::from(source_node);
+    cur += src_len;
+
+    let body_len = u16::from_le_bytes(bytes[cur..cur + 2].try_into().ok()?) as usize;
+    cur += 2;
+    if cur + body_len > bytes.len() {
+        return None;
+    }
+    let text_or_summary = core::str::from_utf8(&bytes[cur..cur + body_len]).ok()?;
+    let text_or_summary = String::from(text_or_summary);
+    cur += body_len;
+
+    let image_meta = if has_meta {
+        if cur + 16 > bytes.len() {
+            return None;
+        }
+        let w = u32::from_le_bytes(bytes[cur..cur + 4].try_into().ok()?) as usize;
+        let h = u32::from_le_bytes(bytes[cur + 4..cur + 8].try_into().ok()?) as usize;
+        let byte_len = u32::from_le_bytes(bytes[cur + 8..cur + 12].try_into().ok()?) as usize;
+        let hash = u32::from_le_bytes(bytes[cur + 12..cur + 16].try_into().ok()?);
+        cur += 16;
+        Some(ClipImageMeta {
+            w,
+            h,
+            byte_len,
+            hash,
+        })
+    } else {
+        None
+    };
+
+    if cur != bytes.len() {
+        return None;
+    }
+    Some(SoftBusClipPacket {
+        version,
+        kind,
+        seq,
+        source_node,
+        text_or_summary,
+        image_meta,
+    })
+}
+
+/// Builds a [`SoftBusClipPacket`] from the top clipboard entry for peer sync.
+#[allow(dead_code)]
+pub fn build_sync_packet(source_node: &str) -> Option<SoftBusClipPacket> {
+    let mut g = IrqGuard::acquire(&CLIP);
+    let st = g.state_mut();
+    let top = st.history.first()?;
+    let (text_or_summary, image_meta) = match &top.payload {
+        ClipPayload::Text(s) => (s.clone(), None),
+        ClipPayload::Image { w, h, pixels } => (
+            top.preview.clone(),
+            Some(ClipImageMeta {
+                w: *w,
+                h: *h,
+                byte_len: pixels.len().saturating_mul(4),
+                hash: hash_pixels(pixels),
+            }),
+        ),
+        ClipPayload::FilePaths(paths) => (paths.join("\n"), None),
+    };
+    Some(SoftBusClipPacket {
+        version: SOFTBUS_CLIP_VERSION,
+        kind: top.kind,
+        seq: top.id,
+        source_node: String::from(source_node),
+        text_or_summary,
+        image_meta,
+    })
+}
+
+/// Applies an incoming SoftBus clipboard packet into the local history ring with deduplication.
+#[allow(dead_code)]
+pub fn apply_sync_packet(pkt: &SoftBusClipPacket) -> bool {
+    if pkt.version != SOFTBUS_CLIP_VERSION {
+        return false;
+    }
+    match pkt.kind {
+        ClipKind::Text => {
+            if pkt.text_or_summary.is_empty() {
+                return false;
+            }
+            set(&pkt.text_or_summary);
+            true
+        }
+        ClipKind::Image => {
+            let Some(meta) = pkt.image_meta else {
+                return false;
+            };
+            if meta.w == 0 || meta.h == 0 {
+                return false;
+            }
+            let summary = if pkt.text_or_summary.is_empty() {
+                format!("Remote Image {}x{}", meta.w, meta.h)
+            } else {
+                pkt.text_or_summary.clone()
+            };
+            let payload = ClipPayload::Image {
+                w: meta.w,
+                h: meta.h,
+                pixels: vec![meta.hash],
+            };
+            let mut g = IrqGuard::acquire(&CLIP);
+            g.state_mut().push_payload(payload, summary, true);
+            true
+        }
+        ClipKind::FilePaths => {
+            let paths: Vec<String> = pkt
+                .text_or_summary
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect();
+            if paths.is_empty() {
+                return false;
+            }
+            set_files(paths);
+            true
+        }
+    }
+}
+
+/// Returns the number of retained entries in the clipboard history ring.
+#[allow(dead_code)]
+pub fn history_count() -> usize {
+    let mut g = IrqGuard::acquire(&CLIP);
+    g.state_mut().history.len()
+}
+
+/// Returns history entries optionally filtered by [`ClipKind`].
+#[allow(dead_code)]
+pub fn history_filtered(kind: Option<ClipKind>) -> Vec<ClipHistoryItem> {
+    let mut g = IrqGuard::acquire(&CLIP);
+    match kind {
+        None => g.state_mut().history.clone(),
+        Some(k) => g
+            .state_mut()
+            .history
+            .iter()
+            .filter(|item| item.kind == k)
+            .cloned()
+            .collect(),
+    }
+}
+
+/// Verifies v92.0.0 rich clipboard payloads (`Text`, `Image`, `FilePaths`), deduplication,
 /// 20-slot wraparound pin preservation, `select_history`, `toggle_pin`, and `clear_unpinned`.
 #[allow(dead_code)]
 pub fn clipboard_v74_selftest() -> bool {

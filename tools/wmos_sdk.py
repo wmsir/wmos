@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-WMOS v91.0.0 Cross-Platform Commercial Developer SDK CLI (`tools/wmos_sdk.py`).
+WMOS v92.0.0 Cross-Platform Commercial Developer SDK CLI (`tools/wmos_sdk.py`).
 
 Pure Python 3 standard-library developer toolchain supporting:
   - `init <app_name> [--runtime elf|wasm] [--out <dir>]`:
@@ -41,7 +41,7 @@ import tempfile
 from typing import Dict, List, Optional, Tuple
 
 
-SDK_VERSION = "91.0.0"
+SDK_VERSION = "92.0.0"
 CPP_SOURCE_EXTENSIONS = frozenset({".cpp", ".cc", ".cxx", ".c++"})
 WAPP_MAGIC = b"WMOSWAPP"
 WAPP_DOMAIN = b"WMOS-WAPP1:"
@@ -1130,7 +1130,7 @@ def run_self_test() -> bool:
         assert build_tcc_res["compiler"] == "tcc" and pathlib.Path(str(build_tcc_res["output"])).exists()
 
         info_res = cmd_info()
-        assert info_res["version"] == "91.0.0"
+        assert info_res["version"] == "92.0.0"
         gcc_meta = info_res["gnu_gcc_toolchain"]
         assert "g++" in gcc_meta["supported_compilers"]  # type: ignore[operator,index]
         assert gcc_meta["cross_wrapper"] == "x86_64-wmos-gcc"  # type: ignore[index]

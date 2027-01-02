@@ -43,8 +43,8 @@ use super::linux_sys;
 use super::{format_human_size, glob_match, CompatResult, ShellContext, ShellOut};
 
 const PRODUCT_NAME: &str = "WMOS (macOS Sequoia Compatible)";
-const PRODUCT_VERSION: &str = "91.0.0";
-const BUILD_VERSION: &str = "26M9100";
+const PRODUCT_VERSION: &str = "92.0.0";
+const BUILD_VERSION: &str = "26M9200";
 const PRODUCT_VERSION_EXTRA: &str = "(Sequoia 15.4)";
 const CLT_PATH: &str = "/Library/Developer/CommandLineTools";
 const XCODE_SELECT_VER: &str = "xcode-select version 2409 (WMOS TinyCC C99)";
@@ -222,24 +222,44 @@ fn map_macos_app(raw: &str) -> Option<(usize, &'static str)> {
         lower = String::from(stripped);
     }
     match lower.as_str() {
+        // Core 13 WMOS window slots + full 24+ Apple ecosystem & utility apps
         "activity monitor" | "activitymonitor" | "monitor" | "system monitor" | "sys" | "info" => {
             Some((0, "Activity Monitor"))
         }
+        "disk utility" | "diskutility" => Some((0, "Disk Utility")),
+        "time machine" | "timemachine" | "archive utility" | "archiveutility" => {
+            Some((0, "Time Machine"))
+        }
         "terminal" | "term" | "iterm" | "iterm2" => Some((1, "Terminal")),
+        "shortcuts" | "automator" | "script editor" | "scripteditor" => Some((1, "Shortcuts")),
+        "code studio" | "codestudio" | "xcode" | "code" | "vscode" => Some((1, "Code Studio")),
         "finder" | "files" | "explorer" => Some((2, "Finder")),
         "textedit" | "notes" | "note" | "notepad" | "edit" | "editor" => Some((3, "TextEdit")),
+        "freeform" | "journal" | "books" | "dictionary" | "translate" => Some((3, "Freeform")),
+        "pages" | "numbers" | "keynote" => Some((3, "Pages")),
         "calculator" | "calc" => Some((4, "Calculator")),
-        "paint" | "preview" | "image editor" | "imageeditor" => Some((5, "Paint")),
+        "paint" | "preview" | "image editor" | "imageeditor" | "photos" => Some((5, "Preview")),
         "app store" | "appstore" | "store" => Some((6, "App Store")),
         "settings" | "system settings" | "system preferences" | "preferences" | "prefs" => {
             Some((7, "System Settings"))
         }
-        "home" | "iot" | "iothub" | "homekit" => Some((8, "Home")),
-        "safari" | "chrome" | "google chrome" | "google-chrome" | "browser" => Some((9, "Chrome")),
+        "passwords" | "keychain" | "keychain access" | "security" => Some((7, "Passwords")),
+        "home" | "iot" | "iothub" | "homekit" | "find my" | "findmy" => Some((8, "Home")),
+        "iphone mirroring" | "iphonemirroring" | "mirroring" | "continuity" => {
+            Some((8, "iPhone Mirroring"))
+        }
+        "safari" | "chrome" | "google chrome" | "google-chrome" | "browser" => Some((9, "Safari")),
+        "maps" | "weather" | "stocks" | "news" => Some((9, "Maps")),
         "messages" | "imessage" | "qq" | "chat" | "wmos-qq" => Some((10, "Messages")),
+        "mail" | "facetime" | "contacts" => Some((10, "Mail")),
         "music" | "apple music" | "quicktime" | "quicktime player" | "media" | "player"
-        | "photos" | "video" => Some((11, "Music")),
-        "calendar" | "cal" | "reminders" | "clock" => Some((12, "Calendar")),
+        | "video" => Some((11, "Music")),
+        "tv" | "apple tv" | "podcasts" | "voice memos" | "voicememos" | "garageband" => {
+            Some((11, "Music"))
+        }
+        "calendar" | "cal" => Some((12, "Calendar")),
+        "reminders" => Some((12, "Reminders")),
+        "clock" | "world clock" | "worldclock" => Some((12, "Clock")),
         _ => None,
     }
 }
@@ -3803,9 +3823,153 @@ fn cmd_osascript(args: &[String], stdin: Option<&str>, ctx: &ShellContext<'_>) -
         );
     }
 
-    // `tell application "<App>" ... activate`
+    // `tell application "System Events" ...` queries (windows, processes, dark mode)
+    if low.contains("system events") {
+        if low.contains("dark mode") || low.contains("appearance") {
+            let is_dark = matches!(ctx.active_theme, Theme::Dark);
+            return CompatResult::ok_line(
+                String::from(if is_dark { "true" } else { "false" }),
+                color::TEXT_PRIMARY,
+            );
+        }
+        if low.contains("window") || low.contains("process") {
+            const WINDOWS: [&str; 13] = [
+                "Activity Monitor",
+                "Terminal",
+                "Finder",
+                "TextEdit",
+                "Calculator",
+                "Preview",
+                "App Store",
+                "System Settings",
+                "Home",
+                "Safari",
+                "Messages",
+                "Music",
+                "Calendar",
+            ];
+            return CompatResult::ok_line(WINDOWS.join(", "), color::TEXT_PRIMARY);
+        }
+    }
+
+    // `tell application "Finder" ...` queries (startup disk, home, desktop)
+    if low.contains("tell application \"finder\"") || low.contains("tell application 'finder'") {
+        if low.contains("startup disk") {
+            return CompatResult::ok_line(String::from("WMOS HD"), color::TEXT_PRIMARY);
+        }
+        if low.contains("desktop") {
+            return CompatResult::ok_line(String::from("/Desktop"), color::TEXT_PRIMARY);
+        }
+        if low.contains("home") {
+            return CompatResult::ok_line(String::from(ctx.home_dir()), color::TEXT_PRIMARY);
+        }
+    }
+
+    // `display alert ...`
+    if let Some(da_pos) = low.find("display alert ") {
+        let after = clean_s[da_pos + "display alert ".len()..].trim();
+        let msg = strip_outer_quotes(after);
+        return CompatResult::with_action(
+            vec![(String::from("button returned:OK"), color::TERM_GREEN)],
+            0,
+            ShellAction::Notify(String::from("WMOS Alert"), String::from(msg)),
+        );
+    }
+
+    // Clipboard automation: `get clipboard` / `the clipboard` / `set the clipboard to "..."`
+    if low.starts_with("set the clipboard to ") || low.starts_with("set clipboard to ") {
+        let val = extract_quoted_after(clean_s, " to ").unwrap_or_default();
+        clipboard::set(&val);
+        return CompatResult::ok_line(
+            format!("osascript: clipboard set ({} B)", val.len()),
+            color::TERM_GREEN,
+        );
+    }
+    if low == "get clipboard" || low == "the clipboard" || low == "return the clipboard" {
+        return CompatResult::ok_line(clipboard::get(), color::TEXT_PRIMARY);
+    }
+
+    // Volume automation: `get volume settings` / `set volume output volume <N>`
+    if low.contains("get volume settings") {
+        return CompatResult::ok_line(
+            String::from("output volume:80, input volume:50, alert volume:100, output muted:false"),
+            color::TEXT_PRIMARY,
+        );
+    }
+    if let Some(pos) = low.find("output volume ") {
+        let num_s = clean_s[pos + "output volume ".len()..]
+            .split_whitespace()
+            .next()
+            .unwrap_or("80");
+        let vol = num_s.parse::<u32>().unwrap_or(80).min(100);
+        return CompatResult::ok_line(
+            format!("osascript: output volume -> {}", vol),
+            color::TERM_GREEN,
+        );
+    }
+
+    // `current date`
+    if low == "current date" || low == "return current date" {
+        let dt = rtc::read();
+        return CompatResult::ok_line(
+            format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+            ),
+            color::TEXT_PRIMARY,
+        );
+    }
+
+    // Safe read-only `do shell script "..."`
+    if low.starts_with("do shell script ") {
+        let cmd_str = extract_quoted_after(clean_s, "do shell script ").unwrap_or_default();
+        let cmd_low = cmd_str.trim().to_ascii_lowercase();
+        if cmd_low.starts_with("sw_vers") {
+            return cmd_sw_vers(&[]);
+        } else if cmd_low == "whoami" {
+            return CompatResult::ok_line(auth::current_user().username, color::TEXT_PRIMARY);
+        } else if cmd_low == "pwd" {
+            return CompatResult::ok_line(ctx.cwd.clone(), color::TEXT_PRIMARY);
+        } else if cmd_low == "hostname" {
+            return CompatResult::ok_line(prefs::get().hostname, color::TEXT_PRIMARY);
+        }
+        return CompatResult::ok_line(
+            format!("osascript: shell -> {}", cmd_str),
+            color::TEXT_MUTED,
+        );
+    }
+
+    // `tell application "<App>" ...` (activate / launch / open / quit / close / query)
     if low.contains("tell application ") {
         if let Some(app_name) = extract_quoted_after(clean_s, "tell application ") {
+            if low.contains("quit") || low.contains("close") {
+                if let Some((_, canonical)) = map_macos_app(&app_name) {
+                    return CompatResult::ok_line(
+                        format!("osascript: closed {}", canonical),
+                        color::TERM_GREEN,
+                    );
+                }
+                return CompatResult::err(format!(
+                    "osascript: application '{}' not found",
+                    app_name
+                ));
+            }
+            if low.contains("get version") {
+                return CompatResult::ok_line(String::from(PRODUCT_VERSION), color::TEXT_PRIMARY);
+            }
+            if low.contains("get name") {
+                if let Some((_, canonical)) = map_macos_app(&app_name) {
+                    return CompatResult::ok_line(String::from(canonical), color::TEXT_PRIMARY);
+                }
+                return CompatResult::ok_line(app_name, color::TEXT_PRIMARY);
+            }
+            if low.contains("running") {
+                let known = map_macos_app(&app_name).is_some();
+                return CompatResult::ok_line(
+                    String::from(if known { "true" } else { "false" }),
+                    color::TEXT_PRIMARY,
+                );
+            }
             if low.contains("activate") || low.contains("launch") || low.contains("open") {
                 if let Some((idx, canonical)) = map_macos_app(&app_name) {
                     return CompatResult::with_action(
@@ -3882,9 +4046,246 @@ fn cmd_brew(args: &[String], ctx: &ShellContext<'_>) -> Option<CompatResult> {
                 color::TERM_GREEN,
             ),
         ])),
+        "list" => {
+            let pkgs = pkg::installed();
+            let store_apps = pkg::store_live::list_installed_persistent();
+            if pkgs.is_empty() && store_apps.is_empty() {
+                Some(CompatResult::ok_line(
+                    String::from("(no packages installed; try 'brew search' or App Store)"),
+                    color::TEXT_MUTED,
+                ))
+            } else {
+                let mut out: ShellOut = Vec::new();
+                for p in &pkgs {
+                    out.push((
+                        format!("{:16} {:16} v{} [/{}]", p.id, p.bundle_name, p.version, p.bundle_path),
+                        color::TERM_GREEN,
+                    ));
+                }
+                for a in &store_apps {
+                    let badge = if a.verified { "ed25519-ok" } else { "unverified" };
+                    out.push((
+                        format!("{:16} {:16} v{} [.wapp {}]", a.id, a.name, a.version, badge),
+                        color::TERM_CYAN,
+                    ));
+                }
+                Some(CompatResult::ok(out))
+            }
+        }
+        "search" => {
+            let q = args
+                .get(1)
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            let mut out: ShellOut = Vec::new();
+            for s in pkg::catalog() {
+                if q.is_empty()
+                    || s.id.to_ascii_lowercase().contains(&q)
+                    || s.display_name.to_ascii_lowercase().contains(&q)
+                    || s.description.to_ascii_lowercase().contains(&q)
+                {
+                    let installed = pkg::is_installed(s.id);
+                    let badge = if installed { "[installed]" } else { "           " };
+                    out.push((
+                        format!(
+                            "{} {:16} {:16} v{} - {}",
+                            badge, s.id, s.bundle_name, s.version, s.description
+                        ),
+                        if installed {
+                            color::TERM_GREEN
+                        } else {
+                            color::TEXT_PRIMARY
+                        },
+                    ));
+                }
+            }
+            for w in pkg::store_live::catalog() {
+                if q.is_empty()
+                    || w.id.to_ascii_lowercase().contains(&q)
+                    || w.name.to_ascii_lowercase().contains(&q)
+                    || w.description.to_ascii_lowercase().contains(&q)
+                {
+                    let installed = pkg::store_live::is_installed(w.id);
+                    let badge = if installed { "[wapp-inst]" } else { "[.wapp]    " };
+                    out.push((
+                        format!(
+                            "{} {:16} {:16} v{} - {}",
+                            badge, w.id, w.name, w.version, w.description
+                        ),
+                        if installed {
+                            color::TERM_GREEN
+                        } else {
+                            color::TERM_CYAN
+                        },
+                    ));
+                }
+            }
+            if out.is_empty() {
+                out.push((
+                    format!("No formulae or .wapp bundles matching '{}'", q),
+                    color::TEXT_MUTED,
+                ));
+            }
+            Some(CompatResult::ok(out))
+        }
+        "install" => {
+            let id_opt = args
+                .iter()
+                .skip(1)
+                .find(|a| {
+                    !matches!(
+                        a.as_str(),
+                        "--cask" | "--formula" | "--desktop" | "-d" | "-y" | "--wapp"
+                    )
+                })
+                .map(|s| s.as_str());
+            let Some(id) = id_opt else {
+                return Some(CompatResult::err(
+                    "Usage: brew install [--cask|--wapp] <id> [--desktop]",
+                ));
+            };
+            let make_shortcut = args.iter().any(|a| a == "--desktop" || a == "-d");
+            let is_store_item = pkg::store_live::catalog()
+                .iter()
+                .any(|item| item.id.eq_ignore_ascii_case(id));
+            if is_store_item {
+                match pkg::store_live::install_catalog_app(id) {
+                    Ok(rec) => {
+                        let mut out = vec![(
+                            format!(
+                                "Installed signed .wapp {} v{} -> /{} (verified={})",
+                                rec.id, rec.version, rec.wapp_path, rec.verified
+                            ),
+                            color::TERM_GREEN,
+                        )];
+                        if make_shortcut {
+                            if let Ok(sc) = crate::gfx::shortcuts::add_package(&rec.id, None) {
+                                out.push((
+                                    format!(
+                                        "Created Desktop shortcut '{}' (grid {},{})",
+                                        sc.label, sc.col, sc.row
+                                    ),
+                                    color::TERM_CYAN,
+                                ));
+                                return Some(CompatResult::with_action(
+                                    out,
+                                    0,
+                                    ShellAction::RefreshDesktop,
+                                ));
+                            }
+                        }
+                        Some(CompatResult::ok(out))
+                    }
+                    Err(e) => Some(CompatResult::err(format!("brew install {}: {}", id, e))),
+                }
+            } else {
+                match pkg::install(id) {
+                    Ok(p) => {
+                        let mut out = vec![(
+                            format!("Installed {} -> /{}", p.bundle_name, p.bundle_path),
+                            color::TERM_GREEN,
+                        )];
+                        if make_shortcut {
+                            if let Ok(sc) = crate::gfx::shortcuts::add_package(&p.id, None) {
+                                out.push((
+                                    format!(
+                                        "Created Desktop shortcut '{}' (grid {},{})",
+                                        sc.label, sc.col, sc.row
+                                    ),
+                                    color::TERM_CYAN,
+                                ));
+                                return Some(CompatResult::with_action(
+                                    out,
+                                    0,
+                                    ShellAction::RefreshDesktop,
+                                ));
+                            }
+                        }
+                        Some(CompatResult::ok(out))
+                    }
+                    Err(e) => Some(CompatResult::err(e)),
+                }
+            }
+        }
+        "info" => {
+            let Some(target) = args.get(1).map(|s| s.as_str()) else {
+                return Some(CompatResult::err("Usage: brew info <formula|wapp-id>"));
+            };
+            if let Some(info_txt) = pkg::bundle_info(target) {
+                let lines = info_txt
+                    .lines()
+                    .map(|l| (String::from(l), color::TEXT_PRIMARY))
+                    .collect();
+                return Some(CompatResult::ok(lines));
+            }
+            if let Some(spec) = pkg::catalog()
+                .iter()
+                .find(|s| s.id.eq_ignore_ascii_case(target))
+            {
+                let status = if pkg::is_installed(spec.id) {
+                    "installed"
+                } else {
+                    "available"
+                };
+                return Some(CompatResult::ok(vec![
+                    (
+                        format!("{}: stable {} ({})", spec.id, spec.version, status),
+                        color::TERM_CYAN,
+                    ),
+                    (String::from(spec.description), color::TEXT_PRIMARY),
+                    (
+                        format!("Bundle: {}  Category: {}  Size: {} KiB", spec.bundle_name, spec.category, spec.size_kb),
+                        color::TEXT_MUTED,
+                    ),
+                ]));
+            }
+            if let Some(item) = pkg::store_live::catalog()
+                .iter()
+                .find(|w| w.id.eq_ignore_ascii_case(target))
+            {
+                let inst_rec = pkg::store_live::list_installed_persistent()
+                    .into_iter()
+                    .find(|r| r.id.eq_ignore_ascii_case(target));
+                let status = if let Some(ref r) = inst_rec {
+                    if r.verified {
+                        "installed (Ed25519 verified)"
+                    } else {
+                        "installed (unverified)"
+                    }
+                } else {
+                    "available (.wapp signed)"
+                };
+                let mut out = vec![
+                    (
+                        format!("{}: stable {} [{}]", item.id, item.version, status),
+                        color::TERM_CYAN,
+                    ),
+                    (String::from(item.description), color::TEXT_PRIMARY),
+                    (
+                        format!(
+                            "Developer: {}  Category: {}  Size: {} KiB",
+                            item.developer, item.category, item.size_kb
+                        ),
+                        color::TEXT_MUTED,
+                    ),
+                ];
+                if let Some(r) = inst_rec {
+                    out.push((
+                        format!("Path: /{}  SHA-256: {}", r.wapp_path, r.sha256_hex),
+                        color::TEXT_MUTED,
+                    ));
+                }
+                return Some(CompatResult::ok(out));
+            }
+            Some(CompatResult::err(format!(
+                "Error: No available formula or .wapp with the name \"{}\".",
+                target
+            )))
+        }
         "upgrade" => {
             let installed = pkg::installed();
-            if installed.is_empty() {
+            let store_installed = pkg::store_live::list_installed_persistent();
+            if installed.is_empty() && store_installed.is_empty() {
                 Some(CompatResult::ok_line(
                     String::from("brew upgrade: no packages installed to upgrade."),
                     color::TEXT_MUTED,
@@ -3892,13 +4293,20 @@ fn cmd_brew(args: &[String], ctx: &ShellContext<'_>) -> Option<CompatResult> {
             } else {
                 let mut out: ShellOut = vec![(
                     format!(
-                        "All {} installed formula(e) are already at the latest version:",
-                        installed.len()
+                        "All {} formula(e) and {} signed .wapp bundle(s) are at the latest version:",
+                        installed.len(),
+                        store_installed.len()
                     ),
                     color::TERM_GREEN,
                 )];
                 for p in installed {
                     out.push((format!("  {} {}", p.id, p.version), color::TEXT_PRIMARY));
+                }
+                for a in store_installed {
+                    out.push((
+                        format!("  {} {} [.wapp verified={}]", a.id, a.version, a.verified),
+                        color::TERM_CYAN,
+                    ));
                 }
                 Some(CompatResult::ok(out))
             }
@@ -3918,6 +4326,14 @@ fn cmd_brew(args: &[String], ctx: &ShellContext<'_>) -> Option<CompatResult> {
                     color::TERM_AMBER,
                 ));
             }
+            out.push((
+                format!(
+                    "Catalogs: {} core formulae, {} Ed25519-signed .wapp bundles",
+                    pkg::catalog().len(),
+                    pkg::store_live::catalog().len()
+                ),
+                color::TEXT_MUTED,
+            ));
             out.push((
                 String::from("Your system is ready to brew."),
                 color::TERM_GREEN,

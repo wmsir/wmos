@@ -4815,7 +4815,7 @@ pub fn player_upgrade_selftest() -> bool {
     true
 }
 
-/// Self-test verifying `v91.0.0` Media Player UI polish: proper Unicode ellipsis truncation,
+/// Self-test verifying `v92.0.0` Media Player UI polish: proper Unicode ellipsis truncation,
 /// concise Split-View audio subtitle formatting, unified 4-segment toolbar control hit-testing,
 /// and single interactive Favorite heart button.
 #[allow(dead_code)]
@@ -4964,7 +4964,7 @@ pub fn player_v73_ui_selftest() -> bool {
     hit_ok
 }
 
-/// Non-blocking pre-PIT self-test verifying `v91.0.0` out-of-the-box RAMFS/disk media library scanning
+/// Non-blocking pre-PIT self-test verifying `v92.0.0` out-of-the-box RAMFS/disk media library scanning
 /// (`/home/wmos/Music/`, `/home/wmos/Videos/`, `/disk/Media/`), MP4 PCM `sowt` & MPEG Layer III audio
 /// track handling, and `MediaPlayerApp` auto-open, filter switching, and play/pause toggling.
 #[allow(dead_code)]
@@ -5274,7 +5274,7 @@ fn build_synthetic_fixed2_lpc_midside_flac(stereo_samples: &[i16]) -> Vec<u8> {
     out
 }
 
-/// Deterministic non-blocking `v91.0.0` self-test verifying:
+/// Deterministic non-blocking `v92.0.0` self-test verifying:
 /// 1. `VideoStreamRing` `1920x1080` 8-slot circular frame reuse, zero heap leak, seek reset, and letterboxed `Framebuffer` blit,
 /// 2. Pure-Rust `#![no_std]` lossless `.flac` encode & Fixed-order-2/LPC Rice + Mid-Side stereo bit-exact decode (`"Sequoia Lossless"`),
 /// 3. Zero-disk native EBML Matroska `.mkv` (`V_MJPEG` + `A_PCM/INT/LIT`) demuxing and in-kernel playback.
@@ -5653,4 +5653,358 @@ pub fn media_hd_flac_v78_selftest() -> bool {
         "[wmos] media_hd_flac_v78 selftest ok ring_1080p=ok flac_lossless=ok ebml_zerodisk=ok"
     );
     true
+}
+
+// ============================================================================
+// Menu Bar Now Playing Frosted Mini-Popover (v92.0.0)
+// ============================================================================
+
+/// Interactive transport controls exposed by the Menu Bar `Now Playing` mini-popover.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NowPlayingButton {
+    Prev,
+    PlayPause,
+    Next,
+    Like,
+    AirDrop,
+}
+
+/// Snapshot state rendered inside the frosted Menu Bar `Now Playing` mini-popover.
+#[allow(dead_code)]
+#[derive(Clone, PartialEq, Eq)]
+pub struct NowPlayingPopoverState {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub lyric_line: String,
+    pub playing: bool,
+    pub liked: bool,
+    pub progress_pct: u8,
+    pub elapsed_secs: u32,
+    pub duration_secs: u32,
+    pub spectrum_bars: [u8; 16],
+    pub accent: Color,
+    pub dark: bool,
+}
+
+#[allow(dead_code)]
+impl NowPlayingPopoverState {
+    /// Builds a popover snapshot from [`NowPlayingInfo`] and live audio spectrum telemetry.
+    pub fn from_info(info: &NowPlayingInfo, lyric_line: &str, phase: u32, dark: bool) -> Self {
+        let mut bars = [12u8; 16];
+        let mut live48 = [0u8; 48];
+        if audio::stream_live_bars(&mut live48) {
+            for i in 0..16 {
+                let s = (live48[i * 3] as u16 + live48[i * 3 + 1] as u16 + live48[i * 3 + 2] as u16) / 3;
+                bars[i] = (s as u8).clamp(8, 100);
+            }
+        } else if info.playing {
+            for (i, slot) in bars.iter_mut().enumerate() {
+                let k = (phase.wrapping_add((i as u32) * 19)) % 64;
+                let tri = if k < 32 { k } else { 63 - k };
+                *slot = (14 + (tri * 76) / 31).min(100) as u8;
+            }
+        } else {
+            for (i, slot) in bars.iter_mut().enumerate() {
+                *slot = (10 + ((i % 4) * 4)) as u8;
+            }
+        }
+        let pct = info.progress_pct.min(100) as u8;
+        let dur = 180u32;
+        let elapsed = (dur * (pct as u32)) / 100;
+        Self {
+            title: if info.title.is_empty() {
+                String::from("Not Playing")
+            } else {
+                info.title.clone()
+            },
+            artist: if info.subtitle.is_empty() {
+                String::from("WMOS Music")
+            } else {
+                info.subtitle.clone()
+            },
+            album: String::from("Sequoia Sessions"),
+            lyric_line: String::from(lyric_line),
+            playing: info.playing,
+            liked: false,
+            progress_pct: pct,
+            elapsed_secs: elapsed,
+            duration_secs: dur,
+            spectrum_bars: bars,
+            accent: Color::rgb(252, 60, 108),
+            dark,
+        }
+    }
+}
+
+/// Hit-test rectangles returned by [`render_now_playing_popover`].
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NowPlayingPopoverLayout {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+    pub prev_btn: (usize, usize, usize, usize),
+    pub play_btn: (usize, usize, usize, usize),
+    pub next_btn: (usize, usize, usize, usize),
+    pub like_btn: (usize, usize, usize, usize),
+    pub airdrop_btn: (usize, usize, usize, usize),
+    pub progress_bar: (usize, usize, usize, usize),
+}
+
+#[allow(dead_code)]
+impl NowPlayingPopoverLayout {
+    #[inline]
+    fn inside(rect: (usize, usize, usize, usize), mx: usize, my: usize) -> bool {
+        mx >= rect.0 && mx < rect.0.saturating_add(rect.2) && my >= rect.1 && my < rect.1.saturating_add(rect.3)
+    }
+
+    /// Hit-tests pointer coordinates against popover transport controls.
+    pub fn hit_test(&self, mx: usize, my: usize) -> Option<NowPlayingButton> {
+        if Self::inside(self.play_btn, mx, my) {
+            Some(NowPlayingButton::PlayPause)
+        } else if Self::inside(self.prev_btn, mx, my) {
+            Some(NowPlayingButton::Prev)
+        } else if Self::inside(self.next_btn, mx, my) {
+            Some(NowPlayingButton::Next)
+        } else if Self::inside(self.like_btn, mx, my) {
+            Some(NowPlayingButton::Like)
+        } else if Self::inside(self.airdrop_btn, mx, my) {
+            Some(NowPlayingButton::AirDrop)
+        } else {
+            None
+        }
+    }
+}
+
+/// Renders the Menu Bar `Now Playing` frosted mini-popover with album art frame, live spectrum
+/// bars, synced lyrics preview line, progress scrubber, and playback transport buttons.
+#[allow(dead_code)]
+pub fn render_now_playing_popover(
+    fb: &mut Framebuffer,
+    anchor_x: usize,
+    top_y: usize,
+    state: &NowPlayingPopoverState,
+) -> NowPlayingPopoverLayout {
+    let fw = fb.width();
+    let fh = fb.height();
+    let pw = 276usize.min(fw.saturating_sub(8));
+    let ph = 158usize.min(fh.saturating_sub(8));
+    let px = anchor_x.min(fw.saturating_sub(pw.saturating_add(4)));
+    let py = top_y.min(fh.saturating_sub(ph.saturating_add(4)));
+
+    let (glass_bg, glass_alpha, border_col, title_col, sub_col, pill_bg) = if state.dark {
+        (
+            Color::rgb(30, 34, 48),
+            218u8,
+            Color::rgb(122, 134, 168),
+            Color::rgb(244, 248, 255),
+            Color::rgb(172, 182, 206),
+            Color::rgb(46, 52, 72),
+        )
+    } else {
+        (
+            Color::rgb(242, 245, 252),
+            228u8,
+            Color::rgb(206, 214, 230),
+            Color::rgb(22, 26, 36),
+            Color::rgb(96, 106, 126),
+            Color::rgb(226, 232, 246),
+        )
+    };
+
+    // Soft elevation shadow & frosted translucent card body.
+    fb.draw_soft_shadow(px, py, pw, ph, 14, 8, 4, if state.dark { 110 } else { 64 });
+    fb.fill_rounded_rect_alpha(px, py, pw, ph, 14, glass_bg, glass_alpha);
+    fb.draw_rounded_rect_outline_alpha(px, py, pw, ph, 14, border_col, 175);
+
+    // Album art thumbnail with diagonal vinyl/gradient motif.
+    let art_x = px + 14;
+    let art_y = py + 14;
+    let art_s = 50usize;
+    fb.fill_rounded_gradient_v(
+        art_x,
+        art_y,
+        art_s,
+        art_s,
+        10,
+        state.accent,
+        Color::rgb(82, 58, 178),
+    );
+    fb.draw_circle_shaded_aa(
+        (art_x + art_s / 2) as isize * 2,
+        (art_y + art_s / 2) as isize * 2,
+        28,
+        Color::rgb(48, 52, 68),
+        Color::rgb(26, 28, 36),
+        Color::rgb(14, 16, 22),
+        235,
+    );
+    fb.draw_circle_aa_alpha(
+        (art_x + art_s / 2) as isize * 2,
+        (art_y + art_s / 2) as isize * 2,
+        8,
+        state.accent,
+        255,
+    );
+    fb.draw_circle_aa_alpha(
+        (art_x + art_s / 2) as isize * 2,
+        (art_y + art_s / 2) as isize * 2,
+        3,
+        Color::rgb(255, 255, 255),
+        240,
+    );
+    fb.draw_rounded_rect_outline_alpha(art_x, art_y, art_s, art_s, 10, Color::rgb(255, 255, 255), 110);
+
+    // Title, artist, and right-aligned live 16-bar spectrum visualizer.
+    let text_x = art_x + art_s + 12;
+    let text_max = px + pw - 16 - text_x;
+    let _ = ttf::draw_str(fb, text_x, py + 14, &state.title, 13, title_col, text_max);
+    let _ = ttf::draw_str(fb, text_x, py + 30, &state.artist, 11, sub_col, text_max);
+
+    let spec_x = text_x;
+    let spec_y = py + 47;
+    let spec_h = 17usize;
+    let bar_w = 5usize;
+    let bar_gap = 2usize;
+    for (i, &lvl) in state.spectrum_bars.iter().enumerate() {
+        let bx = spec_x + i * (bar_w + bar_gap);
+        if bx + bar_w > px + pw - 12 {
+            break;
+        }
+        let bh = ((lvl as usize * spec_h) / 100).clamp(3, spec_h);
+        let by = spec_y + spec_h - bh;
+        let bc = if i % 3 == 0 {
+            state.accent
+        } else {
+            state.accent.lerp(Color::rgb(112, 148, 255), (i as u8).saturating_mul(14))
+        };
+        fb.fill_rounded_rect_alpha(bx, by, bar_w, bh, 2, bc, if state.playing { 235 } else { 115 });
+    }
+
+    // Synced lyrics preview pill.
+    let lyric_x = px + 14;
+    let lyric_y = py + 74;
+    let lyric_w = pw.saturating_sub(28);
+    let lyric_h = 22usize;
+    fb.fill_rounded_rect_alpha(lyric_x, lyric_y, lyric_w, lyric_h, 6, pill_bg, 200);
+    let lyric_text = if state.lyric_line.is_empty() {
+        "Lyrics ready · Press Play"
+    } else {
+        state.lyric_line.as_str()
+    };
+    let _ = ttf::draw_str(
+        fb,
+        lyric_x + 8,
+        lyric_y + 5,
+        lyric_text,
+        10,
+        title_col.lerp(state.accent, 64),
+        lyric_w.saturating_sub(16),
+    );
+
+    // Scrubber progress bar & elapsed/duration timestamps.
+    let bar_x = px + 14;
+    let bar_y = py + 105;
+    let bar_w_total = pw.saturating_sub(28);
+    let bar_h = 5usize;
+    let track_col = if state.dark {
+        Color::rgb(68, 76, 98)
+    } else {
+        Color::rgb(198, 206, 222)
+    };
+    fb.fill_rounded_rect(bar_x, bar_y, bar_w_total, bar_h, 2, track_col);
+    let fill_w = (bar_w_total * (state.progress_pct.min(100) as usize)) / 100;
+    if fill_w > 0 {
+        fb.fill_rounded_rect(bar_x, bar_y, fill_w.max(4).min(bar_w_total), bar_h, 2, state.accent);
+    }
+
+    let elapsed_txt = format!("{}:{:02}", state.elapsed_secs / 60, state.elapsed_secs % 60);
+    let total_txt = format!("{}:{:02}", state.duration_secs / 60, state.duration_secs % 60);
+    let _ = ttf::draw_str(fb, bar_x, bar_y + 8, &elapsed_txt, 9, sub_col, 48);
+    let _ = ttf::draw_str(
+        fb,
+        bar_x + bar_w_total.saturating_sub(28),
+        bar_y + 8,
+        &total_txt,
+        9,
+        sub_col,
+        32,
+    );
+
+    // Transport buttons row: Like, Prev, Play/Pause, Next, AirDrop.
+    let row_y = py + 123;
+    let btn_h = 26usize;
+    let center_x = px + pw / 2;
+    let play_btn = (center_x.saturating_sub(18), row_y, 36usize, btn_h);
+    let prev_btn = (play_btn.0.saturating_sub(44), row_y + 2, 32usize, 22usize);
+    let next_btn = (play_btn.0 + play_btn.2 + 12, row_y + 2, 32usize, 22usize);
+    let like_btn = (px + 14, row_y + 2, 26usize, 22usize);
+    let airdrop_btn = (px + pw - 40, row_y + 2, 26usize, 22usize);
+
+    fb.fill_rounded_rect_alpha(prev_btn.0, prev_btn.1, prev_btn.2, prev_btn.3, 6, pill_bg, 220);
+    fb.fill_rounded_rect_alpha(next_btn.0, next_btn.1, next_btn.2, next_btn.3, 6, pill_bg, 220);
+    fb.fill_rounded_rect(play_btn.0, play_btn.1, play_btn.2, play_btn.3, 8, state.accent);
+    fb.fill_rounded_rect_alpha(like_btn.0, like_btn.1, like_btn.2, like_btn.3, 6, pill_bg, 200);
+    fb.fill_rounded_rect_alpha(airdrop_btn.0, airdrop_btn.1, airdrop_btn.2, airdrop_btn.3, 6, pill_bg, 200);
+
+    // Draw crisp geometric transport glyphs.
+    let icon_fg = title_col;
+    let p_cx = (prev_btn.0 + prev_btn.2 / 2) as i64 * 16;
+    let p_cy = (prev_btn.1 + prev_btn.3 / 2) as i64 * 16;
+    fb.fill_triangle_aa((p_cx - 64, p_cy), (p_cx + 48, p_cy - 64), (p_cx + 48, p_cy + 64), icon_fg, 255);
+    fb.fill_rect(prev_btn.0 + 9, prev_btn.1 + 7, 2, 8, icon_fg);
+
+    let n_cx = (next_btn.0 + next_btn.2 / 2) as i64 * 16;
+    let n_cy = (next_btn.1 + next_btn.3 / 2) as i64 * 16;
+    fb.fill_triangle_aa((n_cx + 64, n_cy), (n_cx - 48, n_cy - 64), (n_cx - 48, n_cy + 64), icon_fg, 255);
+    fb.fill_rect(next_btn.0 + next_btn.2 - 11, next_btn.1 + 7, 2, 8, icon_fg);
+
+    let white = Color::rgb(255, 255, 255);
+    if state.playing {
+        let bx0 = play_btn.0 + 12;
+        let by0 = play_btn.1 + 6;
+        fb.fill_rect(bx0, by0, 4, 14, white);
+        fb.fill_rect(bx0 + 8, by0, 4, 14, white);
+    } else {
+        let cx_i = (play_btn.0 + play_btn.2 / 2) as i64 * 16;
+        let cy_i = (play_btn.1 + play_btn.3 / 2) as i64 * 16;
+        fb.fill_triangle_aa((cx_i - 56, cy_i - 80), (cx_i - 56, cy_i + 80), (cx_i + 88, cy_i), white, 255);
+    }
+
+    let heart_col = if state.liked { state.accent } else { sub_col };
+    let hcx = (like_btn.0 + like_btn.2 / 2) as isize * 2;
+    let hcy = (like_btn.1 + like_btn.3 / 2) as isize * 2;
+    fb.draw_circle_aa_alpha(hcx - 4, hcy - 2, 4, heart_col, 255);
+    fb.draw_circle_aa_alpha(hcx + 4, hcy - 2, 4, heart_col, 255);
+    fb.fill_triangle_aa(
+        ((like_btn.0 + 8) as i64 * 16, (like_btn.1 + 10) as i64 * 16),
+        ((like_btn.0 + 18) as i64 * 16, (like_btn.1 + 10) as i64 * 16),
+        ((like_btn.0 + 13) as i64 * 16, (like_btn.1 + 17) as i64 * 16),
+        heart_col,
+        255,
+    );
+
+    // AirDrop concentric arcs indicator.
+    let acx = (airdrop_btn.0 + airdrop_btn.2 / 2) as isize * 2;
+    let acy = (airdrop_btn.1 + airdrop_btn.3 / 2 + 2) as isize * 2;
+    let wave_col = Color::rgb(64, 152, 255);
+    fb.draw_ring_aa(acx, acy, 10, 8, wave_col, 210);
+    fb.draw_ring_aa(acx, acy, 6, 4, wave_col, 240);
+    fb.draw_circle_aa_alpha(acx, acy, 2, wave_col, 255);
+
+    NowPlayingPopoverLayout {
+        x: px,
+        y: py,
+        w: pw,
+        h: ph,
+        prev_btn,
+        play_btn,
+        next_btn,
+        like_btn,
+        airdrop_btn,
+        progress_bar: (bar_x, bar_y, bar_w_total, bar_h),
+    }
 }

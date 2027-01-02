@@ -94,7 +94,10 @@ struct NetSocket {
     pending_accept: VecDeque<usize>,
     rx_buf: VecDeque<u8>,
     tx_buf: VecDeque<u8>,
+    udp_dgrams: VecDeque<(Vec<u8>, [u8; 4], u16)>,
     ooo: OooReassembler,
+    shut_rd: bool,
+    shut_wr: bool,
     peer_eof: bool,
     last_error: i64,
 }
@@ -114,7 +117,10 @@ impl NetSocket {
             pending_accept: VecDeque::new(),
             rx_buf: VecDeque::new(),
             tx_buf: VecDeque::new(),
+            udp_dgrams: VecDeque::new(),
             ooo: OooReassembler::new(0),
+            shut_rd: false,
+            shut_wr: false,
             peer_eof: false,
             last_error: 0,
         }
@@ -712,6 +718,233 @@ pub fn local_port(id: usize) -> Option<u16> {
         .get(id)
         .and_then(|s| s.as_ref())
         .and_then(|s| if s.local_port != 0 { Some(s.local_port) } else { None })
+}
+
+/// Returns the locally bound `(ip, port)` of socket `id`, or `None` if unallocated.
+#[allow(dead_code)]
+pub fn local_addr(id: usize) -> Option<([u8; 4], u16)> {
+    let mut guard = IrqGuard::acquire(&SOCKS);
+    let table = guard.table_mut();
+    table
+        .slots
+        .get(id)
+        .and_then(|s| s.as_ref())
+        .map(|s| (s.local_ip, s.local_port))
+}
+
+/// Returns the connected peer `(ip, port)` of socket `id`, or `None` if unallocated / unconnected.
+#[allow(dead_code)]
+pub fn remote_addr(id: usize) -> Option<([u8; 4], u16)> {
+    let mut guard = IrqGuard::acquire(&SOCKS);
+    let table = guard.table_mut();
+    table.slots.get(id).and_then(|s| s.as_ref()).and_then(|s| {
+        if s.remote_port != 0 {
+            Some((s.remote_ip, s.remote_port))
+        } else {
+            None
+        }
+    })
+}
+
+/// Partially or fully shuts down socket `id` (`how`: `0=SHUT_RD`, `1=SHUT_WR`, `2=SHUT_RDWR`).
+#[allow(dead_code)]
+pub fn shutdown(id: usize, how: i32) -> Result<(), i64> {
+    if !(0..=2).contains(&how) {
+        return Err(EINVAL);
+    }
+    let mut guard = IrqGuard::acquire(&SOCKS);
+    let table = guard.table_mut();
+    let peer_id = {
+        let Some(sock) = table.slots.get_mut(id).and_then(|s| s.as_mut()) else {
+            return Err(EBADF);
+        };
+        if sock.state == NetSockState::Closed {
+            return Err(EBADF);
+        }
+        if how == 0 || how == 2 {
+            sock.shut_rd = true;
+        }
+        if how == 1 || how == 2 {
+            sock.shut_wr = true;
+        }
+        sock.peer_id
+    };
+    if how == 1 || how == 2 {
+        if let Some(peer_idx) = peer_id {
+            if let Some(peer) = table.slots.get_mut(peer_idx).and_then(|s| s.as_mut()) {
+                peer.peer_eof = true;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Non-blocking datagram/stream send to explicit destination `(dst_ip, dst_port)`.
+#[allow(dead_code)]
+pub fn sendto_nb(id: usize, data: &[u8], dst_ip: [u8; 4], dst_port: u16) -> Result<usize, i64> {
+    let mut guard = IrqGuard::acquire(&SOCKS);
+    let table = guard.table_mut();
+
+    let (sock_type, state, shut_wr, peer_id, peer_eof, src_ip, mut src_port, remote_ip, remote_port) =
+        match table.slots.get(id).and_then(|s| s.as_ref()) {
+            Some(s) => (
+                s.sock_type,
+                s.state,
+                s.shut_wr,
+                s.peer_id,
+                s.peer_eof,
+                s.local_ip,
+                s.local_port,
+                s.remote_ip,
+                s.remote_port,
+            ),
+            None => return Err(EBADF),
+        };
+    if state == NetSockState::Closed {
+        return Err(EBADF);
+    }
+    if shut_wr || peer_eof {
+        return Err(EPIPE);
+    }
+    if data.is_empty() {
+        return Ok(0);
+    }
+
+    if sock_type == SOCK_DGRAM {
+        let eff_ip = if dst_port != 0 { dst_ip } else { remote_ip };
+        let eff_port = if dst_port != 0 { dst_port } else { remote_port };
+        if eff_port == 0 {
+            return Err(EINVAL);
+        }
+        if src_port == 0 {
+            src_port = alloc_ephemeral_port(table, SOCK_DGRAM, src_ip)?;
+            if let Some(sock) = table.slots[id].as_mut() {
+                sock.local_port = src_port;
+            }
+        }
+        let eff_src_ip = if src_ip == [0; 4] {
+            [127, 0, 0, 1]
+        } else {
+            src_ip
+        };
+        if eff_ip[0] == 127 || eff_ip == [0; 4] {
+            if let Some(peer_idx) = find_local_udp_peer(table, id, eff_ip, eff_port) {
+                let peer = table.slots[peer_idx].as_mut().unwrap();
+                if peer.udp_dgrams.len() >= 64 {
+                    table.nb_eagain += 1;
+                    return Err(EAGAIN);
+                }
+                peer.udp_dgrams
+                    .push_back((data.to_vec(), eff_src_ip, src_port));
+                return Ok(data.len());
+            }
+        }
+        let avail = {
+            let sock = table.slots[id].as_ref().unwrap();
+            SOCK_TX_CAP.saturating_sub(sock.tx_buf.len())
+        };
+        if avail == 0 {
+            table.nb_eagain += 1;
+            return Err(EAGAIN);
+        }
+        let n = data.len().min(avail);
+        if let Some(sock) = table.slots[id].as_mut() {
+            sock.tx_buf.extend(&data[..n]);
+        }
+        return Ok(n);
+    }
+
+    if let Some(peer_idx) = peer_id {
+        let peer_alive = matches!(
+            table.slots.get(peer_idx).and_then(|s| s.as_ref()),
+            Some(p) if p.state != NetSockState::Closed
+        );
+        if !peer_alive {
+            if let Some(sock) = table.slots[id].as_mut() {
+                sock.peer_eof = true;
+                sock.peer_id = None;
+            }
+            return Err(EPIPE);
+        }
+        let peer = table.slots[peer_idx].as_mut().unwrap();
+        let avail = SOCK_RX_CAP.saturating_sub(peer.rx_buf.len());
+        if avail == 0 {
+            table.nb_eagain += 1;
+            return Err(EAGAIN);
+        }
+        let n = data.len().min(avail);
+        peer.rx_buf.extend(&data[..n]);
+        return Ok(n);
+    }
+    let avail = {
+        let sock = table.slots[id].as_ref().unwrap();
+        SOCK_TX_CAP.saturating_sub(sock.tx_buf.len())
+    };
+    if avail == 0 {
+        table.nb_eagain += 1;
+        return Err(EAGAIN);
+    }
+    let n = data.len().min(avail);
+    if let Some(sock) = table.slots[id].as_mut() {
+        sock.tx_buf.extend(&data[..n]);
+    }
+    Ok(n)
+}
+
+/// Non-blocking receive returning `(bytes_read, src_ip, src_port)`.
+#[allow(dead_code)]
+pub fn recvfrom_nb(id: usize, out: &mut [u8]) -> Result<(usize, [u8; 4], u16), i64> {
+    let mut guard = IrqGuard::acquire(&SOCKS);
+    let table = guard.table_mut();
+
+    let (state, shut_rd, rx_empty, dgram_empty, peer_eof, remote_ip, remote_port) =
+        match table.slots.get(id).and_then(|s| s.as_ref()) {
+            Some(s) => (
+                s.state,
+                s.shut_rd,
+                s.rx_buf.is_empty(),
+                s.udp_dgrams.is_empty(),
+                s.peer_eof,
+                s.remote_ip,
+                s.remote_port,
+            ),
+            None => return Err(EBADF),
+        };
+    if state == NetSockState::Closed {
+        return Err(EBADF);
+    }
+    if state == NetSockState::Listening {
+        return Err(EINVAL);
+    }
+    if shut_rd {
+        return Ok((0, [0; 4], 0));
+    }
+    if out.is_empty() {
+        return Ok((0, remote_ip, remote_port));
+    }
+    if !dgram_empty {
+        let sock = table.slots[id].as_mut().unwrap();
+        if let Some((payload, src_ip, src_port)) = sock.udp_dgrams.pop_front() {
+            let n = out.len().min(payload.len());
+            out[..n].copy_from_slice(&payload[..n]);
+            return Ok((n, src_ip, src_port));
+        }
+    }
+    if !rx_empty {
+        let sock = table.slots[id].as_mut().unwrap();
+        let n = out.len().min(sock.rx_buf.len());
+        for dst in out.iter_mut().take(n) {
+            if let Some(b) = sock.rx_buf.pop_front() {
+                *dst = b;
+            }
+        }
+        return Ok((n, remote_ip, remote_port));
+    }
+    if peer_eof {
+        return Ok((0, [0; 4], 0));
+    }
+    table.nb_eagain += 1;
+    Err(EAGAIN)
 }
 
 /// Closes socket `id`, signals `POLLHUP`/EOF to any connected local peer, and frees its slot.

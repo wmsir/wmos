@@ -2715,3 +2715,1134 @@ pub fn office_suite_selftest() -> bool {
     emit_selftest_ok();
     true
 }
+
+// ============================================================================
+// v92.0.0 iPadOS 18 Math Notes (`数学笔记`) Q16.16 Engine & Numbers CSV/Charts
+// ============================================================================
+
+/// Fixed-point Q16.16 unit constant (`1.0 == 65536`).
+pub const Q16_ONE: i64 = 1 << 16;
+
+/// Quarter-wave exact Q16.16 sine lookup table for integer degrees `0..=90`.
+const SIN_DEG_Q16: [i64; 91] = [
+        0,  1144,  2287,  3430,  4572,  5712,  6850,  7987,  9121, 10252,
+    11380, 12505, 13626, 14742, 15855, 16962, 18064, 19161, 20252, 21336,
+    22415, 23486, 24550, 25607, 26656, 27697, 28729, 29753, 30767, 31772,
+    32768, 33754, 34729, 35693, 36647, 37590, 38521, 39441, 40348, 41243,
+    42126, 42995, 43852, 44695, 45525, 46341, 47143, 47930, 48703, 49461,
+    50203, 50931, 51643, 52339, 53020, 53684, 54332, 54963, 55578, 56175,
+    56756, 57319, 57865, 58393, 58903, 59396, 59870, 60326, 60764, 61183,
+    61584, 61966, 62328, 62672, 62997, 63303, 63589, 63856, 64104, 64332,
+    64540, 64729, 64898, 65048, 65177, 65287, 65376, 65446, 65496, 65526,
+    65536,
+];
+
+/// Converts a signed integer to Q16.16 fixed-point representation.
+#[inline]
+pub const fn q16_from_int(n: i64) -> i64 {
+    n.saturating_mul(Q16_ONE)
+}
+
+/// Rounds a Q16.16 value to the nearest signed integer.
+#[inline]
+#[allow(dead_code)]
+pub const fn q16_to_int_rounded(v: i64) -> i64 {
+    if v >= 0 {
+        (v.saturating_add(Q16_ONE / 2)) >> 16
+    } else {
+        -(((-v).saturating_add(Q16_ONE / 2)) >> 16)
+    }
+}
+
+/// Pure-integer absolute value in Q16.16.
+#[inline]
+pub const fn q16_abs(v: i64) -> i64 {
+    if v < 0 { v.saturating_neg() } else { v }
+}
+
+#[inline]
+fn q16_mul(a: i64, b: i64) -> Result<i64, &'static str> {
+    let prod = (a as i128) * (b as i128);
+    i64::try_from(prod >> 16).map_err(|_| "q16_overflow")
+}
+
+#[inline]
+fn q16_div(a: i64, b: i64) -> Result<i64, &'static str> {
+    if b == 0 {
+        return Err("div_by_zero");
+    }
+    let num = (a as i128) << 16;
+    i64::try_from(num / (b as i128)).map_err(|_| "q16_overflow")
+}
+
+fn isqrt_u128(n: u128) -> u128 {
+    if n < 2 {
+        return n;
+    }
+    let mut x = n;
+    let mut y = (x + 1) >> 1;
+    while y < x {
+        x = y;
+        y = (x + n / x) >> 1;
+    }
+    x
+}
+
+/// Computes `sqrt(v)` in pure-integer Q16.16 (`Err` for negative inputs).
+pub fn q16_sqrt(v: i64) -> Result<i64, &'static str> {
+    if v < 0 {
+        return Err("negative_sqrt");
+    }
+    let scaled = (v as u128) << 16;
+    let root = isqrt_u128(scaled);
+    i64::try_from(root).map_err(|_| "q16_overflow")
+}
+
+/// Computes `sin(deg)` in pure-integer Q16.16 using the 91-entry quarter-wave LUT with interpolation.
+pub fn q16_sin_deg(deg_q16: i64) -> i64 {
+    let period = 360 * Q16_ONE;
+    let mut norm = deg_q16.rem_euclid(period);
+    let mut sign = 1i64;
+    if norm >= 180 * Q16_ONE {
+        norm -= 180 * Q16_ONE;
+        sign = -1;
+    }
+    if norm > 90 * Q16_ONE {
+        norm = 180 * Q16_ONE - norm;
+    }
+    let idx = (norm >> 16).clamp(0, 90) as usize;
+    let frac = norm & 0xFFFF;
+    let v0 = SIN_DEG_Q16[idx];
+    let val = if idx < 90 && frac != 0 {
+        let v1 = SIN_DEG_Q16[idx + 1];
+        v0 + (((v1 - v0) * frac) >> 16)
+    } else {
+        v0
+    };
+    val * sign
+}
+
+/// Computes `cos(deg)` in pure-integer Q16.16 via phase shift `sin(deg + 90)`.
+#[inline]
+pub fn q16_cos_deg(deg_q16: i64) -> i64 {
+    q16_sin_deg(deg_q16.saturating_add(90 * Q16_ONE))
+}
+
+/// Computes `base ^ exp` in Q16.16 (exact exponentiation by squaring for integer exponents).
+pub fn q16_pow(base: i64, exp: i64) -> Result<i64, &'static str> {
+    if exp == 0 {
+        return Ok(Q16_ONE);
+    }
+    let int_exp = exp >> 16;
+    if (exp & 0xFFFF) != 0 {
+        return Err("non_integer_exponent");
+    }
+    let neg = int_exp < 0;
+    let mut e = int_exp.unsigned_abs();
+    if e > 64 {
+        return Err("exponent_too_large");
+    }
+    let mut result = Q16_ONE;
+    let mut factor = base;
+    while e > 0 {
+        if (e & 1) == 1 {
+            result = q16_mul(result, factor)?;
+        }
+        e >>= 1;
+        if e > 0 {
+            factor = q16_mul(factor, factor)?;
+        }
+    }
+    if neg {
+        q16_div(Q16_ONE, result)
+    } else {
+        Ok(result)
+    }
+}
+
+/// Formats a Q16.16 value cleanly (e.g. `54 * Q16_ONE` -> `"54"`, `32768` -> `"0.5"`).
+pub fn q16_format(v: i64) -> String {
+    let neg = v < 0;
+    let mag = (v as i128).unsigned_abs();
+    let whole = mag >> 16;
+    let frac_bits = mag & 0xFFFF;
+    let frac_4 = ((frac_bits * 10_000) + 32_768) >> 16;
+    let (adj_whole, adj_frac) = if frac_4 >= 10_000 {
+        (whole + 1, 0u128)
+    } else {
+        (whole, frac_4)
+    };
+    if adj_frac == 0 {
+        if neg && adj_whole != 0 {
+            format!("-{}", adj_whole)
+        } else {
+            format!("{}", adj_whole)
+        }
+    } else {
+        let mut frac_s = format!("{:04}", adj_frac);
+        while frac_s.ends_with('0') {
+            frac_s.pop();
+        }
+        if neg {
+            format!("-{}.{}", adj_whole, frac_s)
+        } else {
+            format!("{}.{}", adj_whole, frac_s)
+        }
+    }
+}
+
+fn parse_q16_literal(s: &str) -> Result<i64, &'static str> {
+    let t = s.trim();
+    if t.is_empty() {
+        return Err("empty_number");
+    }
+    let bytes = t.as_bytes();
+    let mut i = 0usize;
+    let mut whole: i128 = 0;
+    let mut saw_digit = false;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        saw_digit = true;
+        whole = whole
+            .checked_mul(10)
+            .and_then(|v| v.checked_add((bytes[i] - b'0') as i128))
+            .ok_or("q16_overflow")?;
+        i += 1;
+    }
+    let mut frac_num: i128 = 0;
+    let mut frac_den: i128 = 1;
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            saw_digit = true;
+            if frac_den < 1_000_000 {
+                frac_num = frac_num * 10 + (bytes[i] - b'0') as i128;
+                frac_den *= 10;
+            }
+            i += 1;
+        }
+    }
+    if i != bytes.len() || !saw_digit {
+        return Err("invalid_number");
+    }
+    let scaled = whole
+        .checked_mul(Q16_ONE as i128)
+        .and_then(|v| v.checked_add((frac_num * (Q16_ONE as i128) + (frac_den / 2)) / frac_den))
+        .ok_or("q16_overflow")?;
+    i64::try_from(scaled).map_err(|_| "q16_overflow")
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MathTok {
+    Num(i64),
+    Ident(String),
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Caret,
+    LParen,
+    RParen,
+}
+
+fn tokenize_math_expr(expr: &str) -> Result<Vec<MathTok>, &'static str> {
+    let b = expr.as_bytes();
+    let mut i = 0usize;
+    let mut out = Vec::new();
+    while i < b.len() {
+        let c = b[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_digit() || (c == b'.' && i + 1 < b.len() && b[i + 1].is_ascii_digit()) {
+            let start = i;
+            let mut dot = false;
+            while i < b.len() {
+                if b[i].is_ascii_digit() {
+                    i += 1;
+                } else if b[i] == b'.' && !dot {
+                    dot = true;
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            out.push(MathTok::Num(parse_q16_literal(&expr[start..i])?));
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == b'_' {
+            let start = i;
+            i += 1;
+            while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            out.push(MathTok::Ident(String::from(&expr[start..i])));
+            continue;
+        }
+        match c {
+            b'+' => out.push(MathTok::Plus),
+            b'-' => out.push(MathTok::Minus),
+            b'*' => out.push(MathTok::Star),
+            b'/' => out.push(MathTok::Slash),
+            b'^' => out.push(MathTok::Caret),
+            b'(' => out.push(MathTok::LParen),
+            b')' => out.push(MathTok::RParen),
+            _ => return Err("unexpected_token"),
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
+struct MathParser<'a> {
+    toks: &'a [MathTok],
+    pos: usize,
+    vars: &'a BTreeMap<String, i64>,
+}
+
+impl<'a> MathParser<'a> {
+    fn peek(&self) -> Option<&MathTok> {
+        self.toks.get(self.pos)
+    }
+
+    fn parse_add_sub(&mut self) -> Result<i64, &'static str> {
+        let mut lhs = self.parse_mul_div()?;
+        loop {
+            match self.peek() {
+                Some(MathTok::Plus) => {
+                    self.pos += 1;
+                    lhs = lhs.checked_add(self.parse_mul_div()?).ok_or("q16_overflow")?;
+                }
+                Some(MathTok::Minus) => {
+                    self.pos += 1;
+                    lhs = lhs.checked_sub(self.parse_mul_div()?).ok_or("q16_overflow")?;
+                }
+                _ => break,
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_mul_div(&mut self) -> Result<i64, &'static str> {
+        let mut lhs = self.parse_unary()?;
+        loop {
+            match self.peek() {
+                Some(MathTok::Star) => {
+                    self.pos += 1;
+                    lhs = q16_mul(lhs, self.parse_unary()?)?;
+                }
+                Some(MathTok::Slash) => {
+                    self.pos += 1;
+                    lhs = q16_div(lhs, self.parse_unary()?)?;
+                }
+                _ => break,
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_unary(&mut self) -> Result<i64, &'static str> {
+        match self.peek() {
+            Some(MathTok::Plus) => {
+                self.pos += 1;
+                self.parse_unary()
+            }
+            Some(MathTok::Minus) => {
+                self.pos += 1;
+                let v = self.parse_unary()?;
+                v.checked_neg().ok_or("q16_overflow")
+            }
+            _ => self.parse_pow(),
+        }
+    }
+
+    fn parse_pow(&mut self) -> Result<i64, &'static str> {
+        let base = self.parse_primary()?;
+        if matches!(self.peek(), Some(MathTok::Caret)) {
+            self.pos += 1;
+            let exp = self.parse_unary()?;
+            q16_pow(base, exp)
+        } else {
+            Ok(base)
+        }
+    }
+
+    fn parse_primary(&mut self) -> Result<i64, &'static str> {
+        match self.peek().cloned() {
+            Some(MathTok::Num(n)) => {
+                self.pos += 1;
+                Ok(n)
+            }
+            Some(MathTok::LParen) => {
+                self.pos += 1;
+                let v = self.parse_add_sub()?;
+                if !matches!(self.peek(), Some(MathTok::RParen)) {
+                    return Err("missing_rparen");
+                }
+                self.pos += 1;
+                Ok(v)
+            }
+            Some(MathTok::Ident(name)) => {
+                self.pos += 1;
+                if matches!(self.peek(), Some(MathTok::LParen)) {
+                    self.pos += 1;
+                    let arg = self.parse_add_sub()?;
+                    if !matches!(self.peek(), Some(MathTok::RParen)) {
+                        return Err("missing_rparen");
+                    }
+                    self.pos += 1;
+                    match name.to_ascii_lowercase().as_str() {
+                        "sqrt" => q16_sqrt(arg),
+                        "sin_deg" | "sin" => Ok(q16_sin_deg(arg)),
+                        "cos_deg" | "cos" => Ok(q16_cos_deg(arg)),
+                        "abs" => Ok(q16_abs(arg)),
+                        _ => Err("unknown_function"),
+                    }
+                } else {
+                    self.vars.get(&name).copied().ok_or("unknown_var")
+                }
+            }
+            _ => Err("unexpected_token"),
+        }
+    }
+}
+
+/// Evaluated line record inside an iPadOS 18-style Math Notes document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MathNoteLine {
+    pub raw: String,
+    pub assigned_var: Option<String>,
+    pub result_q16: Option<i64>,
+    pub formatted_result: Option<String>,
+    pub error: Option<&'static str>,
+}
+
+/// Pure-integer Q16.16 algebraic Math Notes engine with variable state & 2D curve plotting.
+#[derive(Clone, Debug, Default)]
+pub struct MathNotesEngine {
+    vars: BTreeMap<String, i64>,
+    pub lines: Vec<MathNoteLine>,
+}
+
+fn is_valid_var_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+impl MathNotesEngine {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get_var(&self, name: &str) -> Option<i64> {
+        self.vars.get(name).copied()
+    }
+
+    #[allow(dead_code)]
+    pub fn set_var(&mut self, name: &str, value_q16: i64) {
+        self.vars.insert(String::from(name), value_q16);
+    }
+
+    /// Evaluates a pure algebraic expression string against the current variable table.
+    pub fn eval_expr(&self, expr: &str) -> Result<i64, &'static str> {
+        let toks = tokenize_math_expr(expr)?;
+        if toks.is_empty() {
+            return Err("empty_expr");
+        }
+        let mut p = MathParser {
+            toks: &toks,
+            pos: 0,
+            vars: &self.vars,
+        };
+        let val = p.parse_add_sub()?;
+        if p.pos != toks.len() {
+            return Err("trailing_tokens");
+        }
+        Ok(val)
+    }
+
+    /// Evaluates a single Math Notes line (`x = 12`, `3*x + 18 =`, or plain expression).
+    pub fn eval_line(&mut self, line: &str) -> MathNoteLine {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            let rec = MathNoteLine {
+                raw: String::from(line),
+                assigned_var: None,
+                result_q16: None,
+                formatted_result: None,
+                error: None,
+            };
+            self.lines.push(rec.clone());
+            return rec;
+        }
+        let expr_body = trimmed.strip_suffix('=').map(str::trim).unwrap_or(trimmed);
+        if let Some((lhs, rhs)) = expr_body.split_once('=') {
+            let var_name = lhs.trim();
+            if is_valid_var_name(var_name) {
+                match self.eval_expr(rhs) {
+                    Ok(v) => {
+                        self.vars.insert(String::from(var_name), v);
+                        let rec = MathNoteLine {
+                            raw: String::from(line),
+                            assigned_var: Some(String::from(var_name)),
+                            result_q16: Some(v),
+                            formatted_result: Some(q16_format(v)),
+                            error: None,
+                        };
+                        self.lines.push(rec.clone());
+                        return rec;
+                    }
+                    Err(e) => {
+                        let rec = MathNoteLine {
+                            raw: String::from(line),
+                            assigned_var: Some(String::from(var_name)),
+                            result_q16: None,
+                            formatted_result: None,
+                            error: Some(e),
+                        };
+                        self.lines.push(rec.clone());
+                        return rec;
+                    }
+                }
+            }
+        }
+        match self.eval_expr(expr_body) {
+            Ok(v) => {
+                let rec = MathNoteLine {
+                    raw: String::from(line),
+                    assigned_var: None,
+                    result_q16: Some(v),
+                    formatted_result: Some(q16_format(v)),
+                    error: None,
+                };
+                self.lines.push(rec.clone());
+                rec
+            }
+            Err(e) => {
+                let rec = MathNoteLine {
+                    raw: String::from(line),
+                    assigned_var: None,
+                    result_q16: None,
+                    formatted_result: None,
+                    error: Some(e),
+                };
+                self.lines.push(rec.clone());
+                rec
+            }
+        }
+    }
+
+    /// Evaluates a multi-line Math Notes document from scratch.
+    pub fn eval_document(&mut self, text: &str) -> &[MathNoteLine] {
+        self.vars.clear();
+        self.lines.clear();
+        for line in text.lines() {
+            let _ = self.eval_line(line);
+        }
+        &self.lines
+    }
+
+    /// Samples a 2D curve `y = expr(x)` over `[x_min_q16, x_max_q16]` without mutating `self.vars`.
+    pub fn sample_function_curve(
+        &self,
+        expr: &str,
+        x_min_q16: i64,
+        x_max_q16: i64,
+        samples: usize,
+    ) -> Vec<(i64, Option<i64>)> {
+        let count = samples.max(2);
+        let rhs = expr
+            .trim()
+            .strip_prefix("y=")
+            .or_else(|| expr.trim().strip_prefix("y ="))
+            .unwrap_or(expr.trim());
+        let toks = match tokenize_math_expr(rhs) {
+            Ok(t) if !t.is_empty() => t,
+            _ => return Vec::new(),
+        };
+        let mut scope = self.vars.clone();
+        let mut pts = Vec::with_capacity(count);
+        let span = (x_max_q16 as i128) - (x_min_q16 as i128);
+        for i in 0..count {
+            let x = (x_min_q16 as i128 + (span * i as i128) / ((count - 1) as i128)) as i64;
+            scope.insert(String::from("x"), x);
+            let mut p = MathParser {
+                toks: &toks,
+                pos: 0,
+                vars: &scope,
+            };
+            let y = if let Ok(v) = p.parse_add_sub() {
+                if p.pos == toks.len() { Some(v) } else { None }
+            } else {
+                None
+            };
+            pts.push((x, y));
+        }
+        pts
+    }
+
+    /// Renders Math Notes lines with amber handwritten-style results and an optional 2D plot.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_math_notes_panel(
+        &self,
+        fb: &mut crate::gfx::fb::Framebuffer,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        plot_expr: Option<&str>,
+        x_min_q16: i64,
+        x_max_q16: i64,
+        pal: crate::gfx::color::ThemePalette,
+    ) {
+        use crate::gfx::color::Color;
+        if w < 180 || h < 120 {
+            return;
+        }
+        let amber = Color::rgb(0xF5, 0x9E, 0x0B);
+        let is_light = pal.win_bg.r > 180;
+        let paper = if is_light {
+            Color::rgb(255, 253, 245)
+        } else {
+            Color::rgb(24, 26, 34)
+        };
+        fb.fill_rounded_rect_alpha(x, y, w, h, 10, paper, 245);
+        fb.draw_rounded_rect_outline_alpha(x, y, w, h, 10, pal.win_border, 190);
+
+        let lines_h = if plot_expr.is_some() { h / 2 } else { h };
+        let mut ly = y + 12;
+        for row in &self.lines {
+            if ly + 18 > y + lines_h {
+                break;
+            }
+            let raw_w = (row.raw.len() * 8).min(w.saturating_sub(80));
+            fb.draw_str_clipped(x + 12, ly, raw_w + 4, &row.raw, pal.text_primary, None);
+            if let Some(ref res) = row.formatted_result {
+                let badge = if row.raw.trim_end().ends_with('=') {
+                    format!(" {}", res)
+                } else {
+                    format!(" = {}", res)
+                };
+                fb.draw_str_clipped(
+                    x + 16 + raw_w,
+                    ly,
+                    w.saturating_sub(raw_w + 28),
+                    &badge,
+                    amber,
+                    None,
+                );
+            }
+            ly += 20;
+        }
+
+        if let Some(expr) = plot_expr {
+            let py = y + lines_h + 6;
+            let ph = (y + h).saturating_sub(py + 10);
+            let px = x + 12;
+            let pw = w.saturating_sub(24);
+            if pw >= 80 && ph >= 48 {
+                let grid_bg = if is_light {
+                    Color::rgb(244, 242, 234)
+                } else {
+                    Color::rgb(16, 18, 26)
+                };
+                fb.fill_rounded_rect_alpha(px, py, pw, ph, 6, grid_bg, 235);
+                let pts = self.sample_function_curve(expr, x_min_q16, x_max_q16, 48);
+                let mut y_min = i64::MAX;
+                let mut y_max = i64::MIN;
+                for &(_, oy) in &pts {
+                    if let Some(yv) = oy {
+                        y_min = y_min.min(yv);
+                        y_max = y_max.max(yv);
+                    }
+                }
+                if y_min <= y_max {
+                    if y_min == y_max {
+                        y_min = y_min.saturating_sub(Q16_ONE);
+                        y_max = y_max.saturating_add(Q16_ONE);
+                    }
+                    let y_span = ((y_max as i128) - (y_min as i128)).max(1);
+                    let axis_col = Color::rgb(100, 116, 139);
+                    if y_min <= 0 && y_max >= 0 {
+                        let zy = py + ph - 4 - (((0i128 - y_min as i128) * (ph as i128 - 8)) / y_span) as usize;
+                        fb.draw_hline(px + 4, zy, pw.saturating_sub(8), axis_col);
+                    }
+                    let mut prev: Option<(i64, i64)> = None;
+                    for (idx, &(_, oy)) in pts.iter().enumerate() {
+                        if let Some(yv) = oy {
+                            let sx = (px + 4 + (idx * pw.saturating_sub(8)) / pts.len().saturating_sub(1).max(1)) as i64;
+                            let sy = (py + ph - 4 - (((yv as i128 - y_min as i128) * (ph as i128 - 8)) / y_span) as usize) as i64;
+                            if let Some((lx, ly0)) = prev {
+                                fb.draw_line_aa(lx, ly0, sx, sy, 14, amber, 245);
+                            }
+                            prev = Some((sx, sy));
+                        } else {
+                            prev = None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Chart rendering modes for WMOS Numbers spreadsheets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum NumbersChartKind {
+    Bar,
+    Line,
+}
+
+fn parse_csv_line(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    let _ = chars.next();
+                    cur.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        } else if ch == ',' {
+            fields.push(cur);
+            cur = String::new();
+        } else {
+            cur.push(ch);
+        }
+    }
+    fields.push(cur);
+    fields
+}
+
+fn escape_csv_field(s: &str) -> String {
+    if s.contains(',') || s.contains('"') || s.contains('\n') {
+        let mut out = String::from("\"");
+        for ch in s.chars() {
+            if ch == '"' {
+                out.push('"');
+            }
+            out.push(ch);
+        }
+        out.push('"');
+        out
+    } else {
+        String::from(s)
+    }
+}
+
+impl Spreadsheet {
+    /// Imports CSV text starting at `A1`, returning the number of populated cells.
+    pub fn import_csv(&mut self, csv: &str) -> usize {
+        let mut count = 0usize;
+        for (row_idx, raw_line) in csv.lines().enumerate() {
+            let line = raw_line.trim_end_matches('\r');
+            if line.is_empty() {
+                continue;
+            }
+            let row = (row_idx + 1) as u16;
+            if row > SHEET_MAX_ROW {
+                break;
+            }
+            for (col_idx, field) in parse_csv_line(line).into_iter().enumerate() {
+                let col = col_idx as u8;
+                if col > SHEET_MAX_COL {
+                    break;
+                }
+                let trimmed = field.trim();
+                if !trimmed.is_empty() {
+                    if let Some(coord) = CellCoord::new(col, row) {
+                        self.set_cell(coord, trimmed);
+                        count += 1;
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    /// Exports rows `1..=max_row` and columns `0..=max_col` as CSV text (raw content or formulas).
+    pub fn export_csv(&self, max_col: u8, max_row: u16) -> String {
+        let cols = max_col.min(SHEET_MAX_COL);
+        let rows = max_row.clamp(SHEET_MIN_ROW, SHEET_MAX_ROW);
+        let mut out = String::new();
+        for r in 1..=rows {
+            for c in 0..=cols {
+                if c > 0 {
+                    out.push(',');
+                }
+                if let Some(coord) = CellCoord::new(c, r) {
+                    if let Some(raw) = self.raw_cell(coord) {
+                        out.push_str(&escape_csv_field(raw));
+                    }
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Extracts evaluated numeric series `(A1_label, value_x100)` across a rectangular range.
+    pub fn extract_series_x100(&self, start_a1: &str, end_a1: &str) -> Vec<(String, i64)> {
+        let (Some(s), Some(e)) = (CellCoord::parse(start_a1), CellCoord::parse(end_a1)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for c in s.col.min(e.col)..=s.col.max(e.col) {
+            for r in s.row.min(e.row)..=s.row.max(e.row) {
+                if let Some(coord) = CellCoord::new(c, r) {
+                    if let Ok(val) = self.eval_cell(coord) {
+                        out.push((coord.to_a1(), val));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Renders a pure-integer Bar or Line chart for range `start_a1:end_a1`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_numbers_chart(
+        &self,
+        fb: &mut crate::gfx::fb::Framebuffer,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        start_a1: &str,
+        end_a1: &str,
+        kind: NumbersChartKind,
+        title: &str,
+        pal: crate::gfx::color::ThemePalette,
+    ) {
+        use crate::gfx::color::Color;
+        if w < 140 || h < 90 {
+            return;
+        }
+        let series = self.extract_series_x100(start_a1, end_a1);
+        fb.fill_rounded_rect_alpha(x, y, w, h, 10, pal.surface_alt, 235);
+        fb.draw_rounded_rect_outline_alpha(x, y, w, h, 10, pal.win_border, 180);
+        fb.draw_str_clipped(x + 12, y + 8, w.saturating_sub(24), title, pal.text_primary, None);
+
+        let plot_x = x + 14;
+        let plot_y = y + 30;
+        let plot_w = w.saturating_sub(28);
+        let plot_h = h.saturating_sub(50);
+        if series.is_empty() || plot_w < 40 || plot_h < 32 {
+            return;
+        }
+
+        let max_v = series.iter().map(|&(_, v)| v).max().unwrap_or(100).max(1);
+        let min_v = series.iter().map(|&(_, v)| v).min().unwrap_or(0).min(0);
+        let span = ((max_v as i128) - (min_v as i128)).max(1);
+        let base_y = plot_y + plot_h;
+        fb.draw_hline(plot_x, base_y, plot_w, pal.text_muted);
+
+        let n = series.len();
+        let slot_w = (plot_w / n).max(8);
+        let bar_color = Color::rgb(0x0A, 0x84, 0xFF);
+        let mut prev_pt: Option<(i64, i64)> = None;
+
+        for (i, (label, val)) in series.iter().enumerate() {
+            let norm_h = (((*val as i128 - min_v as i128) * (plot_h as i128)) / span).max(2) as usize;
+            let cx = plot_x + i * slot_w + slot_w / 2;
+            let top_y = base_y.saturating_sub(norm_h);
+            match kind {
+                NumbersChartKind::Bar => {
+                    let bw = (slot_w * 65 / 100).max(4);
+                    let bx = cx.saturating_sub(bw / 2);
+                    fb.fill_rounded_rect_alpha(bx, top_y, bw, norm_h, 3, bar_color, 230);
+                }
+                NumbersChartKind::Line => {
+                    let cur = (cx as i64, top_y as i64);
+                    if let Some((lx, ly)) = prev_pt {
+                        fb.draw_line_aa(lx, ly, cur.0, cur.1, 14, bar_color, 245);
+                    }
+                    fb.draw_circle_aa_alpha((cur.0 as isize) * 2, (cur.1 as isize) * 2, 6, Color::rgb(0x30, 0xD1, 0x58), 255);
+                    prev_pt = Some(cur);
+                }
+            }
+            fb.draw_str_centered(plot_x + i * slot_w, base_y + 4, slot_w, label, pal.text_muted, None);
+        }
+    }
+}
+
+/// Comprehensive v92.0.0 selftest covering Reminders/Calendar sync, Clock Pro,
+/// Shortcuts Studio, Math Notes Q16.16 solver, Numbers formulas/CSV/charts,
+/// Keynote & PDF annotator roundtrip, Time Machine timeline, and Freeform board.
+pub fn apple_apps_math_tm_v92_selftest() -> bool {
+    use crate::boot_info::FramebufferInfo;
+    use crate::fs::snapshot::TimeMachineStore;
+    use crate::gfx::apple_suite::TimeMachineTimelineView;
+    use crate::gfx::calendar::{
+        delete_reminder_by_id, list_reminders, ClockProSuite, PomodoroPhase, RemindersBoard,
+        CAT_WORK,
+    };
+    use crate::gfx::color::Theme;
+    use crate::gfx::fb::Framebuffer;
+    use crate::gfx::productivity::{
+        FreeformBoard, KeynoteDeck, KeynoteSlide, PdfAnnotator, PdfDocument, PdfHighlightColor,
+        SlideTheme,
+    };
+    use crate::gfx::shortcuts::{BlockRunStatus, ShortcutWorkflow};
+
+    let pal = Theme::Dark.palette();
+    let fb_w = 320usize;
+    let fb_h = 200usize;
+    let mut vram = vec![0u32; fb_w * fb_h];
+    let info = FramebufferInfo {
+        addr: vram.as_mut_ptr() as *mut u8,
+        width: fb_w,
+        height: fb_h,
+        pitch: fb_w * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+    let mut fb = Framebuffer::new(info);
+    let bg_black = crate::gfx::color::Color::rgb(0, 0, 0);
+
+    // 1. Reminders Pro + Bidirectional Calendar Sync
+    let mut board = RemindersBoard::new();
+    let r_id = board.add_item("v92 Sync Probe", 2026, 6, 15, Some(10 * 60), 2, true, CAT_WORK);
+    let Some(sub_id) = board.add_subtask(r_id, "Check sync") else {
+        return false;
+    };
+    if board.toggle_subtask(r_id, sub_id) != Some(true) {
+        return false;
+    }
+    let counts = board.kanban_counts(2026, 6, 15);
+    if counts.today != 1 || counts.scheduled != 1 || counts.all != 1 || counts.flagged != 1 {
+        return false;
+    }
+    let cal_before = list_reminders().len();
+    let Some(linked_ev_id) = board.sync_item_to_calendar(r_id) else {
+        return false;
+    };
+    let cal_after = list_reminders();
+    let sync_ok = cal_after.len() == cal_before + 1
+        && cal_after.iter().any(|e| e.id == linked_ev_id && e.title == "v92 Sync Probe");
+    let toggled_ok = board.toggle_done(r_id) == Some(true)
+        && list_reminders().iter().any(|e| e.id == linked_ev_id && e.done);
+    let _ = delete_reminder_by_id(linked_ev_id);
+    if !sync_ok || !toggled_ok {
+        return false;
+    }
+    fb.clear(bg_black);
+    board.draw_kanban_bento(&mut fb, 0, 0, fb_w, fb_h, (2026, 6, 15), pal);
+
+    // 2. Clock Pro: Alarm trigger/snooze, Stopwatch ms+lap, Pomodoro phase transitions
+    let mut clock = ClockProSuite::new();
+    let aid = clock.add_alarm(8, 30, "Test Alarm", true);
+    if !clock.poll_alarms(8, 30, 1).contains(&aid) {
+        return false;
+    }
+    if let Some(a) = clock.alarms.iter_mut().find(|a| a.id == aid) {
+        a.snooze(8, 30, 5);
+        if a.check_trigger(8, 32, 1) || !a.check_trigger(8, 35, 1) {
+            return false;
+        }
+    }
+    clock.stopwatch.start();
+    clock.stopwatch.advance_ms(1250);
+    let l1 = clock.stopwatch.lap();
+    clock.stopwatch.advance_ms(750);
+    let l2 = clock.stopwatch.lap();
+    if l1.1 != 1250 || l2.1 != 2000 || l2.2 != 750 {
+        return false;
+    }
+    clock.pomodoro.start();
+    if !clock.pomodoro.advance_secs(25 * 60) || clock.pomodoro.phase != PomodoroPhase::ShortBreak {
+        return false;
+    }
+    if !clock.pomodoro.advance_secs(5 * 60) || clock.pomodoro.phase != PomodoroPhase::Focus {
+        return false;
+    }
+    fb.clear(bg_black);
+    crate::gfx::calendar::draw_clock_pro_panel(&mut fb, 0, 0, fb_w, fb_h, &clock, 12, 30, 45, pal);
+
+    // 3. Visual Shortcuts Studio chained execution
+    let mut wf = ShortcutWorkflow::default_note_summary_flow();
+    if wf.blocks.len() != 4 {
+        return false;
+    }
+    let traces_ok = {
+        let traces = wf.execute_with_input("Alpha beta\nGamma delta");
+        traces.len() == 4 && traces.iter().all(|t| t.status == BlockRunStatus::Ok)
+    };
+    if !wf.last_run_ok || !traces_ok || wf.last_notification.is_none() {
+        return false;
+    }
+    fb.clear(bg_black);
+    wf.draw_workflow_studio(&mut fb, 0, 0, fb_w, fb_h, pal);
+
+    // 4. Math Notes Q16.16 solver + curve plotter
+    let mut math = MathNotesEngine::new();
+    math.eval_document("x = 12\n3*x + 18 =\nsqrt(144) =\nsin_deg(90) =\ncos_deg(0) =\nabs(-7) =");
+    if math.get_var("x") != Some(q16_from_int(12)) {
+        return false;
+    }
+    let line1 = math.lines.get(1);
+    let line2 = math.lines.get(2);
+    let line3 = math.lines.get(3);
+    let line4 = math.lines.get(4);
+    let line5 = math.lines.get(5);
+    if line1.and_then(|l| l.formatted_result.as_deref()) != Some("54")
+        || line2.and_then(|l| l.formatted_result.as_deref()) != Some("12")
+        || line3.and_then(|l| l.formatted_result.as_deref()) != Some("1")
+        || line4.and_then(|l| l.formatted_result.as_deref()) != Some("1")
+        || line5.and_then(|l| l.formatted_result.as_deref()) != Some("7")
+    {
+        return false;
+    }
+    let curve = math.sample_function_curve("y = sin_deg(x*4)", 0, q16_from_int(90), 16);
+    if curve.len() != 16 || curve.iter().any(|&(_, y)| y.is_none()) {
+        return false;
+    }
+    fb.clear(bg_black);
+    math.draw_math_notes_panel(
+        &mut fb,
+        0,
+        0,
+        fb_w,
+        fb_h,
+        Some("y = sin_deg(x*4)"),
+        0,
+        q16_from_int(90),
+        pal,
+    );
+
+    // 5. Numbers formulas (SUM/AVG/MIN/MAX/IF) + CSV roundtrip + chart render
+    let mut sheet = Spreadsheet::new();
+    let imported = sheet.import_csv("10\n20\n30\n40\n50\n60\n70\n80\n");
+    if imported != 8 {
+        return false;
+    }
+    let _ = sheet.set_a1("B1", "=SUM(A1:A8)");
+    let _ = sheet.set_a1("B2", "=AVG(A1:A8)");
+    let _ = sheet.set_a1("B3", "=MIN(A1:A8)");
+    let _ = sheet.set_a1("B4", "=MAX(A1:A8)");
+    let _ = sheet.set_a1("B5", "=IF(B1>300, 1, 0)");
+    if sheet.eval_a1("B1") != Ok(36_000)
+        || sheet.eval_a1("B2") != Ok(4_500)
+        || sheet.eval_a1("B3") != Ok(1_000)
+        || sheet.eval_a1("B4") != Ok(8_000)
+        || sheet.eval_a1("B5") != Ok(100)
+    {
+        return false;
+    }
+    let exported = sheet.export_csv(1, 8);
+    let mut roundtrip = Spreadsheet::new();
+    if roundtrip.import_csv(&exported) == 0 || roundtrip.eval_a1("B1") != Ok(36_000) {
+        return false;
+    }
+    fb.clear(bg_black);
+    sheet.draw_numbers_chart(
+        &mut fb,
+        0,
+        0,
+        fb_w,
+        fb_h,
+        "A1",
+        "A8",
+        NumbersChartKind::Bar,
+        "Sales",
+        pal,
+    );
+
+    // 6. Keynote deck navigation & PDF highlight/signature persistence roundtrip
+    let mut deck = KeynoteDeck::new("WMOS v92 Keynote");
+    deck.add_slide(KeynoteSlide::new("Intro", "Pure Integer OS", SlideTheme::KeynoteMidnight));
+    deck.add_slide(KeynoteSlide::new("Architecture", "Zero Float", SlideTheme::AuroraGlass));
+    if !deck.next_slide() || deck.current_index != 1 || !deck.prev_slide() || deck.current_index != 0 {
+        return false;
+    }
+    if !deck.toggle_presenter_fullscreen() {
+        return false;
+    }
+    fb.clear(bg_black);
+    deck.draw_slide_stage(&mut fb, 0, 0, fb_w, fb_h, pal);
+
+    let mut pdf_doc = PdfDocument::new("Spec", "WMOS");
+    pdf_doc.add_a4_page(vec![String::from("WMOS v92 Spec")]);
+    pdf_doc.add_a4_page(vec![String::from("Page 2 Details")]);
+    let mut annot = PdfAnnotator::from_document(&pdf_doc);
+    annot.add_highlight(0, 0, 0, 4, PdfHighlightColor::Yellow);
+    annot.add_highlight(0, 0, 5, 8, PdfHighlightColor::Green);
+    annot.add_highlight(1, 0, 0, 6, PdfHighlightColor::Pink);
+    annot.add_signature_stroke(0, vec![(10, 120), (30, 110), (50, 125)], 0x1D4E_D8);
+    let ser = annot.serialize_annotations();
+    let mut annot2 = PdfAnnotator::from_document(&pdf_doc);
+    if annot2.deserialize_annotations(&ser) != Ok(4)
+        || annot2.highlights != annot.highlights
+        || annot2.signatures != annot.signatures
+        || annot2.thumbnails().len() != 2
+    {
+        return false;
+    }
+    fb.clear(bg_black);
+    annot.draw_annotator_view(&mut fb, 0, 0, fb_w, fb_h, 0, pal);
+
+    // 7. Time Machine starfield timeline & single-file restore
+    let mut store = TimeMachineStore::new();
+    let s1 = store.create_snapshot("h-01", &[("/note.txt", b"v1")], 1_700_000_000);
+    let _s2 = store.create_snapshot("h-02", &[("/note.txt", b"v2"), ("/new.txt", b"hi")], 1_700_003_600);
+    let mut tm = TimeMachineTimelineView::new();
+    tm.sync_from_store(&store);
+    if tm.snapshots.len() != 2 || !tm.step_older() {
+        return false;
+    }
+    let Some(sel) = tm.selected() else {
+        return false;
+    };
+    if sel.id != s1 || !tm.request_restore_file(s1, "/note.txt") {
+        return false;
+    }
+    let Some((rid, rpath, rdata)) = tm.execute_restore_from_store(&store) else {
+        return false;
+    };
+    if rid != s1 || rpath != "/note.txt" || rdata.as_slice() != b"v1" {
+        return false;
+    }
+    fb.clear(bg_black);
+    tm.draw_starfield_timeline(&mut fb, 0, 0, fb_w, fb_h, pal);
+
+    // 8. Freeform infinite board pan/zoom/hit-test
+    let mut ff = FreeformBoard::new();
+    let sticky_id = ff.add_sticky(40, 40, 120, 80, 0xFE_F08A, "Idea");
+    let _rect_id = ff.add_rect(220, 40, 80, 60, 0x3B_82F6, "Box");
+    let _arrow_id = ff.add_arrow(160, 80, 220, 70, 0xF5_9E0B);
+    if ff.hit_test(60, 60, 0, 0) != Some(sticky_id) {
+        return false;
+    }
+    ff.pan(20, 10);
+    ff.set_zoom(200);
+    // World (40,40) at cam (20,10) zoom 200% -> screen ((40-20)*2, (40-10)*2) = (40, 60)
+    if ff.world_to_screen(40, 40, 0, 0) != (40, 60) {
+        return false;
+    }
+    if ff.hit_test(45, 65, 0, 0) != Some(sticky_id) {
+        return false;
+    }
+    fb.clear(bg_black);
+    ff.draw_board(&mut fb, 0, 0, fb_w, fb_h, pal);
+
+    true
+}

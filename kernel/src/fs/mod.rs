@@ -2326,7 +2326,7 @@ pub fn self_test() -> bool {
     read(TEST_FILE).is_none()
 }
 
-/// Self-test for WMOS v91.0.0 multi-port AHCI (`BlockBus::Ahci1..3`), C++20 FAT32 capacity
+/// Self-test for WMOS v92.0.0 multi-port AHCI (`BlockBus::Ahci1..3`), C++20 FAT32 capacity
 /// constants (`4096` files, `16` dir depth, `96 MiB` reads, `128`-sector bursts), and `O(log N)`
 /// case-insensitive `Fat32Volume` binary-search lookup & index rebuild after mutation.
 #[allow(dead_code)]

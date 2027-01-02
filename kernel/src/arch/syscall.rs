@@ -66,9 +66,11 @@ const SYS_SENDTO: u64 = 44;
 const SYS_RECVFROM: u64 = 45;
 const SYS_SENDMSG: u64 = 46;
 const SYS_RECVMSG: u64 = 47;
+const SYS_SHUTDOWN: u64 = 48;
 const SYS_BIND: u64 = 49;
 const SYS_LISTEN: u64 = 50;
 const SYS_GETSOCKNAME: u64 = 51;
+const SYS_GETPEERNAME: u64 = 52;
 const SYS_SOCKETPAIR: u64 = 53;
 const SYS_SETSOCKOPT: u64 = 54;
 const SYS_GETSOCKOPT: u64 = 55;
@@ -182,9 +184,23 @@ const SYS_WMOS_CLIPBOARD: u64 = 514;
 const SYS_WMOS_WIN_IME: u64 = 515;
 
 const AF_UNIX: u64 = 1;
+const AF_INET: u64 = 2;
 const AF_NETLINK: u64 = 16;
+const SOCK_STREAM: u64 = 1;
+const SOCK_DGRAM: u64 = 2;
+const SOCK_NONBLOCK: u64 = 0x800;
 const NETLINK_ROUTE: u32 = 0;
 const SOL_SOCKET: i32 = 1;
+const IPPROTO_TCP: i32 = 6;
+const SO_REUSEADDR: i32 = 2;
+const SO_ERROR: i32 = 4;
+const SO_RCVTIMEO: i32 = 20;
+const SO_SNDTIMEO: i32 = 21;
+const TCP_NODELAY: i32 = 1;
+const SHUT_RD: i32 = 0;
+const SHUT_WR: i32 = 1;
+const SHUT_RDWR: i32 = 2;
+const FIONBIO: u64 = 0x5421;
 const SCM_RIGHTS: i32 = 1;
 const MSG_CTRUNC: i32 = 0x08;
 
@@ -207,13 +223,18 @@ const CLONE_SETTLS: u64 = 0x0008_0000;
 const CLONE_PARENT_SETTID: u64 = 0x0010_0000;
 const CLONE_CHILD_CLEARTID: u64 = 0x0020_0000;
 const CLONE_CHILD_SETTID: u64 = 0x0100_0000;
+const EDESTADDRREQ: i64 = -89;
+const EMSGSIZE: i64 = -90;
 const EPROTONOSUPPORT: i64 = -93;
 const EOPNOTSUPP: i64 = -95;
 const EAFNOSUPPORT: i64 = -97;
 const EADDRINUSE: i64 = -98;
+const EADDRNOTAVAIL: i64 = -99;
+const EISCONN: i64 = -106;
 const ENOTCONN: i64 = -107;
 const ETIMEDOUT: i64 = -110;
 const ECONNREFUSED: i64 = -111;
+const EINPROGRESS: i64 = -115;
 const ECANCELED: i64 = -125;
 
 const ARCH_SET_FS: u64 = 0x1002;
@@ -806,6 +827,7 @@ enum OpenFileKind {
     PipeRead(Arc<PipeLock>),
     PipeWrite(Arc<PipeLock>),
     UnixSocket(usize),
+    InetSocket(Arc<InetSocketLock>),
     NetlinkSocket(usize),
     Epoll(usize),
     Memfd(usize),
@@ -970,6 +992,651 @@ struct UnixSocket {
     rx_pos: usize,
     scm_queue: VecDeque<Vec<OpenFile>>,
     closed: bool,
+}
+
+// ---- AF_INET (TCP/UDP) loopback & net::sock bridged Berkeley sockets ----
+
+const INET_RING_CAP: usize = 64 * 1024;
+const INET_MAX_DGRAMS: usize = 64;
+const INET_MAX_BACKLOG: usize = 16;
+const INET_EPHEMERAL_MIN: u16 = 49152;
+const INET_EPHEMERAL_MAX: u16 = 60999;
+
+struct ByteRingInner {
+    buf: VecDeque<u8>,
+    write_closed: bool,
+}
+
+struct ByteRingLock {
+    locked: AtomicBool,
+    inner: UnsafeCell<ByteRingInner>,
+}
+
+unsafe impl Sync for ByteRingLock {}
+unsafe impl Send for ByteRingLock {}
+
+impl ByteRingLock {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            locked: AtomicBool::new(false),
+            inner: UnsafeCell::new(ByteRingInner {
+                buf: VecDeque::new(),
+                write_closed: false,
+            }),
+        })
+    }
+
+    fn with_lock<R>(&self, f: impl FnOnce(&mut ByteRingInner) -> R) -> R {
+        let rflags: u64;
+        unsafe {
+            asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+        }
+        let saved_if = (rflags & 0x200) != 0;
+        cpu::cli();
+        while self
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        let res = unsafe { f(&mut *self.inner.get()) };
+        self.locked.store(false, Ordering::Release);
+        if saved_if {
+            cpu::sti();
+        }
+        res
+    }
+}
+
+struct DgramQueueLock {
+    locked: AtomicBool,
+    inner: UnsafeCell<VecDeque<(Vec<u8>, [u8; 4], u16)>>,
+}
+
+unsafe impl Sync for DgramQueueLock {}
+unsafe impl Send for DgramQueueLock {}
+
+impl DgramQueueLock {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            locked: AtomicBool::new(false),
+            inner: UnsafeCell::new(VecDeque::new()),
+        })
+    }
+
+    fn with_lock<R>(&self, f: impl FnOnce(&mut VecDeque<(Vec<u8>, [u8; 4], u16)>) -> R) -> R {
+        let rflags: u64;
+        unsafe {
+            asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+        }
+        let saved_if = (rflags & 0x200) != 0;
+        cpu::cli();
+        while self
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        let res = unsafe { f(&mut *self.inner.get()) };
+        self.locked.store(false, Ordering::Release);
+        if saved_if {
+            cpu::sti();
+        }
+        res
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InetSockState {
+    Init,
+    Bound,
+    Listening,
+    Established,
+    Closed,
+}
+
+struct InetSocketInner {
+    sock_id: u64,
+    sock_type: u16,
+    nonblock: bool,
+    reuse_addr: bool,
+    tcp_nodelay: bool,
+    rcv_timeo_ms: u64,
+    snd_timeo_ms: u64,
+    state: InetSockState,
+    local_ip: [u8; 4],
+    local_port: u16,
+    remote_ip: [u8; 4],
+    remote_port: u16,
+    shut_rd: bool,
+    shut_wr: bool,
+    backlog_cap: usize,
+    pending_accept: VecDeque<Arc<InetSocketLock>>,
+    rx: Option<Arc<ByteRingLock>>,
+    tx: Option<Arc<ByteRingLock>>,
+    udp_rx: Option<Arc<DgramQueueLock>>,
+    bridge_id: Option<usize>,
+    refs: usize,
+}
+
+struct InetSocketLock {
+    locked: AtomicBool,
+    inner: UnsafeCell<InetSocketInner>,
+}
+
+unsafe impl Sync for InetSocketLock {}
+unsafe impl Send for InetSocketLock {}
+
+impl InetSocketLock {
+    fn new(sock_id: u64, sock_type: u16, nonblock: bool) -> Arc<Self> {
+        let udp_rx = if sock_type == SOCK_DGRAM as u16 {
+            Some(DgramQueueLock::new())
+        } else {
+            None
+        };
+        Arc::new(Self {
+            locked: AtomicBool::new(false),
+            inner: UnsafeCell::new(InetSocketInner {
+                sock_id,
+                sock_type,
+                nonblock,
+                reuse_addr: false,
+                tcp_nodelay: false,
+                rcv_timeo_ms: 0,
+                snd_timeo_ms: 0,
+                state: InetSockState::Init,
+                local_ip: [0; 4],
+                local_port: 0,
+                remote_ip: [0; 4],
+                remote_port: 0,
+                shut_rd: false,
+                shut_wr: false,
+                backlog_cap: INET_MAX_BACKLOG,
+                pending_accept: VecDeque::new(),
+                rx: None,
+                tx: None,
+                udp_rx,
+                bridge_id: None,
+                refs: 1,
+            }),
+        })
+    }
+
+    fn with_lock<R>(&self, f: impl FnOnce(&mut InetSocketInner) -> R) -> R {
+        let rflags: u64;
+        unsafe {
+            asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+        }
+        let saved_if = (rflags & 0x200) != 0;
+        cpu::cli();
+        while self
+            .locked
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        let res = unsafe { f(&mut *self.inner.get()) };
+        self.locked.store(false, Ordering::Release);
+        if saved_if {
+            cpu::sti();
+        }
+        res
+    }
+
+    fn inc_ref(&self) {
+        self.with_lock(|s| {
+            s.refs = s.refs.saturating_add(1);
+        });
+    }
+}
+
+struct InetRegistryInner {
+    next_id: u64,
+    next_ephemeral: u16,
+    tcp_listeners: Vec<(u64, [u8; 4], u16, Arc<InetSocketLock>)>,
+    udp_bindings: Vec<(u64, [u8; 4], u16, Arc<DgramQueueLock>)>,
+}
+
+struct InetRegistryLock {
+    locked: AtomicBool,
+    inner: UnsafeCell<InetRegistryInner>,
+}
+
+unsafe impl Sync for InetRegistryLock {}
+
+static INET_REGISTRY: InetRegistryLock = InetRegistryLock {
+    locked: AtomicBool::new(false),
+    inner: UnsafeCell::new(InetRegistryInner {
+        next_id: 1,
+        next_ephemeral: INET_EPHEMERAL_MIN,
+        tcp_listeners: Vec::new(),
+        udp_bindings: Vec::new(),
+    }),
+};
+
+fn with_inet_registry<R>(f: impl FnOnce(&mut InetRegistryInner) -> R) -> R {
+    let rflags: u64;
+    unsafe {
+        asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+    }
+    let saved_if = (rflags & 0x200) != 0;
+    cpu::cli();
+    while INET_REGISTRY
+        .locked
+        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+    let res = unsafe { f(&mut *INET_REGISTRY.inner.get()) };
+    INET_REGISTRY.locked.store(false, Ordering::Release);
+    if saved_if {
+        cpu::sti();
+    }
+    res
+}
+
+fn inet_alloc_id() -> u64 {
+    with_inet_registry(|reg| {
+        let id = reg.next_id;
+        reg.next_id = reg.next_id.saturating_add(1).max(1);
+        id
+    })
+}
+
+fn inet_is_loopback_or_any(ip: [u8; 4]) -> bool {
+    ip[0] == 127 || ip == [0; 4]
+}
+
+fn inet_ip_matches(bound_ip: [u8; 4], dst_ip: [u8; 4]) -> bool {
+    bound_ip == dst_ip
+        || bound_ip == [0; 4]
+        || (dst_ip == [0; 4] && bound_ip[0] == 127)
+}
+
+fn inet_port_in_use(reg: &InetRegistryInner, sock_type: u16, ip: [u8; 4], port: u16) -> bool {
+    if sock_type == SOCK_STREAM as u16 {
+        reg.tcp_listeners
+            .iter()
+            .any(|(_, bip, bp, _)| *bp == port && (inet_ip_matches(*bip, ip) || inet_ip_matches(ip, *bip)))
+    } else {
+        reg.udp_bindings
+            .iter()
+            .any(|(_, bip, bp, _)| *bp == port && (inet_ip_matches(*bip, ip) || inet_ip_matches(ip, *bip)))
+    }
+}
+
+fn inet_alloc_ephemeral_port(reg: &mut InetRegistryInner, sock_type: u16, ip: [u8; 4]) -> Result<u16, i64> {
+    let span = (INET_EPHEMERAL_MAX - INET_EPHEMERAL_MIN) as usize + 1;
+    for _ in 0..span {
+        let p = reg.next_ephemeral;
+        reg.next_ephemeral = if p >= INET_EPHEMERAL_MAX {
+            INET_EPHEMERAL_MIN
+        } else {
+            p + 1
+        };
+        if !inet_port_in_use(reg, sock_type, ip, p) {
+            return Ok(p);
+        }
+    }
+    Err(EADDRINUSE)
+}
+
+fn inet_unregister_sock(sock_id: u64) {
+    with_inet_registry(|reg| {
+        reg.tcp_listeners.retain(|(id, _, _, _)| *id != sock_id);
+        reg.udp_bindings.retain(|(id, _, _, _)| *id != sock_id);
+    });
+}
+
+fn inet_parse_sockaddr_in(addr_ptr: u64, addrlen: u64) -> Option<([u8; 4], u16)> {
+    if addr_ptr == 0 || addrlen < 16 || addrlen > 128 || !verify_user_range(addr_ptr, 16, 128) {
+        return None;
+    }
+    let mut raw = [0u8; 16];
+    unsafe {
+        copy_nonoverlapping(addr_ptr as *const u8, raw.as_mut_ptr(), 16);
+    }
+    let family = u16::from_le_bytes([raw[0], raw[1]]);
+    if family as u64 != AF_INET {
+        return None;
+    }
+    let port = u16::from_be_bytes([raw[2], raw[3]]);
+    let ip = [raw[4], raw[5], raw[6], raw[7]];
+    Some((ip, port))
+}
+
+fn inet_write_sockaddr_in(addr_ptr: u64, addrlen_ptr: u64, ip: [u8; 4], port: u16) -> Result<(), i64> {
+    if addrlen_ptr == 0 || !verify_user_write_range(addrlen_ptr, 4, 4) {
+        return Err(EFAULT);
+    }
+    let cap = unsafe { core::ptr::read_unaligned(addrlen_ptr as *const u32) };
+    let write_len = (cap as u64).min(16);
+    if write_len > 0 {
+        if addr_ptr == 0 || !verify_user_write_range(addr_ptr, write_len, 128) {
+            return Err(EFAULT);
+        }
+        let mut raw = [0u8; 16];
+        raw[0..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
+        raw[2..4].copy_from_slice(&port.to_be_bytes());
+        raw[4..8].copy_from_slice(&ip);
+        unsafe {
+            copy_nonoverlapping(raw.as_ptr(), addr_ptr as *mut u8, write_len as usize);
+        }
+    }
+    unsafe {
+        core::ptr::write_unaligned(addrlen_ptr as *mut u32, 16u32);
+    }
+    Ok(())
+}
+
+fn inet_socket_poll_mask(sock: &InetSocketLock) -> u16 {
+    let (sock_type, state, shut_rd, shut_wr, has_pending, rx_opt, tx_opt, udp_rx_opt, bridge_id) =
+        sock.with_lock(|s| {
+            (
+                s.sock_type,
+                s.state,
+                s.shut_rd,
+                s.shut_wr,
+                !s.pending_accept.is_empty(),
+                s.rx.clone(),
+                s.tx.clone(),
+                s.udp_rx.clone(),
+                s.bridge_id,
+            )
+        });
+    if let Some(bid) = bridge_id {
+        return crate::net::sock::poll_events(bid) as u16;
+    }
+    match state {
+        InetSockState::Closed => POLLHUP,
+        InetSockState::Listening => {
+            if has_pending { POLLIN } else { 0 }
+        }
+        InetSockState::Init | InetSockState::Bound | InetSockState::Established => {
+            let mut m = 0u16;
+            if sock_type == SOCK_DGRAM as u16 {
+                let has_dgram = udp_rx_opt
+                    .as_ref()
+                    .map_or(false, |q| q.with_lock(|dq| !dq.is_empty()));
+                if has_dgram || shut_rd {
+                    m |= POLLIN;
+                }
+                if !shut_wr {
+                    m |= POLLOUT;
+                }
+                return m;
+            }
+            if state == InetSockState::Established {
+                let (rx_nonempty, peer_wr_closed) = rx_opt
+                    .as_ref()
+                    .map_or((false, false), |r| r.with_lock(|ri| (!ri.buf.is_empty(), ri.write_closed)));
+                if rx_nonempty || peer_wr_closed || shut_rd {
+                    m |= POLLIN;
+                }
+                let (tx_avail, tx_closed) = tx_opt
+                    .as_ref()
+                    .map_or((false, true), |t| t.with_lock(|ti| (ti.buf.len() < INET_RING_CAP, ti.write_closed)));
+                if tx_avail && !tx_closed && !shut_wr {
+                    m |= POLLOUT;
+                }
+                if peer_wr_closed && (tx_closed || shut_wr) {
+                    m |= POLLHUP;
+                }
+            } else if !shut_wr {
+                m |= POLLOUT;
+            }
+            m
+        }
+    }
+}
+
+fn inet_socket_is_nonblock(rt: &UserRuntime, fd: u64) -> bool {
+    let Some(f) = get_open_file(rt, fd) else {
+        return false;
+    };
+    if (f.fl_flags & (O_NONBLOCK as u32)) != 0 {
+        return true;
+    }
+    match &f.kind {
+        OpenFileKind::InetSocket(s) => s.with_lock(|inner| inner.nonblock),
+        _ => false,
+    }
+}
+
+fn inet_is_fd_inet(rt: &UserRuntime, fd: u64) -> bool {
+    matches!(
+        get_open_file(rt, fd),
+        Some(OpenFile { kind: OpenFileKind::InetSocket(_), .. })
+    )
+}
+
+fn inet_send_bytes(
+    rt: &mut UserRuntime,
+    sock: &Arc<InetSocketLock>,
+    slice: &[u8],
+    dst_opt: Option<([u8; 4], u16)>,
+) -> i64 {
+    let (sock_id, sock_type, state, shut_wr, local_ip, mut local_port, remote_ip, remote_port, tx_opt, udp_rx_opt, bridge_id) =
+        sock.with_lock(|s| {
+            (
+                s.sock_id,
+                s.sock_type,
+                s.state,
+                s.shut_wr,
+                s.local_ip,
+                s.local_port,
+                s.remote_ip,
+                s.remote_port,
+                s.tx.clone(),
+                s.udp_rx.clone(),
+                s.bridge_id,
+            )
+        });
+    if state == InetSockState::Closed {
+        return EBADF;
+    }
+    if shut_wr {
+        return EPIPE;
+    }
+    if slice.is_empty() {
+        return 0;
+    }
+    if let Some(bid) = bridge_id {
+        let (dip, dport) = dst_opt.unwrap_or((remote_ip, remote_port));
+        return match crate::net::sock::sendto_nb(bid, slice, dip, dport) {
+            Ok(n) => {
+                rt.inet_wait_yields = 0;
+                n as i64
+            }
+            Err(e) => e,
+        };
+    }
+
+    if sock_type == SOCK_DGRAM as u16 {
+        let (dst_ip, dst_port) = match dst_opt {
+            Some((ip, port)) if port != 0 => (ip, port),
+            _ if remote_port != 0 => (remote_ip, remote_port),
+            _ => return EDESTADDRREQ,
+        };
+        if slice.len() > 65507 {
+            return EMSGSIZE;
+        }
+        if !inet_is_loopback_or_any(dst_ip) {
+            let bid = match crate::net::sock::create(crate::net::sock::SOCK_DGRAM, true) {
+                Ok(id) => id,
+                Err(e) => return e,
+            };
+            sock.with_lock(|s| {
+                if s.bridge_id.is_none() {
+                    s.bridge_id = Some(bid);
+                }
+            });
+            return match crate::net::sock::sendto_nb(bid, slice, dst_ip, dst_port) {
+                Ok(n) => {
+                    rt.inet_wait_yields = 0;
+                    n as i64
+                }
+                Err(e) => e,
+            };
+        }
+        if local_port == 0 {
+            let assigned = with_inet_registry(|reg| {
+                let p = inet_alloc_ephemeral_port(reg, SOCK_DGRAM as u16, local_ip)?;
+                if let Some(q) = udp_rx_opt.clone() {
+                    reg.udp_bindings.push((sock_id, local_ip, p, q));
+                }
+                Ok(p)
+            });
+            match assigned {
+                Ok(p) => {
+                    local_port = p;
+                    sock.with_lock(|s| {
+                        s.local_port = p;
+                        if s.state == InetSockState::Init {
+                            s.state = InetSockState::Bound;
+                        }
+                    });
+                }
+                Err(e) => return e,
+            }
+        }
+        let eff_src_ip = if local_ip == [0; 4] {
+            [127, 0, 0, 1]
+        } else {
+            local_ip
+        };
+        let target_q = with_inet_registry(|reg| {
+            reg.udp_bindings
+                .iter()
+                .find(|(_, bip, bp, _)| *bp == dst_port && inet_ip_matches(*bip, dst_ip))
+                .map(|(_, _, _, q)| Arc::clone(q))
+        });
+        if let Some(q) = target_q {
+            let res = q.with_lock(|dq| {
+                if dq.len() >= INET_MAX_DGRAMS {
+                    return EAGAIN;
+                }
+                dq.push_back((slice.to_vec(), eff_src_ip, local_port));
+                slice.len() as i64
+            });
+            if res > 0 {
+                rt.inet_wait_yields = 0;
+            }
+            return res;
+        }
+        return ECONNREFUSED;
+    }
+
+    if state != InetSockState::Established {
+        return ENOTCONN;
+    }
+    let Some(tx) = tx_opt else {
+        return ENOTCONN;
+    };
+    let res = tx.with_lock(|ti| {
+        if ti.write_closed {
+            return EPIPE;
+        }
+        let avail = INET_RING_CAP.saturating_sub(ti.buf.len());
+        if avail == 0 {
+            return EAGAIN;
+        }
+        let take = slice.len().min(avail);
+        ti.buf.extend(&slice[..take]);
+        take as i64
+    });
+    if res > 0 {
+        rt.inet_wait_yields = 0;
+    }
+    res
+}
+
+fn inet_recv_into(
+    rt: &mut UserRuntime,
+    sock: &Arc<InetSocketLock>,
+    dst: &mut [u8],
+) -> Result<(usize, [u8; 4], u16), i64> {
+    let (sock_type, state, shut_rd, remote_ip, remote_port, rx_opt, udp_rx_opt, bridge_id) =
+        sock.with_lock(|s| {
+            (
+                s.sock_type,
+                s.state,
+                s.shut_rd,
+                s.remote_ip,
+                s.remote_port,
+                s.rx.clone(),
+                s.udp_rx.clone(),
+                s.bridge_id,
+            )
+        });
+    if state == InetSockState::Closed {
+        return Err(EBADF);
+    }
+    if state == InetSockState::Listening {
+        return Err(EINVAL);
+    }
+    if shut_rd {
+        return Ok((0, [0; 4], 0));
+    }
+    if let Some(bid) = bridge_id {
+        let res = crate::net::sock::recvfrom_nb(bid, dst);
+        if let Ok((n, _, _)) = res {
+            if n > 0 {
+                rt.inet_wait_yields = 0;
+            }
+        }
+        return res;
+    }
+    if dst.is_empty() {
+        return Ok((0, remote_ip, remote_port));
+    }
+    if sock_type == SOCK_DGRAM as u16 {
+        let Some(q) = udp_rx_opt else {
+            return Err(EAGAIN);
+        };
+        let res = q.with_lock(|dq| {
+            let Some((payload, src_ip, src_port)) = dq.pop_front() else {
+                return Err(EAGAIN);
+            };
+            let take = dst.len().min(payload.len());
+            dst[..take].copy_from_slice(&payload[..take]);
+            Ok((take, src_ip, src_port))
+        });
+        if res.is_ok() {
+            rt.inet_wait_yields = 0;
+        }
+        return res;
+    }
+    if state != InetSockState::Established {
+        return Err(ENOTCONN);
+    }
+    let Some(rx) = rx_opt else {
+        return Err(ENOTCONN);
+    };
+    let res = rx.with_lock(|ri| {
+        if ri.buf.is_empty() {
+            return if ri.write_closed {
+                Ok((0, [0; 4], 0))
+            } else {
+                Err(EAGAIN)
+            };
+        }
+        let take = dst.len().min(ri.buf.len());
+        for b in dst.iter_mut().take(take) {
+            if let Some(v) = ri.buf.pop_front() {
+                *b = v;
+            }
+        }
+        Ok((take, remote_ip, remote_port))
+    });
+    if res.is_ok() {
+        rt.inet_wait_yields = 0;
+    }
+    res
 }
 
 struct NetlinkSocket {
@@ -1402,6 +2069,7 @@ pub(crate) struct UserRuntime {
     threads: Vec<UserThreadSlot>,
     active_thread_idx: usize,
     thread_syscall_budget: u32,
+    inet_wait_yields: u32,
     pub uid: u32,
     pub gid: u32,
     pub stdout: Vec<u8>,
@@ -1459,6 +2127,7 @@ impl UserRuntime {
             threads: alloc::vec![UserThreadSlot::new_main(pid, 0)],
             active_thread_idx: 0,
             thread_syscall_budget: 0,
+            inet_wait_yields: 0,
             uid,
             gid,
             stdout: Vec::new(),
@@ -2282,6 +2951,7 @@ fn handle_sys_write(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
                 EPIPE
             }
         }
+        OpenFileKind::InetSocket(ref sock) => inet_send_bytes(rt, sock, slice, None),
         _ => EBADF,
     }
 }
@@ -2404,6 +3074,10 @@ fn handle_sys_read(rt: &mut UserRuntime, fd: u64, ptr: u64, len: u64) -> i64 {
             }
         }
         OpenFileKind::NetlinkSocket(nid) => handle_netlink_recv_into(rt, nid, dst),
+        OpenFileKind::InetSocket(ref sock) => match inet_recv_into(rt, sock, dst) {
+            Ok((n, _, _)) => n as i64,
+            Err(e) => e,
+        },
         OpenFileKind::Memfd(mid) => {
             let cur_pos = get_open_file(rt, fd).map_or(0, |f| f.pos);
             let Some(m) = rt.memfds.get(mid) else {
@@ -2980,6 +3654,11 @@ fn resolve_stat_meta_fd(rt: &UserRuntime, fd: u64) -> Result<(u32, u64, u64), i6
         }
         OpenFileKind::UnixSocket(sid) => {
             let ino = 0x5558_0000_0000_0000u64 | ((*sid as u64) + 1);
+            Ok((0o140777, 0, ino))
+        }
+        OpenFileKind::InetSocket(sock) => {
+            let id = sock.with_lock(|s| s.sock_id);
+            let ino = 0x494E_4554_0000_0000u64 | id;
             Ok((0o140777, 0, ino))
         }
         _ => Ok((0o020666, 0, path_ino("/dev/chr"))),
@@ -4092,6 +4771,41 @@ fn release_open_file(rt: &mut UserRuntime, old: OpenFile) {
                 }
             }
         }
+        OpenFileKind::InetSocket(sock) => {
+            let (should_close, sock_id, tx_opt, bridge_id, pending) = sock.with_lock(|s| {
+                s.refs = s.refs.saturating_sub(1);
+                if s.refs > 0 {
+                    return (false, 0, None, None, Vec::new());
+                }
+                s.state = InetSockState::Closed;
+                s.shut_rd = true;
+                s.shut_wr = true;
+                let drained: Vec<Arc<InetSocketLock>> = s.pending_accept.drain(..).collect();
+                (true, s.sock_id, s.tx.clone(), s.bridge_id.take(), drained)
+            });
+            if should_close {
+                inet_unregister_sock(sock_id);
+                if let Some(tx) = tx_opt {
+                    tx.with_lock(|ti| {
+                        ti.write_closed = true;
+                    });
+                }
+                for child in pending {
+                    let child_tx = child.with_lock(|cs| {
+                        cs.state = InetSockState::Closed;
+                        cs.tx.clone()
+                    });
+                    if let Some(ctx) = child_tx {
+                        ctx.with_lock(|ti| {
+                            ti.write_closed = true;
+                        });
+                    }
+                }
+                if let Some(bid) = bridge_id {
+                    let _ = crate::net::sock::close(bid);
+                }
+            }
+        }
         OpenFileKind::Memfd(mid) => {
             if let Some(m) = rt.memfds.get_mut(mid) {
                 m.ref_count = m.ref_count.saturating_sub(1);
@@ -4200,6 +4914,9 @@ fn bump_cloned_open_file_refs(rt: &mut UserRuntime, f: &OpenFile) {
                 ch.writers = ch.writers.saturating_add(1);
             });
         }
+        OpenFileKind::InetSocket(sock) => {
+            sock.inc_ref();
+        }
         OpenFileKind::WriteFile(wf) => {
             wf.with_lock(|w| {
                 w.refs = w.refs.saturating_add(1);
@@ -4289,6 +5006,10 @@ fn clone_fd_for_fork(f: &OpenFile) -> Option<OpenFile> {
         }
         OpenFileKind::Inotify(iid) => {
             inotify_inc_ref(*iid);
+            Some(f.clone())
+        }
+        OpenFileKind::InetSocket(sock) => {
+            sock.inc_ref();
             Some(f.clone())
         }
         _ => None,
@@ -4507,7 +5228,7 @@ fn handle_sys_uname(buf_ptr: u64) -> i64 {
     }
     unsafe {
         write_bytes(buf_ptr as *mut u8, 0, 390);
-        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v91.0.0", b"x86_64"];
+        let fields: [&[u8]; 5] = [b"Linux", b"wmos-mac", b"6.1.0-wmos", b"WMOS v92.0.0", b"x86_64"];
         for (i, f) in fields.iter().enumerate() {
             copy_nonoverlapping(f.as_ptr(), (buf_ptr as *mut u8).add(i * 65), f.len());
         }
@@ -4615,6 +5336,7 @@ fn fd_ready_mask(rt: &UserRuntime, fd: i32) -> u16 {
                 0
             }
         }
+        OpenFileKind::InetSocket(sock) => inet_socket_poll_mask(sock),
         OpenFileKind::Memfd(mid) => {
             if let Some(m) = rt.memfds.get(*mid) {
                 let mut mask = if f.pos < m.data.len() { POLLIN } else { 0 };
@@ -4676,6 +5398,29 @@ fn fd_ready_mask(rt: &UserRuntime, fd: i32) -> u16 {
 
 fn handle_sys_socket(rt: &mut UserRuntime, domain: u64, sock_type: u64, protocol: u64) -> i64 {
     let fd_flags: u32 = if (sock_type & SOCK_CLOEXEC) != 0 { 1 } else { 0 };
+    let nonblock = (sock_type & SOCK_NONBLOCK) != 0;
+    let fl_flags: u32 = if nonblock { O_NONBLOCK as u32 } else { 0 };
+    let base_type = sock_type & 0xF;
+    if domain == AF_INET {
+        if base_type != SOCK_STREAM && base_type != SOCK_DGRAM {
+            return EPROTONOSUPPORT;
+        }
+        if base_type == SOCK_STREAM && protocol != 0 && protocol != IPPROTO_TCP as u64 {
+            return EPROTONOSUPPORT;
+        }
+        if base_type == SOCK_DGRAM && protocol != 0 && protocol != 17 {
+            return EPROTONOSUPPORT;
+        }
+        let id = inet_alloc_id();
+        let sock = InetSocketLock::new(id, base_type as u16, nonblock);
+        return match alloc_fd_slot(
+            rt,
+            OpenFile::with_meta(OpenFileKind::InetSocket(sock), 0, fd_flags, fl_flags, None),
+        ) {
+            Some(fd) => fd as i64,
+            None => EMFILE,
+        };
+    }
     if domain == AF_NETLINK {
         if protocol as u32 != NETLINK_ROUTE {
             return EPROTONOSUPPORT;
@@ -4766,6 +5511,62 @@ fn handle_sys_bind(rt: &mut UserRuntime, fd: u64, addr_ptr: u64, addrlen: u64) -
     if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
         return EBADF;
     }
+    let inet_opt = match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::InetSocket(s), .. }) => Some(Arc::clone(s)),
+        _ => None,
+    };
+    if let Some(sock) = inet_opt {
+        let Some((ip, port)) = inet_parse_sockaddr_in(addr_ptr, addrlen) else {
+            return EINVAL;
+        };
+        if !inet_is_loopback_or_any(ip) {
+            return EADDRNOTAVAIL;
+        }
+        let (sock_id, sock_type, state, reuse_addr, udp_rx_opt) = sock.with_lock(|s| {
+            (s.sock_id, s.sock_type, s.state, s.reuse_addr, s.udp_rx.clone())
+        });
+        if state != InetSockState::Init {
+            return EINVAL;
+        }
+        let assigned_res = with_inet_registry(|reg| {
+            let eff_port = if port == 0 {
+                inet_alloc_ephemeral_port(reg, sock_type, ip)?
+            } else {
+                if !reuse_addr && inet_port_in_use(reg, sock_type, ip, port) {
+                    return Err(EADDRINUSE);
+                }
+                if reuse_addr {
+                    if sock_type == SOCK_STREAM as u16 {
+                        reg.tcp_listeners.retain(|(id, bip, bp, _)| {
+                            !(*id != sock_id && *bp == port && inet_ip_matches(*bip, ip))
+                        });
+                    } else {
+                        reg.udp_bindings.retain(|(id, bip, bp, _)| {
+                            !(*id != sock_id && *bp == port && inet_ip_matches(*bip, ip))
+                        });
+                    }
+                }
+                port
+            };
+            if sock_type == SOCK_DGRAM as u16 {
+                if let Some(q) = udp_rx_opt.clone() {
+                    reg.udp_bindings.retain(|(id, _, _, _)| *id != sock_id);
+                    reg.udp_bindings.push((sock_id, ip, eff_port, q));
+                }
+            }
+            Ok(eff_port)
+        });
+        let assigned_port = match assigned_res {
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        sock.with_lock(|s| {
+            s.local_ip = ip;
+            s.local_port = assigned_port;
+            s.state = InetSockState::Bound;
+        });
+        return 0;
+    }
     let nl_id_opt = match &rt.files[(fd as usize) - 3] {
         Some(OpenFile { kind: OpenFileKind::NetlinkSocket(nid), .. }) => Some(*nid),
         _ => None,
@@ -4815,9 +5616,52 @@ fn handle_sys_bind(rt: &mut UserRuntime, fd: u64, addr_ptr: u64, addrlen: u64) -
     }
 }
 
-fn handle_sys_listen(rt: &mut UserRuntime, fd: u64) -> i64 {
+fn handle_sys_listen(rt: &mut UserRuntime, fd: u64, backlog: i32) -> i64 {
     if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
         return EBADF;
+    }
+    let inet_opt = match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::InetSocket(s), .. }) => Some(Arc::clone(s)),
+        _ => None,
+    };
+    if let Some(sock) = inet_opt {
+        let cap = if backlog <= 0 {
+            INET_MAX_BACKLOG
+        } else {
+            (backlog as usize).min(INET_MAX_BACKLOG)
+        };
+        let (sock_id, sock_type, state, local_ip, mut local_port) = sock.with_lock(|s| {
+            (s.sock_id, s.sock_type, s.state, s.local_ip, s.local_port)
+        });
+        if sock_type != SOCK_STREAM as u16 {
+            return EOPNOTSUPP;
+        }
+        if state != InetSockState::Init
+            && state != InetSockState::Bound
+            && state != InetSockState::Listening
+        {
+            return EINVAL;
+        }
+        if local_port == 0 {
+            let p_res = with_inet_registry(|reg| {
+                inet_alloc_ephemeral_port(reg, SOCK_STREAM as u16, local_ip)
+            });
+            match p_res {
+                Ok(p) => local_port = p,
+                Err(e) => return e,
+            }
+        }
+        sock.with_lock(|s| {
+            s.local_port = local_port;
+            s.backlog_cap = cap;
+            s.state = InetSockState::Listening;
+        });
+        let sock_arc = Arc::clone(&sock);
+        with_inet_registry(|reg| {
+            reg.tcp_listeners.retain(|(id, _, _, _)| *id != sock_id);
+            reg.tcp_listeners.push((sock_id, local_ip, local_port, sock_arc));
+        });
+        return 0;
     }
     let Some(OpenFile { kind: OpenFileKind::UnixSocket(sid), .. }) = &rt.files[(fd as usize) - 3] else {
         return EBADF;
@@ -4832,12 +5676,152 @@ fn handle_sys_listen(rt: &mut UserRuntime, fd: u64) -> i64 {
 }
 
 fn handle_sys_connect(rt: &mut UserRuntime, fd: u64, addr_ptr: u64, addrlen: u64) -> i64 {
-    let Some(path) = read_sockaddr_un_path(addr_ptr, addrlen) else {
-        return EINVAL;
-    };
     if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
         return EBADF;
     }
+    let inet_opt = match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::InetSocket(s), .. }) => Some(Arc::clone(s)),
+        _ => None,
+    };
+    if let Some(sock) = inet_opt {
+        let Some((dst_ip, dst_port)) = inet_parse_sockaddr_in(addr_ptr, addrlen) else {
+            return EINVAL;
+        };
+        if dst_port == 0 {
+            return ECONNREFUSED;
+        }
+        let (sock_id, sock_type, state, nonblock, mut local_ip, mut local_port, udp_rx_opt, existing_bridge) =
+            sock.with_lock(|s| {
+                (
+                    s.sock_id,
+                    s.sock_type,
+                    s.state,
+                    s.nonblock,
+                    s.local_ip,
+                    s.local_port,
+                    s.udp_rx.clone(),
+                    s.bridge_id,
+                )
+            });
+        if state == InetSockState::Closed {
+            return EBADF;
+        }
+        if state == InetSockState::Listening {
+            return EINVAL;
+        }
+        if sock_type == SOCK_STREAM as u16 && state == InetSockState::Established {
+            return EISCONN;
+        }
+        if !inet_is_loopback_or_any(dst_ip) {
+            let bid = match existing_bridge {
+                Some(b) => b,
+                None => match crate::net::sock::create(sock_type, nonblock) {
+                    Ok(id) => id,
+                    Err(e) => return e,
+                },
+            };
+            sock.with_lock(|s| {
+                s.bridge_id = Some(bid);
+                s.remote_ip = dst_ip;
+                s.remote_port = dst_port;
+            });
+            return match crate::net::sock::connect_nb(bid, dst_ip, dst_port) {
+                Ok(()) => {
+                    sock.with_lock(|s| s.state = InetSockState::Established);
+                    rt.inet_wait_yields = 0;
+                    0
+                }
+                Err(EINPROGRESS) => EINPROGRESS,
+                Err(e) => e,
+            };
+        }
+
+        if local_port == 0 {
+            let p_res = with_inet_registry(|reg| {
+                let p = inet_alloc_ephemeral_port(reg, sock_type, local_ip)?;
+                if sock_type == SOCK_DGRAM as u16 {
+                    if let Some(q) = udp_rx_opt.clone() {
+                        reg.udp_bindings.push((sock_id, local_ip, p, q));
+                    }
+                }
+                Ok(p)
+            });
+            match p_res {
+                Ok(p) => local_port = p,
+                Err(e) => return e,
+            }
+        }
+        if local_ip == [0; 4] {
+            local_ip = [127, 0, 0, 1];
+        }
+
+        if sock_type == SOCK_DGRAM as u16 {
+            sock.with_lock(|s| {
+                s.local_ip = local_ip;
+                s.local_port = local_port;
+                s.remote_ip = dst_ip;
+                s.remote_port = dst_port;
+                s.state = InetSockState::Established;
+            });
+            rt.inet_wait_yields = 0;
+            return 0;
+        }
+
+        let listener_opt = with_inet_registry(|reg| {
+            reg.tcp_listeners
+                .iter()
+                .find(|(_, bip, bp, _)| *bp == dst_port && inet_ip_matches(*bip, dst_ip))
+                .map(|(_, bip, _, l)| (*bip, Arc::clone(l)))
+        });
+        let Some((listener_ip, listener)) = listener_opt else {
+            return ECONNREFUSED;
+        };
+
+        let srv_ip = if listener_ip == [0; 4] {
+            if dst_ip == [0; 4] { [127, 0, 0, 1] } else { dst_ip }
+        } else {
+            listener_ip
+        };
+        let cli_to_srv = ByteRingLock::new();
+        let srv_to_cli = ByteRingLock::new();
+        let peer_id = inet_alloc_id();
+        let peer = InetSocketLock::new(peer_id, SOCK_STREAM as u16, false);
+        peer.with_lock(|ps| {
+            ps.state = InetSockState::Established;
+            ps.local_ip = srv_ip;
+            ps.local_port = dst_port;
+            ps.remote_ip = local_ip;
+            ps.remote_port = local_port;
+            ps.rx = Some(Arc::clone(&cli_to_srv));
+            ps.tx = Some(Arc::clone(&srv_to_cli));
+        });
+
+        let queued = listener.with_lock(|ls| {
+            if ls.state != InetSockState::Listening || ls.pending_accept.len() >= ls.backlog_cap {
+                return false;
+            }
+            ls.pending_accept.push_back(peer);
+            true
+        });
+        if !queued {
+            return ECONNREFUSED;
+        }
+        sock.with_lock(|cs| {
+            cs.local_ip = local_ip;
+            cs.local_port = local_port;
+            cs.remote_ip = srv_ip;
+            cs.remote_port = dst_port;
+            cs.rx = Some(srv_to_cli);
+            cs.tx = Some(cli_to_srv);
+            cs.state = InetSockState::Established;
+        });
+        rt.inet_wait_yields = 0;
+        return 0;
+    }
+
+    let Some(path) = read_sockaddr_un_path(addr_ptr, addrlen) else {
+        return EINVAL;
+    };
     let Some(OpenFile { kind: OpenFileKind::UnixSocket(cli_sid), .. }) = &rt.files[(fd as usize) - 3] else {
         return EBADF;
     };
@@ -4856,9 +5840,62 @@ fn handle_sys_connect(rt: &mut UserRuntime, fd: u64, addr_ptr: u64, addrlen: u64
     0
 }
 
-fn handle_sys_accept(rt: &mut UserRuntime, fd: u64, flags: u64) -> i64 {
+fn handle_sys_accept(
+    rt: &mut UserRuntime,
+    fd: u64,
+    flags: u64,
+    addr_ptr: u64,
+    addrlen_ptr: u64,
+) -> i64 {
     if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
         return EBADF;
+    }
+    let inet_opt = match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::InetSocket(s), .. }) => Some(Arc::clone(s)),
+        _ => None,
+    };
+    if let Some(sock) = inet_opt {
+        let peer_res = sock.with_lock(|s| {
+            if s.sock_type != SOCK_STREAM as u16 || s.state != InetSockState::Listening {
+                return Err(EINVAL);
+            }
+            if let Some(peer) = s.pending_accept.pop_front() {
+                Ok(peer)
+            } else {
+                Err(EAGAIN)
+            }
+        });
+        let peer = match peer_res {
+            Ok(p) => p,
+            Err(e) => return e,
+        };
+        let nonblock = (flags & SOCK_NONBLOCK) != 0;
+        let fd_flags: u32 = if (flags & SOCK_CLOEXEC) != 0 { 1 } else { 0 };
+        let fl_flags: u32 = if nonblock { O_NONBLOCK as u32 } else { 0 };
+        let (rip, rport) = peer.with_lock(|ps| {
+            ps.nonblock = nonblock;
+            (ps.remote_ip, ps.remote_port)
+        });
+        if addr_ptr != 0 && addrlen_ptr != 0 {
+            if let Err(e) = inet_write_sockaddr_in(addr_ptr, addrlen_ptr, rip, rport) {
+                let tx_opt = peer.with_lock(|ps| {
+                    ps.state = InetSockState::Closed;
+                    ps.tx.clone()
+                });
+                if let Some(tx) = tx_opt {
+                    tx.with_lock(|ti| ti.write_closed = true);
+                }
+                return e;
+            }
+        }
+        rt.inet_wait_yields = 0;
+        return match alloc_fd_slot(
+            rt,
+            OpenFile::with_meta(OpenFileKind::InetSocket(peer), 0, fd_flags, fl_flags, None),
+        ) {
+            Some(new_fd) => new_fd as i64,
+            None => EMFILE,
+        };
     }
     let Some(OpenFile { kind: OpenFileKind::UnixSocket(srv_sid), .. }) = &rt.files[(fd as usize) - 3] else {
         return EBADF;
@@ -4876,6 +5913,41 @@ fn handle_sys_accept(rt: &mut UserRuntime, fd: u64, flags: u64) -> i64 {
     ) {
         Some(new_fd) => new_fd as i64,
         None => ENOMEM,
+    }
+}
+
+fn handle_sys_shutdown(rt: &mut UserRuntime, fd: u64, how: i32) -> i64 {
+    if !(SHUT_RD..=SHUT_RDWR).contains(&how) {
+        return EINVAL;
+    }
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::InetSocket(sock), .. }) => {
+            let (tx_opt, bridge_id) = sock.with_lock(|s| {
+                if how == SHUT_RD || how == SHUT_RDWR {
+                    s.shut_rd = true;
+                }
+                if how == SHUT_WR || how == SHUT_RDWR {
+                    s.shut_wr = true;
+                }
+                (s.tx.clone(), s.bridge_id)
+            });
+            if how == SHUT_WR || how == SHUT_RDWR {
+                if let Some(tx) = tx_opt {
+                    tx.with_lock(|ti| {
+                        ti.write_closed = true;
+                    });
+                }
+            }
+            if let Some(bid) = bridge_id {
+                let _ = crate::net::sock::shutdown(bid, how);
+            }
+            0
+        }
+        Some(OpenFile { kind: OpenFileKind::UnixSocket(_), .. }) => 0,
+        _ => EBADF,
     }
 }
 
@@ -5109,7 +6181,13 @@ fn handle_sys_epoll_ctl(rt: &mut UserRuntime, epfd: u64, op: u64, target_fd: i32
     }
 }
 
-fn handle_sys_epoll_wait(rt: &UserRuntime, epfd: u64, events_ptr: u64, maxevents: i32) -> i64 {
+fn handle_sys_epoll_wait(
+    rt: &UserRuntime,
+    epfd: u64,
+    events_ptr: u64,
+    maxevents: i32,
+    timeout_ms: i32,
+) -> i64 {
     if maxevents <= 0 {
         return EINVAL;
     }
@@ -5126,23 +6204,68 @@ fn handle_sys_epoll_wait(rt: &UserRuntime, epfd: u64, events_ptr: u64, maxevents
     let Some(list) = rt.epolls.get(*eid) else {
         return EBADF;
     };
-    let mut count = 0u64;
-    for entry in list {
-        if count >= cap {
-            break;
-        }
-        let mask = fd_ready_mask(rt, entry.fd) as u32;
-        let hit = (mask & entry.events) | (mask & (POLLHUP as u32));
-        if hit != 0 {
-            let dst = events_ptr + count * 12;
-            unsafe {
-                core::ptr::write_unaligned(dst as *mut u32, hit);
-                core::ptr::write_unaligned((dst + 4) as *mut u64, entry.data);
+    let scan_once = |out_ptr: u64| -> u64 {
+        let mut count = 0u64;
+        for entry in list {
+            if count >= cap {
+                break;
             }
-            count += 1;
+            let mask = fd_ready_mask(rt, entry.fd) as u32;
+            let hit = (mask & entry.events) | (mask & (POLLHUP as u32));
+            if hit != 0 {
+                let dst = out_ptr + count * 12;
+                unsafe {
+                    core::ptr::write_unaligned(dst as *mut u32, hit);
+                    core::ptr::write_unaligned((dst + 4) as *mut u64, entry.data);
+                }
+                count += 1;
+            }
         }
+        count
+    };
+    let mut ready = scan_once(events_ptr);
+    if ready == 0
+        && timeout_ms > 0
+        && rt.threads.len() <= 1
+        && pit::ticks() > 0
+    {
+        let dl = monotonic_now_ms().saturating_add((timeout_ms as u64).min(MAX_FUTEX_WAIT_MS));
+        let _ = bounded_wait_until_ms(dl, None);
+        ready = scan_once(events_ptr);
     }
-    count as i64
+    ready as i64
+}
+
+fn can_replay_syscall(regs: &SyscallRegs) -> bool {
+    regs.rcx >= PAGE_SIZE + 2
+        && verify_user_range(regs.rcx - 2, 2, 2)
+        && unsafe {
+            read_volatile((regs.rcx - 2) as *const u8) == 0x0F
+                && read_volatile((regs.rcx - 1) as *const u8) == 0x05
+        }
+}
+
+fn try_coop_replay(
+    rt: &mut UserRuntime,
+    regs: &mut SyscallRegs,
+    orig_num: u64,
+) -> Option<i64> {
+    if rt.threads.len() <= 1
+        || rt.inet_wait_yields >= 256
+        || !can_replay_syscall(regs)
+        || find_next_runnable_thread_idx(rt).is_none()
+    {
+        return None;
+    }
+    rt.inet_wait_yields = rt.inet_wait_yields.saturating_add(1);
+    let orig_rcx = regs.rcx;
+    regs.rcx = orig_rcx - 2;
+    let switched =
+        switch_to_next_runnable_thread(rt, regs, orig_num as i64, UserThreadState::Runnable);
+    if switched.is_none() {
+        regs.rcx = orig_rcx;
+    }
+    switched
 }
 
 fn promote_expired_timed_futex_waiters(rt: &mut UserRuntime, now_ms: u64) -> usize {
@@ -6644,6 +7767,10 @@ fn handle_sys_fcntl(rt: &mut UserRuntime, fd: u64, cmd: u64, arg: u64) -> i64 {
         F_SETFL => {
             if let Some(f) = get_open_file_mut(rt, fd) {
                 f.fl_flags = arg as u32;
+                if let OpenFileKind::InetSocket(ref sock) = f.kind {
+                    let nb = (arg & O_NONBLOCK) != 0;
+                    sock.with_lock(|s| s.nonblock = nb);
+                }
             }
             0
         }
@@ -7002,6 +8129,43 @@ fn write_kernel_sockaddr_nl(addr_ptr: u64, cap: u32) -> u32 {
     }
 }
 
+fn handle_sys_sendto(
+    rt: &mut UserRuntime,
+    fd: u64,
+    buf_ptr: u64,
+    len: u64,
+    dest_addr: u64,
+    addrlen: u64,
+) -> i64 {
+    if fd >= 3 && (fd as usize) < 3 + MAX_OPEN_FDS {
+        let inet_opt = match &rt.files[(fd as usize) - 3] {
+            Some(OpenFile { kind: OpenFileKind::InetSocket(s), .. }) => Some(Arc::clone(s)),
+            _ => None,
+        };
+        if let Some(sock) = inet_opt {
+            let max_write = len.min(65536);
+            if max_write > 0 && !verify_user_range(buf_ptr, max_write, 65536) {
+                return EFAULT;
+            }
+            let slice = if max_write == 0 {
+                &[]
+            } else {
+                unsafe { core::slice::from_raw_parts(buf_ptr as *const u8, max_write as usize) }
+            };
+            let dst_opt = if dest_addr != 0 && addrlen > 0 {
+                match inet_parse_sockaddr_in(dest_addr, addrlen) {
+                    Some(d) => Some(d),
+                    None => return EINVAL,
+                }
+            } else {
+                None
+            };
+            return inet_send_bytes(rt, &sock, slice, dst_opt);
+        }
+    }
+    handle_sys_write(rt, fd, buf_ptr, len)
+}
+
 fn handle_sys_recvfrom(
     rt: &mut UserRuntime,
     fd: u64,
@@ -7010,6 +8174,32 @@ fn handle_sys_recvfrom(
     src_addr: u64,
     addrlen_ptr: u64,
 ) -> i64 {
+    if fd >= 3 && (fd as usize) < 3 + MAX_OPEN_FDS {
+        let inet_opt = match &rt.files[(fd as usize) - 3] {
+            Some(OpenFile { kind: OpenFileKind::InetSocket(s), .. }) => Some(Arc::clone(s)),
+            _ => None,
+        };
+        if let Some(sock) = inet_opt {
+            let max_read = len.min(65536);
+            if max_read > 0 && !verify_user_write_range(buf_ptr, max_read, 65536) {
+                return EFAULT;
+            }
+            let dst = if max_read == 0 {
+                &mut []
+            } else {
+                unsafe { core::slice::from_raw_parts_mut(buf_ptr as *mut u8, max_read as usize) }
+            };
+            return match inet_recv_into(rt, &sock, dst) {
+                Ok((n, sip, sport)) => {
+                    if src_addr != 0 && addrlen_ptr != 0 {
+                        let _ = inet_write_sockaddr_in(src_addr, addrlen_ptr, sip, sport);
+                    }
+                    n as i64
+                }
+                Err(e) => e,
+            };
+        }
+    }
     let n = handle_sys_read(rt, fd, buf_ptr, len);
     if n >= 0 && src_addr != 0 && addrlen_ptr != 0 && fd >= 3 && (fd as usize) < 3 + MAX_OPEN_FDS {
         let is_nl = matches!(
@@ -7036,6 +8226,13 @@ fn handle_sys_getsockname(rt: &UserRuntime, fd: u64, addr_ptr: u64, addrlen_ptr:
     }
     let cap = unsafe { core::ptr::read_unaligned(addrlen_ptr as *const u32) };
     match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::InetSocket(sock), .. }) => {
+            let (ip, port) = sock.with_lock(|s| (s.local_ip, s.local_port));
+            match inet_write_sockaddr_in(addr_ptr, addrlen_ptr, ip, port) {
+                Ok(()) => 0,
+                Err(e) => e,
+            }
+        }
         Some(OpenFile { kind: OpenFileKind::NetlinkSocket(nid), .. }) => {
             let Some(nl) = rt.netlink_socks.get(*nid) else {
                 return EBADF;
@@ -7073,15 +8270,171 @@ fn handle_sys_getsockname(rt: &UserRuntime, fd: u64, addr_ptr: u64, addrlen_ptr:
     }
 }
 
-fn handle_sys_setsockopt(rt: &UserRuntime, fd: u64) -> i64 {
+fn handle_sys_getpeername(rt: &UserRuntime, fd: u64, addr_ptr: u64, addrlen_ptr: u64) -> i64 {
     if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
         return EBADF;
     }
     match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::InetSocket(sock), .. }) => {
+            let (state, ip, port) = sock.with_lock(|s| (s.state, s.remote_ip, s.remote_port));
+            if state != InetSockState::Established || port == 0 {
+                return ENOTCONN;
+            }
+            match inet_write_sockaddr_in(addr_ptr, addrlen_ptr, ip, port) {
+                Ok(()) => 0,
+                Err(e) => e,
+            }
+        }
+        Some(OpenFile { kind: OpenFileKind::UnixSocket(sid), .. }) => {
+            if rt.unix_socks.get(*sid).and_then(|s| s.peer).is_none() {
+                return ENOTCONN;
+            }
+            if !verify_user_write_range(addrlen_ptr, 4, 4) {
+                return EFAULT;
+            }
+            let cap = unsafe { core::ptr::read_unaligned(addrlen_ptr as *const u32) };
+            if cap >= 2 && verify_user_write_range(addr_ptr, 2, 128) {
+                unsafe {
+                    core::ptr::write_unaligned(addr_ptr as *mut u16, AF_UNIX as u16);
+                }
+            }
+            unsafe {
+                core::ptr::write_unaligned(addrlen_ptr as *mut u32, 2);
+            }
+            0
+        }
+        _ => EBADF,
+    }
+}
+
+fn handle_sys_setsockopt(
+    rt: &UserRuntime,
+    fd: u64,
+    level: i32,
+    optname: i32,
+    optval_ptr: u64,
+    optlen: u64,
+) -> i64 {
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::InetSocket(sock), .. }) => {
+            if level == SOL_SOCKET && optname == SO_REUSEADDR {
+                if optlen < 4 || !verify_user_range(optval_ptr, 4, 64) {
+                    return EINVAL;
+                }
+                let val = unsafe { core::ptr::read_unaligned(optval_ptr as *const i32) };
+                sock.with_lock(|s| s.reuse_addr = val != 0);
+                0
+            } else if level == IPPROTO_TCP && optname == TCP_NODELAY {
+                if optlen < 4 || !verify_user_range(optval_ptr, 4, 64) {
+                    return EINVAL;
+                }
+                let val = unsafe { core::ptr::read_unaligned(optval_ptr as *const i32) };
+                sock.with_lock(|s| s.tcp_nodelay = val != 0);
+                0
+            } else if level == SOL_SOCKET && (optname == SO_RCVTIMEO || optname == SO_SNDTIMEO) {
+                if optlen < 16 || !verify_user_range(optval_ptr, 16, 64) {
+                    return EINVAL;
+                }
+                let sec = unsafe { core::ptr::read_unaligned(optval_ptr as *const i64) };
+                let usec = unsafe { core::ptr::read_unaligned((optval_ptr + 8) as *const i64) };
+                if sec < 0 || usec < 0 || usec >= 1_000_000 {
+                    return EINVAL;
+                }
+                let ms = (sec as u64)
+                    .saturating_mul(1000)
+                    .saturating_add((usec as u64) / 1000);
+                sock.with_lock(|s| {
+                    if optname == SO_RCVTIMEO {
+                        s.rcv_timeo_ms = ms;
+                    } else {
+                        s.snd_timeo_ms = ms;
+                    }
+                });
+                0
+            } else {
+                0
+            }
+        }
         Some(OpenFile {
             kind: OpenFileKind::UnixSocket(_) | OpenFileKind::NetlinkSocket(_),
             ..
         }) => 0,
+        _ => EBADF,
+    }
+}
+
+fn handle_sys_getsockopt(
+    rt: &UserRuntime,
+    fd: u64,
+    level: i32,
+    optname: i32,
+    optval_ptr: u64,
+    optlen_ptr: u64,
+) -> i64 {
+    if fd < 3 || (fd as usize) >= 3 + MAX_OPEN_FDS {
+        return EBADF;
+    }
+    match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::InetSocket(sock), .. }) => {
+            if !verify_user_write_range(optlen_ptr, 4, 4) {
+                return EFAULT;
+            }
+            let cap = unsafe { core::ptr::read_unaligned(optlen_ptr as *const u32) };
+            let (reuse_addr, tcp_nodelay, rcv_ms, snd_ms, sock_type) = sock.with_lock(|s| {
+                (s.reuse_addr, s.tcp_nodelay, s.rcv_timeo_ms, s.snd_timeo_ms, s.sock_type)
+            });
+            if level == SOL_SOCKET && (optname == SO_RCVTIMEO || optname == SO_SNDTIMEO) {
+                let ms = if optname == SO_RCVTIMEO { rcv_ms } else { snd_ms };
+                if cap >= 16 && verify_user_write_range(optval_ptr, 16, 64) {
+                    let sec = (ms / 1000) as i64;
+                    let usec = ((ms % 1000) * 1000) as i64;
+                    unsafe {
+                        core::ptr::write_unaligned(optval_ptr as *mut i64, sec);
+                        core::ptr::write_unaligned((optval_ptr + 8) as *mut i64, usec);
+                    }
+                }
+                unsafe {
+                    core::ptr::write_unaligned(optlen_ptr as *mut u32, 16u32);
+                }
+                return 0;
+            }
+            let val: i32 = match (level, optname) {
+                (SOL_SOCKET, SO_REUSEADDR) => if reuse_addr { 1 } else { 0 },
+                (SOL_SOCKET, SO_ERROR) => 0,
+                (SOL_SOCKET, 3) => sock_type as i32,
+                (IPPROTO_TCP, TCP_NODELAY) => if tcp_nodelay { 1 } else { 0 },
+                _ => 0,
+            };
+            if cap >= 4 && verify_user_write_range(optval_ptr, 4, 64) {
+                unsafe {
+                    core::ptr::write_unaligned(optval_ptr as *mut i32, val);
+                }
+            }
+            unsafe {
+                core::ptr::write_unaligned(optlen_ptr as *mut u32, 4u32);
+            }
+            0
+        }
+        Some(OpenFile {
+            kind: OpenFileKind::UnixSocket(_) | OpenFileKind::NetlinkSocket(_),
+            ..
+        }) => {
+            if optlen_ptr != 0 && verify_user_write_range(optlen_ptr, 4, 4) {
+                let cap = unsafe { core::ptr::read_unaligned(optlen_ptr as *const u32) };
+                if cap >= 4 && optval_ptr != 0 && verify_user_write_range(optval_ptr, 4, 64) {
+                    unsafe {
+                        core::ptr::write_unaligned(optval_ptr as *mut i32, 0i32);
+                    }
+                }
+                unsafe {
+                    core::ptr::write_unaligned(optlen_ptr as *mut u32, 4u32);
+                }
+            }
+            0
+        }
         _ => EBADF,
     }
 }
@@ -7120,6 +8473,22 @@ fn handle_sys_sendmsg(rt: &mut UserRuntime, fd: u64, msg_ptr: u64, _flags: u64) 
         }
         let s = unsafe { core::slice::from_raw_parts(base as *const u8, len as usize) };
         payload.extend_from_slice(s);
+    }
+
+    let inet_opt = match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::InetSocket(s), .. }) => Some(Arc::clone(s)),
+        _ => None,
+    };
+    if let Some(sock) = inet_opt {
+        let dst_opt = if hdr.msg_name != 0 && hdr.msg_namelen > 0 {
+            match inet_parse_sockaddr_in(hdr.msg_name, hdr.msg_namelen as u64) {
+                Some(d) => Some(d),
+                None => return EINVAL,
+            }
+        } else {
+            None
+        };
+        return inet_send_bytes(rt, &sock, &payload, dst_opt);
     }
 
     let nl_id_opt = match &rt.files[(fd as usize) - 3] {
@@ -7248,6 +8617,45 @@ fn handle_sys_recvmsg(rt: &mut UserRuntime, fd: u64, msg_ptr: u64, _flags: u64) 
         }
         total_cap = total_cap.saturating_add(capped);
         iovs.push((base, capped));
+    }
+
+    let inet_opt = match &rt.files[(fd as usize) - 3] {
+        Some(OpenFile { kind: OpenFileKind::InetSocket(s), .. }) => Some(Arc::clone(s)),
+        _ => None,
+    };
+    if let Some(sock) = inet_opt {
+        let mut tmp = alloc::vec![0u8; total_cap.min(65536)];
+        let (got, sip, sport) = match inet_recv_into(rt, &sock, &mut tmp) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let mut copied = 0usize;
+        for (base, cap) in iovs {
+            if copied >= got {
+                break;
+            }
+            let chunk = cap.min(got - copied);
+            unsafe {
+                copy_nonoverlapping(tmp.as_ptr().add(copied), base as *mut u8, chunk);
+            }
+            copied += chunk;
+        }
+        if hdr.msg_name != 0 && hdr.msg_namelen >= 16 && verify_user_write_range(hdr.msg_name, 16, 128) {
+            let mut raw = [0u8; 16];
+            raw[0..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
+            raw[2..4].copy_from_slice(&sport.to_be_bytes());
+            raw[4..8].copy_from_slice(&sip);
+            unsafe {
+                copy_nonoverlapping(raw.as_ptr(), hdr.msg_name as *mut u8, 16);
+            }
+            hdr.msg_namelen = 16;
+        }
+        hdr.msg_controllen = 0;
+        hdr.msg_flags = 0;
+        unsafe {
+            core::ptr::write_unaligned(msg_ptr as *mut LinuxMsgHdr, hdr);
+        }
+        return got as i64;
     }
 
     let nl_id_opt = match &rt.files[(fd as usize) - 3] {
@@ -8387,7 +9795,15 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
     };
 
     match num {
-        SYS_READ => handle_sys_read(rt, a1, a2, a3),
+        SYS_READ => {
+            let ret = handle_sys_read(rt, a1, a2, a3);
+            if ret == EAGAIN && inet_is_fd_inet(rt, a1) && !inet_socket_is_nonblock(rt, a1) {
+                if let Some(next_rax) = try_coop_replay(rt, regs, SYS_READ) {
+                    return next_rax;
+                }
+            }
+            ret
+        }
         SYS_WRITE => {
             let ret = handle_sys_write(rt, a1, a2, a3);
             maybe_cooperative_thread_yield(rt, regs, ret)
@@ -8404,9 +9820,44 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
         SYS_NEWFSTATAT => {
             handle_sys_stat_at(rt, a1 as i32, a2, a3, (a4 & AT_SYMLINK_NOFOLLOW) != 0, a4)
         }
-        SYS_POLL | SYS_PPOLL => handle_sys_poll(rt, a1, a2),
-        SYS_SELECT => handle_sys_select(rt, a1 as i32, a2, a3, a4, a5, false),
-        SYS_PSELECT6 => handle_sys_select(rt, a1 as i32, a2, a3, a4, a5, true),
+        SYS_POLL | SYS_PPOLL => {
+            let ret = handle_sys_poll(rt, a1, a2);
+            let want_wait = if num == SYS_POLL {
+                (a3 as i32) != 0
+            } else {
+                a3 != 0
+            };
+            if ret > 0 {
+                rt.inet_wait_yields = 0;
+            } else if ret == 0 && want_wait {
+                if let Some(next_rax) = try_coop_replay(rt, regs, num) {
+                    return next_rax;
+                }
+            }
+            ret
+        }
+        SYS_SELECT => {
+            let ret = handle_sys_select(rt, a1 as i32, a2, a3, a4, a5, false);
+            if ret > 0 {
+                rt.inet_wait_yields = 0;
+            } else if ret == 0 && a5 != 0 {
+                if let Some(next_rax) = try_coop_replay(rt, regs, num) {
+                    return next_rax;
+                }
+            }
+            ret
+        }
+        SYS_PSELECT6 => {
+            let ret = handle_sys_select(rt, a1 as i32, a2, a3, a4, a5, true);
+            if ret > 0 {
+                rt.inet_wait_yields = 0;
+            } else if ret == 0 && a5 != 0 {
+                if let Some(next_rax) = try_coop_replay(rt, regs, num) {
+                    return next_rax;
+                }
+            }
+            ret
+        }
         SYS_LSEEK => handle_sys_lseek(rt, a1, a2 as i64, a3),
         SYS_MMAP => handle_sys_mmap(rt, a1, a2, a3, a4, a5 as i64, a6),
         SYS_MPROTECT => handle_sys_mprotect(rt, a1, a2, a3),
@@ -8431,7 +9882,23 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
             }
             0
         }
-        SYS_IOCTL => ENOTTY,
+        SYS_IOCTL => {
+            if a2 == FIONBIO && a3 != 0 && verify_user_range(a3, 4, 4) {
+                if let Some(OpenFile { kind: OpenFileKind::InetSocket(sock), fl_flags, .. }) =
+                    get_open_file_mut(rt, a1)
+                {
+                    let on = unsafe { core::ptr::read_unaligned(a3 as *const i32) } != 0;
+                    if on {
+                        *fl_flags |= O_NONBLOCK as u32;
+                    } else {
+                        *fl_flags &= !(O_NONBLOCK as u32);
+                    }
+                    sock.with_lock(|s| s.nonblock = on);
+                    return 0;
+                }
+            }
+            ENOTTY
+        }
         SYS_PREAD64 => handle_sys_pread64(rt, a1, a2, a3, a4 as i64),
         SYS_PWRITE64 => handle_sys_pwrite64(rt, a1, a2, a3, a4 as i64),
         SYS_READV => handle_sys_readv(rt, a1, a2, a3),
@@ -8527,24 +9994,61 @@ pub extern "C" fn syscall_dispatch(regs: &mut SyscallRegs) -> i64 {
         }
         SYS_SOCKET => handle_sys_socket(rt, a1, a2, a3),
         SYS_CONNECT => handle_sys_connect(rt, a1, a2, a3),
-        SYS_ACCEPT => handle_sys_accept(rt, a1, 0),
-        SYS_ACCEPT4 => handle_sys_accept(rt, a1, a4),
-        SYS_SENDTO => handle_sys_write(rt, a1, a2, a3),
-        SYS_RECVFROM => handle_sys_recvfrom(rt, a1, a2, a3, a5, a6),
+        SYS_ACCEPT => {
+            let ret = handle_sys_accept(rt, a1, 0, a2, a3);
+            if ret == EAGAIN && inet_is_fd_inet(rt, a1) && !inet_socket_is_nonblock(rt, a1) {
+                if let Some(next_rax) = try_coop_replay(rt, regs, SYS_ACCEPT) {
+                    return next_rax;
+                }
+            }
+            ret
+        }
+        SYS_ACCEPT4 => {
+            let ret = handle_sys_accept(rt, a1, a4, a2, a3);
+            if ret == EAGAIN && inet_is_fd_inet(rt, a1) && !inet_socket_is_nonblock(rt, a1) {
+                if let Some(next_rax) = try_coop_replay(rt, regs, SYS_ACCEPT4) {
+                    return next_rax;
+                }
+            }
+            ret
+        }
+        SYS_SENDTO => handle_sys_sendto(rt, a1, a2, a3, a5, a6),
+        SYS_RECVFROM => {
+            let ret = handle_sys_recvfrom(rt, a1, a2, a3, a5, a6);
+            if ret == EAGAIN && inet_is_fd_inet(rt, a1) && !inet_socket_is_nonblock(rt, a1) {
+                if let Some(next_rax) = try_coop_replay(rt, regs, SYS_RECVFROM) {
+                    return next_rax;
+                }
+            }
+            ret
+        }
         SYS_SENDMSG => handle_sys_sendmsg(rt, a1, a2, a3),
         SYS_RECVMSG => handle_sys_recvmsg(rt, a1, a2, a3),
+        SYS_SHUTDOWN => handle_sys_shutdown(rt, a1, a2 as i32),
         SYS_BIND => handle_sys_bind(rt, a1, a2, a3),
-        SYS_LISTEN => handle_sys_listen(rt, a1),
+        SYS_LISTEN => handle_sys_listen(rt, a1, a2 as i32),
         SYS_GETSOCKNAME => handle_sys_getsockname(rt, a1, a2, a3),
+        SYS_GETPEERNAME => handle_sys_getpeername(rt, a1, a2, a3),
         SYS_SOCKETPAIR => handle_sys_socketpair(rt, a1, a2, a4),
-        SYS_SETSOCKOPT | SYS_GETSOCKOPT => handle_sys_setsockopt(rt, a1),
+        SYS_SETSOCKOPT => handle_sys_setsockopt(rt, a1, a2 as i32, a3 as i32, a4, a5),
+        SYS_GETSOCKOPT => handle_sys_getsockopt(rt, a1, a2 as i32, a3 as i32, a4, a5),
         SYS_CLONE => handle_sys_clone(rt, regs, a1, a2, a3, a4, a5),
         SYS_FORK | SYS_VFORK => handle_sys_fork_common(rt, regs, 0, 0, 0, 0),
         SYS_EXECVE => handle_sys_execve(rt, a1, a2, a3, policy),
         SYS_EPOLL_CREATE => handle_sys_epoll_create(rt, 0),
         SYS_EPOLL_CREATE1 => handle_sys_epoll_create(rt, a1),
         SYS_EPOLL_CTL => handle_sys_epoll_ctl(rt, a1, a2, a3 as i32, a4),
-        SYS_EPOLL_WAIT | SYS_EPOLL_PWAIT => handle_sys_epoll_wait(rt, a1, a2, a3 as i32),
+        SYS_EPOLL_WAIT | SYS_EPOLL_PWAIT => {
+            let ret = handle_sys_epoll_wait(rt, a1, a2, a3 as i32, a4 as i32);
+            if ret > 0 {
+                rt.inet_wait_yields = 0;
+            } else if ret == 0 && (a4 as i32) != 0 {
+                if let Some(next_rax) = try_coop_replay(rt, regs, num) {
+                    return next_rax;
+                }
+            }
+            ret
+        }
         SYS_INOTIFY_INIT => handle_sys_inotify_init1(rt, 0),
         SYS_INOTIFY_INIT1 => handle_sys_inotify_init1(rt, a1),
         SYS_INOTIFY_ADD_WATCH => handle_sys_inotify_add_watch(rt, a1, a2, a3 as u32),
@@ -8929,7 +10433,7 @@ pub fn abort_user_from_fault(code: i64) -> ! {
 }
 
 // ============================================================================
-// Wave 3 (v91.0.0) End-to-End Linux ABI Expansion Self-Test
+// Wave 3 (v92.0.0) End-to-End Linux ABI Expansion Self-Test
 // ============================================================================
 
 #[allow(dead_code)]
@@ -8994,7 +10498,7 @@ fn write_u_cstr(addr: u64, s: &[u8]) {
     }
 }
 
-/// Runs the Wave 3 (`v91.0.0`) Linux ABI expansion verification across `io_uring`,
+/// Runs the Wave 3 (`v92.0.0`) Linux ABI expansion verification across `io_uring`,
 /// `inotify`, `memfd_create` + file sealing + `AF_UNIX` `SCM_RIGHTS`, `AF_NETLINK`
 /// (`RTM_GETLINK` / `RTM_GETADDR`), `eventfd2` / `signalfd4` / `timerfd`, and `/proc/sys`.
 #[allow(dead_code)]
@@ -10072,7 +11576,8 @@ pub fn linux_abi_v80_selftest() -> bool {
     all_ok
 }
 
-/// Runs the WMOS `v91.0.0` GNU GCC Ring-3 Linux/POSIX ABI self-test verifying:
+
+/// Runs the WMOS `v92.0.0` GNU GCC Ring-3 Linux/POSIX ABI self-test verifying:
 /// unique FNV-1a `st_ino` hashing & `O_EXCL`, per-process `cwd` + `dirfd` path resolution,
 /// shared `Arc<PipeLock>` `O_CLOEXEC` EOF & `dup2`/`dup3` `stdio_redir`, `umask`,
 /// `/proc/self/exe` `readlink`/`readlinkat`, `statfs`, `getrusage`, `times`, and `prlimit64`.
@@ -10412,8 +11917,9 @@ pub fn posix_execve_gcc_abi_v87_selftest() -> bool {
     all_ok
 }
 
+
 // ============================================================================
-// Wave 5 (v91.0.0) Ring-3 POSIX Threads & Futex Cooperative Context Self-Test
+// Wave 5 (v92.0.0) Ring-3 POSIX Threads & Futex Cooperative Context Self-Test
 // ============================================================================
 
 #[allow(dead_code)]
@@ -10977,6 +12483,7 @@ pub fn posix_pthreads_futex_v89_selftest() -> bool {
     }
     all_ok
 }
+
 
 /// Deterministic kernel boot self-test verifying `SYS_STATX (332)`, C++20 `<filesystem>` VFS ops
 /// (`mkdirat`/`getdents64`/`rename`/`unlinkat(AT_REMOVEDIR)`), timed `FUTEX_WAIT`/`FUTEX_WAIT_BITSET`
@@ -11678,6 +13185,385 @@ pub fn posix_statx_fs_chrono_v91_selftest() -> bool {
             statx_ok,
             futex_timed_ok,
             poll_select_ok
+        );
+    }
+    all_ok
+}
+
+// ============================================================================
+// Wave 5 (v92.0.0) Ring-3 AF_INET (TCP/UDP) + epoll + brew/open/osascript Self-Test
+// ============================================================================
+
+/// Deterministic kernel boot self-test exercising Ring-3 `AF_INET` loopback TCP
+/// (`socket`/`setsockopt`/`getsockopt`/`bind(0)`/`getsockname`/`listen`/`epoll`/`connect`/
+/// `getpeername`/`accept`/`send`/`recv`/`shutdown` EOF), loopback UDP (`sendto`/`recvfrom`
+/// preserving source address), and `macos_cli` `brew doctor`/`open -a`/`osascript` paths.
+#[allow(dead_code)]
+pub fn posix_inet_epoll_brew_v92_selftest() -> bool {
+    let Ok(mut user_space) = UserAddressSpace::create_user_space() else {
+        return false;
+    };
+    const SCRATCH_BASE: u64 = 0x0000_0000_1140_0000;
+    for p in 0..2u64 {
+        if user_space
+            .ensure_user_page(SCRATCH_BASE + p * PAGE_SIZE, true)
+            .is_err()
+        {
+            return false;
+        }
+    }
+
+    const SRV_ADDR_VA: u64 = SCRATCH_BASE + 0x000;
+    const CLI_ADDR_VA: u64 = SCRATCH_BASE + 0x020;
+    const PEER_ADDR_VA: u64 = SCRATCH_BASE + 0x040;
+    const FROM_ADDR_VA: u64 = SCRATCH_BASE + 0x060;
+    const LEN_VA: u64 = SCRATCH_BASE + 0x080;
+    const OPT_VA: u64 = SCRATCH_BASE + 0x090;
+    const OPTLEN_VA: u64 = SCRATCH_BASE + 0x0A0;
+    const EV_VA: u64 = SCRATCH_BASE + 0x0C0;
+    const EVS_VA: u64 = SCRATCH_BASE + 0x100;
+    const BUF_VA: u64 = SCRATCH_BASE + 0x200;
+
+    let write_sockaddr_in = |va: u64, ip: [u8; 4], port: u16| {
+        let mut raw = [0u8; 16];
+        raw[0..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
+        raw[2..4].copy_from_slice(&port.to_be_bytes());
+        raw[4..8].copy_from_slice(&ip);
+        unsafe {
+            copy_nonoverlapping(raw.as_ptr(), va as *mut u8, 16);
+        }
+    };
+    let read_port = |va: u64| -> u16 {
+        let mut b = [0u8; 2];
+        unsafe {
+            copy_nonoverlapping((va + 2) as *const u8, b.as_mut_ptr(), 2);
+        }
+        u16::from_be_bytes(b)
+    };
+
+    let cur_user = auth::current_user();
+    let mut rt = Box::new(UserRuntime::new_for_process(
+        9200,
+        1,
+        cur_user.uid,
+        cur_user.gid,
+        &mut user_space as *mut UserAddressSpace,
+        0x0000_0000_1340_0000,
+        &[],
+        false,
+    ));
+
+    let rflags: u64;
+    unsafe {
+        asm!("pushfq", "pop {}", out(reg) rflags, options(nomem, preserves_flags));
+    }
+    let saved_if = (rflags & 0x200) != 0;
+    cpu::cli();
+    let caller_cr3 = vmm::kernel_cr3();
+
+    let mut saved_fx = Box::new(crate::arch::cpu::Ring3FxSaveArea::default_user_state());
+    cpu::fxsave64_to(&mut saved_fx);
+    let prev_fs_base = unsafe { rdmsr(IA32_FS_BASE) };
+
+    let cr3_guard = unsafe {
+        let g = SelftestCr3Guard {
+            caller_cr3,
+            prev_runtime_ptr: USER_RUNTIME_PTR.load(Ordering::Acquire),
+            prev_policy: *ACTIVE_POLICY.0.get(),
+            prev_syscall_count: SYSCALL_COUNT.load(Ordering::Acquire),
+            saved_if,
+        };
+        *ACTIVE_POLICY.0.get() = SandboxPolicy::default_unrestricted();
+        SYSCALL_COUNT.store(0, Ordering::Release);
+        vmm::write_cr3(user_space.pml4_phys());
+        USER_RUNTIME_PTR.store(&mut *rt as *mut UserRuntime as usize, Ordering::Release);
+        g
+    };
+    let cpu_guard = ThreadSelftestCpuGuard {
+        prev_fs_base,
+        saved_fx,
+    };
+
+    let mut regs = SyscallRegs::zeroed();
+    let mut tcp_epoll_ok = false;
+    let mut sockopt_ok = false;
+    let mut udp_ok = false;
+
+    // 1. TCP loopback + epoll + setsockopt/getsockopt + getpeername + shutdown EOF
+    let srv = dispatch_with_regs(&mut regs, SYS_SOCKET, AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0, 0, 0, 0);
+    let cli = dispatch_with_regs(&mut regs, SYS_SOCKET, AF_INET, SOCK_STREAM, 0, 0, 0, 0);
+    let ep = dispatch_with_regs(&mut regs, SYS_EPOLL_CREATE1, O_CLOEXEC, 0, 0, 0, 0, 0);
+    if srv >= 3 && cli >= 3 && ep >= 3 {
+        unsafe {
+            core::ptr::write_unaligned(OPT_VA as *mut i32, 1i32);
+            core::ptr::write_unaligned(OPTLEN_VA as *mut u32, 4u32);
+        }
+        let s1 = dispatch_with_regs(&mut regs, SYS_SETSOCKOPT, srv as u64, SOL_SOCKET as u64, SO_REUSEADDR as u64, OPT_VA, 4, 0);
+        let s2 = dispatch_with_regs(&mut regs, SYS_SETSOCKOPT, cli as u64, IPPROTO_TCP as u64, TCP_NODELAY as u64, OPT_VA, 4, 0);
+        unsafe {
+            core::ptr::write_unaligned(OPT_VA as *mut i32, 0i32);
+            core::ptr::write_unaligned(OPTLEN_VA as *mut u32, 4u32);
+        }
+        let g1 = dispatch_with_regs(&mut regs, SYS_GETSOCKOPT, srv as u64, SOL_SOCKET as u64, SO_REUSEADDR as u64, OPT_VA, OPTLEN_VA, 0);
+        let g1_val = unsafe { core::ptr::read_unaligned(OPT_VA as *const i32) };
+        unsafe {
+            core::ptr::write_unaligned(OPT_VA as *mut i32, 99i32);
+            core::ptr::write_unaligned(OPTLEN_VA as *mut u32, 4u32);
+        }
+        let g2 = dispatch_with_regs(&mut regs, SYS_GETSOCKOPT, cli as u64, SOL_SOCKET as u64, SO_ERROR as u64, OPT_VA, OPTLEN_VA, 0);
+        let g2_val = unsafe { core::ptr::read_unaligned(OPT_VA as *const i32) };
+        unsafe {
+            core::ptr::write_unaligned(OPT_VA as *mut i32, 0i32);
+            core::ptr::write_unaligned(OPTLEN_VA as *mut u32, 4u32);
+        }
+        let g3 = dispatch_with_regs(&mut regs, SYS_GETSOCKOPT, cli as u64, IPPROTO_TCP as u64, TCP_NODELAY as u64, OPT_VA, OPTLEN_VA, 0);
+        let g3_val = unsafe { core::ptr::read_unaligned(OPT_VA as *const i32) };
+        sockopt_ok = s1 == 0 && s2 == 0 && g1 == 0 && g1_val == 1 && g2 == 0 && g2_val == 0 && g3 == 0 && g3_val == 1;
+
+        write_sockaddr_in(SRV_ADDR_VA, [127, 0, 0, 1], 0);
+        let b_rc = dispatch_with_regs(&mut regs, SYS_BIND, srv as u64, SRV_ADDR_VA, 16, 0, 0, 0);
+        unsafe {
+            core::ptr::write_unaligned(LEN_VA as *mut u32, 16u32);
+        }
+        let gn_rc = dispatch_with_regs(&mut regs, SYS_GETSOCKNAME, srv as u64, SRV_ADDR_VA, LEN_VA, 0, 0, 0);
+        let srv_port = read_port(SRV_ADDR_VA);
+        let l_rc = dispatch_with_regs(&mut regs, SYS_LISTEN, srv as u64, 8, 0, 0, 0, 0);
+
+        unsafe {
+            core::ptr::write_unaligned(EV_VA as *mut u32, POLLIN as u32);
+            core::ptr::write_unaligned((EV_VA + 4) as *mut u64, srv as u64);
+        }
+        let ec1 = dispatch_with_regs(&mut regs, SYS_EPOLL_CTL, ep as u64, EPOLL_CTL_ADD, srv as u64, EV_VA, 0, 0);
+        let ew0 = dispatch_with_regs(&mut regs, SYS_EPOLL_WAIT, ep as u64, EVS_VA, 4, 0, 0, 0);
+
+        write_sockaddr_in(CLI_ADDR_VA, [127, 0, 0, 1], srv_port);
+        let c_rc = dispatch_with_regs(&mut regs, SYS_CONNECT, cli as u64, CLI_ADDR_VA, 16, 0, 0, 0);
+        unsafe {
+            core::ptr::write_unaligned(LEN_VA as *mut u32, 16u32);
+        }
+        let gp_rc = dispatch_with_regs(&mut regs, SYS_GETPEERNAME, cli as u64, PEER_ADDR_VA, LEN_VA, 0, 0, 0);
+        let peer_port_from_cli = read_port(PEER_ADDR_VA);
+
+        let ew1 = dispatch_with_regs(&mut regs, SYS_EPOLL_WAIT, ep as u64, EVS_VA, 4, 0, 0, 0);
+        let ev1_fd = unsafe { core::ptr::read_unaligned((EVS_VA + 4) as *const u64) };
+        let ev1_mask = unsafe { core::ptr::read_unaligned(EVS_VA as *const u32) };
+
+        unsafe {
+            core::ptr::write_unaligned(LEN_VA as *mut u32, 16u32);
+        }
+        let conn = dispatch_with_regs(&mut regs, SYS_ACCEPT, srv as u64, PEER_ADDR_VA, LEN_VA, 0, 0, 0);
+        if conn >= 3 {
+            unsafe {
+                core::ptr::write_unaligned(EV_VA as *mut u32, POLLIN as u32);
+                core::ptr::write_unaligned((EV_VA + 4) as *mut u64, conn as u64);
+            }
+            let ec2 = dispatch_with_regs(&mut regs, SYS_EPOLL_CTL, ep as u64, EPOLL_CTL_ADD, conn as u64, EV_VA, 0, 0);
+            const PAYLOAD: &[u8] = b"WMOS92_TCP";
+            unsafe {
+                copy_nonoverlapping(PAYLOAD.as_ptr(), BUF_VA as *mut u8, PAYLOAD.len());
+            }
+            let tx_n = dispatch_with_regs(&mut regs, SYS_SENDTO, cli as u64, BUF_VA, PAYLOAD.len() as u64, 0, 0, 0);
+            let ew2 = dispatch_with_regs(&mut regs, SYS_EPOLL_WAIT, ep as u64, EVS_VA, 4, 0, 0, 0);
+            let ev2_fd = unsafe { core::ptr::read_unaligned((EVS_VA + 4) as *const u64) };
+            unsafe {
+                write_bytes(BUF_VA as *mut u8, 0, 32);
+            }
+            let rx_n = dispatch_with_regs(&mut regs, SYS_RECVFROM, conn as u64, BUF_VA, 32, 0, 0, 0);
+            let mut got = [0u8; 10];
+            unsafe {
+                copy_nonoverlapping(BUF_VA as *const u8, got.as_mut_ptr(), 10);
+            }
+            let sh_rc = dispatch_with_regs(&mut regs, SYS_SHUTDOWN, cli as u64, SHUT_WR as u64, 0, 0, 0, 0);
+            let eof_n = dispatch_with_regs(&mut regs, SYS_RECVFROM, conn as u64, BUF_VA, 32, 0, 0, 0);
+            let _ = dispatch_with_regs(&mut regs, SYS_CLOSE, conn as u64, 0, 0, 0, 0, 0);
+
+            tcp_epoll_ok = b_rc == 0
+                && gn_rc == 0
+                && srv_port >= INET_EPHEMERAL_MIN
+                && l_rc == 0
+                && ec1 == 0
+                && ew0 == 0
+                && c_rc == 0
+                && gp_rc == 0
+                && peer_port_from_cli == srv_port
+                && ew1 == 1
+                && ev1_fd == srv as u64
+                && (ev1_mask & (POLLIN as u32)) != 0
+                && ec2 == 0
+                && tx_n == PAYLOAD.len() as i64
+                && ew2 == 1
+                && ev2_fd == conn as u64
+                && rx_n == PAYLOAD.len() as i64
+                && got.as_slice() == PAYLOAD
+                && sh_rc == 0
+                && eof_n == 0;
+        }
+    }
+    if ep >= 3 {
+        let _ = dispatch_with_regs(&mut regs, SYS_CLOSE, ep as u64, 0, 0, 0, 0, 0);
+    }
+    if cli >= 3 {
+        let _ = dispatch_with_regs(&mut regs, SYS_CLOSE, cli as u64, 0, 0, 0, 0, 0);
+    }
+    if srv >= 3 {
+        let _ = dispatch_with_regs(&mut regs, SYS_CLOSE, srv as u64, 0, 0, 0, 0, 0);
+    }
+
+    // 2. UDP loopback sendto / recvfrom round-trip preserving source port
+    let usrv = dispatch_with_regs(&mut regs, SYS_SOCKET, AF_INET, SOCK_DGRAM, 0, 0, 0, 0);
+    let ucli = dispatch_with_regs(&mut regs, SYS_SOCKET, AF_INET, SOCK_DGRAM, 0, 0, 0, 0);
+    if usrv >= 3 && ucli >= 3 {
+        write_sockaddr_in(SRV_ADDR_VA, [127, 0, 0, 1], 0);
+        write_sockaddr_in(CLI_ADDR_VA, [127, 0, 0, 1], 0);
+        let b1 = dispatch_with_regs(&mut regs, SYS_BIND, usrv as u64, SRV_ADDR_VA, 16, 0, 0, 0);
+        let b2 = dispatch_with_regs(&mut regs, SYS_BIND, ucli as u64, CLI_ADDR_VA, 16, 0, 0, 0);
+        unsafe {
+            core::ptr::write_unaligned(LEN_VA as *mut u32, 16u32);
+        }
+        let g1 = dispatch_with_regs(&mut regs, SYS_GETSOCKNAME, usrv as u64, SRV_ADDR_VA, LEN_VA, 0, 0, 0);
+        unsafe {
+            core::ptr::write_unaligned(LEN_VA as *mut u32, 16u32);
+        }
+        let g2 = dispatch_with_regs(&mut regs, SYS_GETSOCKNAME, ucli as u64, CLI_ADDR_VA, LEN_VA, 0, 0, 0);
+        let cli_port = read_port(CLI_ADDR_VA);
+
+        const UDP_MSG: &[u8] = b"WMOS92";
+        unsafe {
+            copy_nonoverlapping(UDP_MSG.as_ptr(), BUF_VA as *mut u8, UDP_MSG.len());
+        }
+        let s1 = dispatch_with_regs(&mut regs, SYS_SENDTO, ucli as u64, BUF_VA, 6, 0, SRV_ADDR_VA, 16);
+        unsafe {
+            write_bytes(BUF_VA as *mut u8, 0, 16);
+            core::ptr::write_unaligned(LEN_VA as *mut u32, 16u32);
+        }
+        let r1 = dispatch_with_regs(&mut regs, SYS_RECVFROM, usrv as u64, BUF_VA, 16, 0, FROM_ADDR_VA, LEN_VA);
+        let from_port = read_port(FROM_ADDR_VA);
+        let mut r1_buf = [0u8; 6];
+        unsafe {
+            copy_nonoverlapping(BUF_VA as *const u8, r1_buf.as_mut_ptr(), 6);
+        }
+        let s2 = dispatch_with_regs(&mut regs, SYS_SENDTO, usrv as u64, BUF_VA, 6, 0, FROM_ADDR_VA, 16);
+        unsafe {
+            write_bytes(BUF_VA as *mut u8, 0, 16);
+            core::ptr::write_unaligned(LEN_VA as *mut u32, 16u32);
+        }
+        let r2 = dispatch_with_regs(&mut regs, SYS_RECVFROM, ucli as u64, BUF_VA, 16, 0, FROM_ADDR_VA, LEN_VA);
+        let mut r2_buf = [0u8; 6];
+        unsafe {
+            copy_nonoverlapping(BUF_VA as *const u8, r2_buf.as_mut_ptr(), 6);
+        }
+        udp_ok = b1 == 0
+            && b2 == 0
+            && g1 == 0
+            && g2 == 0
+            && s1 == 6
+            && r1 == 6
+            && from_port == cli_port
+            && r1_buf.as_slice() == UDP_MSG
+            && s2 == 6
+            && r2 == 6
+            && r2_buf.as_slice() == UDP_MSG;
+    }
+    if ucli >= 3 {
+        let _ = dispatch_with_regs(&mut regs, SYS_CLOSE, ucli as u64, 0, 0, 0, 0, 0);
+    }
+    if usrv >= 3 {
+        let _ = dispatch_with_regs(&mut regs, SYS_CLOSE, usrv as u64, 0, 0, 0, 0, 0);
+    }
+
+    let _ = rt.finish_and_take_stdout();
+    drop(cpu_guard);
+    drop(cr3_guard);
+    drop(rt);
+    drop(user_space);
+
+    // 3. macOS brew doctor / open -a / osascript CLI checks
+    let summary = crate::boot_info::BootSummary {
+        limine_revision: 3,
+        hhdm_offset: 0xFFFF_8000_0000_0000,
+        memmap_entries: 8,
+        total_ram_bytes: 512 * 1024 * 1024,
+        usable_ram_bytes: 500 * 1024 * 1024,
+        fb: crate::boot_info::FramebufferInfo {
+            addr: core::ptr::null_mut(),
+            width: 1280,
+            height: 720,
+            pitch: 1280 * 4,
+            bpp: 32,
+            red_mask_size: 8,
+            red_mask_shift: 16,
+            green_mask_size: 8,
+            green_mask_shift: 8,
+            blue_mask_size: 8,
+            blue_mask_shift: 0,
+        },
+    };
+    let mut cwd = String::from("/");
+    let mut prev_cwd = String::from("/");
+    let mut env = alloc::collections::BTreeMap::new();
+    let mut aliases = alloc::collections::BTreeMap::new();
+    let history: Vec<String> = Vec::new();
+    let mut dir_stack: Vec<String> = Vec::new();
+    let mut ctx = crate::shell_compat::ShellContext {
+        cwd: &mut cwd,
+        prev_cwd: &mut prev_cwd,
+        env: &mut env,
+        aliases: &mut aliases,
+        history: &history,
+        dir_stack: &mut dir_stack,
+        last_exit_code: 0,
+        active_ui: crate::gfx::plugin::UiPluginId::MacOs,
+        active_theme: crate::gfx::color::Theme::Dark,
+        summary: &summary,
+    };
+    let run_cli = |c: &mut crate::shell_compat::ShellContext<'_>, prog: &str, args: &[&str]| {
+        let owned: Vec<String> = args.iter().map(|s| String::from(*s)).collect();
+        crate::shell_compat::macos_cli::dispatch(prog, &owned, None, c)
+    };
+    let brew_ok = run_cli(&mut ctx, "brew", &["doctor"])
+        .map(|r| {
+            r.exit_code == 0
+                && r.lines
+                    .iter()
+                    .any(|(l, _)| l.contains("Your system is ready to brew."))
+        })
+        .unwrap_or(false);
+    let open_apps_ok = [
+        ("Passwords", 7usize),
+        ("Reminders", 12usize),
+        ("Clock", 12usize),
+        ("Freeform", 3usize),
+        ("Time Machine", 0usize),
+        ("iPhone Mirroring", 8usize),
+        ("Code Studio", 1usize),
+    ]
+    .iter()
+    .all(|(name, idx)| {
+        run_cli(&mut ctx, "open", &["-a", name])
+            .map(|r| r.exit_code == 0 && r.action == crate::shell::ShellAction::OpenApp(*idx))
+            .unwrap_or(false)
+    });
+    let osa_ok = run_cli(
+        &mut ctx,
+        "osascript",
+        &["-e", "tell application \"System Events\" to get every window"],
+    )
+    .map(|r| r.exit_code == 0 && r.lines.iter().any(|(l, _)| l.contains("Finder")))
+    .unwrap_or(false);
+    let brew_open_ok = brew_ok && open_apps_ok && osa_ok;
+
+    let all_ok = tcp_epoll_ok && udp_ok && sockopt_ok && brew_open_ok;
+    if all_ok {
+        serial_println!(
+            "[wmos] posix_inet_epoll_brew_v92 selftest ok tcp_epoll=ok udp=ok sockopt=ok brew_open=ok"
+        );
+    } else {
+        serial_println!(
+            "[wmos] posix_inet_epoll_brew_v92 selftest fail tcp_epoll={} udp={} sockopt={} brew_open={}",
+            tcp_epoll_ok,
+            udp_ok,
+            sockopt_ok,
+            brew_open_ok
         );
     }
     all_ok

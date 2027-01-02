@@ -1,4 +1,5 @@
 pub mod a11y;
+pub mod apple_intelligence;
 pub mod apple_suite;
 pub mod apple_utils;
 pub mod apps;
@@ -31,6 +32,7 @@ pub mod plugin;
 pub mod png;
 pub mod productivity;
 pub mod richtext;
+pub mod sequoia_continuity;
 pub mod shortcuts;
 pub mod svg;
 pub mod sys_overlays;

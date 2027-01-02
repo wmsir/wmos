@@ -1,4 +1,4 @@
-//! Wave 1 (`v91.0.0`) System Overlays: 32-Emoji Picker, Print-to-PDF Dialog,
+//! Wave 1 (`v92.0.0`) System Overlays: 32-Emoji Picker, Print-to-PDF Dialog,
 //! Local LAN AirDrop Sheet, Per-App Audio Mixer & Chimes, and Capture HUD helper.
 //!
 //! 100% pure-integer `#![no_std]` Apple Liquid Glass system popovers with zero floating-point math.
@@ -2253,7 +2253,7 @@ impl SysOverlayManager {
 }
 
 // ============================================================================
-// Self-Test Suite (`v91.0.0`)
+// Self-Test Suite (`v92.0.0`)
 // ============================================================================
 
 /// Verifies all Wave 1 S4 deliverables:
@@ -2481,7 +2481,7 @@ pub fn sys_overlays_v74_selftest() -> bool {
     true
 }
 
-/// Self-test for WMOS v91.0.0 System Overlays Sequoia Liquid Glass & SF Symbols Polish:
+/// Self-test for WMOS v92.0.0 System Overlays Sequoia Liquid Glass & SF Symbols Polish:
 /// verifies `1px` top specular glass rims, Sequoia `r = 8` capsule primary buttons,
 /// `icons::draw_wmos_emblem`, and all 9 overlay SF Symbols across every modal sheet.
 pub fn desktop_overlays_v91_selftest() -> bool {

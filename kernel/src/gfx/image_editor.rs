@@ -3835,7 +3835,7 @@ fn draw_histogram_card(
     }
 }
 
-/// Aggregated WMOS v91.0.0 Media & Comms Pro self-test covering Apple Photos Pro,
+/// Aggregated WMOS v92.0.0 Media & Comms Pro self-test covering Apple Photos Pro,
 /// Apple Safari Pro, Apple Messages Pro, and Apple Music/QuickTime Pro.
 #[allow(dead_code)]
 pub fn media_comms_v69_selftest() -> bool {
@@ -3959,4 +3959,416 @@ pub fn media_comms_v69_selftest() -> bool {
         );
     }
     ok
+}
+
+// ============================================================================
+// Pure-Integer Clean Up Retouch Brush, 256-Bin Histogram & Tone Curve (v92.0.0)
+// ============================================================================
+
+/// Full-resolution 256-bin RGB and luminance histogram for photo grading.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Histogram256 {
+    pub r: [u32; 256],
+    pub g: [u32; 256],
+    pub b: [u32; 256],
+    pub luma: [u32; 256],
+    pub total_pixels: u32,
+}
+
+#[allow(dead_code)]
+impl Histogram256 {
+    pub const fn empty() -> Self {
+        Self {
+            r: [0; 256],
+            g: [0; 256],
+            b: [0; 256],
+            luma: [0; 256],
+            total_pixels: 0,
+        }
+    }
+}
+
+/// Pure-integer tone-curve presets for generating 256-entry lookup tables.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToneCurvePreset {
+    Linear,
+    AutoContrast,
+    VividPunch,
+    ShadowLift,
+    HighKey,
+    MatteFilm,
+}
+
+/// Computes a 256-bin RGB + BT.601 luminance histogram over a tightly packed RGBA buffer.
+#[allow(dead_code)]
+pub fn compute_histogram_256(rgba: &[u8], width: usize, height: usize) -> Histogram256 {
+    let mut hist = Histogram256::empty();
+    let Some(count) = width.checked_mul(height) else {
+        return hist;
+    };
+    let Some(req) = count.checked_mul(4) else {
+        return hist;
+    };
+    if count == 0 || rgba.len() < req {
+        return hist;
+    }
+    for px in 0..count {
+        let off = px * 4;
+        let r = rgba[off];
+        let g = rgba[off + 1];
+        let b = rgba[off + 2];
+        let y = ((77u32 * r as u32 + 150u32 * g as u32 + 29u32 * b as u32) >> 8).min(255) as usize;
+        hist.r[r as usize] = hist.r[r as usize].saturating_add(1);
+        hist.g[g as usize] = hist.g[g as usize].saturating_add(1);
+        hist.b[b as usize] = hist.b[b as usize].saturating_add(1);
+        hist.luma[y] = hist.luma[y].saturating_add(1);
+    }
+    hist.total_pixels = count.min(u32::MAX as usize) as u32;
+    hist
+}
+
+/// Computes a 256-bin RGB + BT.601 luminance histogram over `Color` pixels.
+#[allow(dead_code)]
+pub fn compute_histogram_256_colors(pixels: &[Color], width: usize, height: usize) -> Histogram256 {
+    let mut hist = Histogram256::empty();
+    let Some(count) = width.checked_mul(height) else {
+        return hist;
+    };
+    let n = count.min(pixels.len());
+    for &c in pixels.iter().take(n) {
+        let y = ((77u32 * c.r as u32 + 150u32 * c.g as u32 + 29u32 * c.b as u32) >> 8).min(255)
+            as usize;
+        hist.r[c.r as usize] = hist.r[c.r as usize].saturating_add(1);
+        hist.g[c.g as usize] = hist.g[c.g as usize].saturating_add(1);
+        hist.b[c.b as usize] = hist.b[c.b as usize].saturating_add(1);
+        hist.luma[y] = hist.luma[y].saturating_add(1);
+    }
+    hist.total_pixels = n.min(u32::MAX as usize) as u32;
+    hist
+}
+
+/// Generates a pure-integer 256-entry tone-curve LUT for `preset` and `hist`.
+#[allow(dead_code)]
+pub fn build_tone_curve_lut(preset: ToneCurvePreset, hist: &Histogram256) -> [u8; 256] {
+    let mut lut = [0u8; 256];
+    match preset {
+        ToneCurvePreset::Linear => {
+            for i in 0..256 {
+                lut[i] = i as u8;
+            }
+        }
+        ToneCurvePreset::AutoContrast => {
+            let total = hist.total_pixels;
+            if total == 0 {
+                for i in 0..256 {
+                    lut[i] = i as u8;
+                }
+                return lut;
+            }
+            let lo_t = ((total as u64) * 2) / 100;
+            let hi_t = ((total as u64) * 98) / 100;
+            let mut acc: u64 = 0;
+            let mut lo: i32 = 0;
+            let mut hi: i32 = 255;
+            let mut got_lo = false;
+            for (bin, &cnt) in hist.luma.iter().enumerate() {
+                acc = acc.saturating_add(cnt as u64);
+                if !got_lo && acc >= lo_t {
+                    lo = bin as i32;
+                    got_lo = true;
+                }
+                if acc >= hi_t {
+                    hi = bin as i32;
+                    break;
+                }
+            }
+            if hi <= lo + 4 {
+                for i in 0..256 {
+                    lut[i] = i as u8;
+                }
+            } else {
+                let span = hi - lo;
+                for i in 0..256 {
+                    let v = (((i as i32 - lo) * 255) / span).clamp(0, 255);
+                    lut[i] = v as u8;
+                }
+            }
+        }
+        ToneCurvePreset::VividPunch => {
+            // Pure-integer cubic-like S-curve: deepens shadows slightly, boosts highlights smoothly.
+            for i in 0..256 {
+                let x = i as i32;
+                let t = (x * x * (765 - 2 * x)) / (255 * 255);
+                let blended = (x * 160 + t * 96) / 256;
+                lut[i] = blended.clamp(0, 255) as u8;
+            }
+        }
+        ToneCurvePreset::ShadowLift => {
+            // Integer quadratic toe lift keeping white point anchored at 255.
+            for i in 0..256 {
+                let x = i as i32;
+                let lift = ((255 - x) * x) / 640;
+                lut[i] = (x + lift).clamp(0, 255) as u8;
+            }
+        }
+        ToneCurvePreset::HighKey => {
+            for i in 0..256 {
+                let x = i as i32;
+                let lifted = (x * 224) / 255 + 31;
+                lut[i] = lifted.clamp(0, 255) as u8;
+            }
+        }
+        ToneCurvePreset::MatteFilm => {
+            // Raised black point (18) and soft ceiling (240).
+            for i in 0..256 {
+                let x = i as i32;
+                let v = 18 + (x * 222) / 255;
+                lut[i] = v.clamp(0, 255) as u8;
+            }
+        }
+    }
+    lut
+}
+
+/// Applies a 256-entry RGB tone-curve LUT in place to an RGBA pixel buffer (preserving alpha).
+#[allow(dead_code)]
+pub fn apply_tone_curve_rgba(rgba: &mut [u8], width: usize, height: usize, lut: &[u8; 256]) {
+    let Some(count) = width.checked_mul(height) else {
+        return;
+    };
+    let Some(req) = count.checked_mul(4) else {
+        return;
+    };
+    if rgba.len() < req {
+        return;
+    }
+    for px in 0..count {
+        let off = px * 4;
+        rgba[off] = lut[rgba[off] as usize];
+        rgba[off + 1] = lut[rgba[off + 1] as usize];
+        rgba[off + 2] = lut[rgba[off + 2] as usize];
+    }
+}
+
+/// Telemetry returned by [`clean_up_inpaint_brush`] and [`clean_up_inpaint_stroke`].
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CleanUpResult {
+    pub pixels_inpainted: usize,
+    pub passes: u8,
+    pub avg_delta: u32,
+}
+
+/// Pure-integer neighborhood patch-inpainting `Clean Up` (`智能消除`) retouch brush.
+///
+/// Iteratively fills pixels inside the circular brush `(cx, cy, radius)` from valid surrounding
+/// pixels (8-connected weighted diffusion with unmasked neighbors preferred first so blemishes
+/// and stray objects converge smoothly into the surrounding background while preserving alpha).
+#[allow(dead_code)]
+pub fn clean_up_inpaint_brush(
+    rgba: &mut [u8],
+    width: usize,
+    height: usize,
+    cx: usize,
+    cy: usize,
+    radius: usize,
+    passes: u8,
+) -> CleanUpResult {
+    let Some(total) = width.checked_mul(height) else {
+        return CleanUpResult {
+            pixels_inpainted: 0,
+            passes: 0,
+            avg_delta: 0,
+        };
+    };
+    let Some(req) = total.checked_mul(4) else {
+        return CleanUpResult {
+            pixels_inpainted: 0,
+            passes: 0,
+            avg_delta: 0,
+        };
+    };
+    if total == 0 || radius == 0 || rgba.len() < req {
+        return CleanUpResult {
+            pixels_inpainted: 0,
+            passes: 0,
+            avg_delta: 0,
+        };
+    }
+
+    let r = radius.min(48);
+    let r2 = (r as i64) * (r as i64);
+    let x0 = cx.saturating_sub(r);
+    let y0 = cy.saturating_sub(r);
+    let x1 = cx.saturating_add(r).min(width.saturating_sub(1));
+    let y1 = cy.saturating_add(r).min(height.saturating_sub(1));
+    let patch_w = x1.saturating_sub(x0) + 1;
+    let patch_h = y1.saturating_sub(y0) + 1;
+    let patch_len = patch_w * patch_h;
+
+    let mut target_mask = vec![false; patch_len];
+    let mut targets: Vec<(usize, usize)> = Vec::new();
+    for py in y0..=y1 {
+        let dy = py as i64 - cy as i64;
+        for px in x0..=x1 {
+            let dx = px as i64 - cx as i64;
+            if dx * dx + dy * dy <= r2 {
+                let idx = (py - y0) * patch_w + (px - x0);
+                target_mask[idx] = true;
+                targets.push((px, py));
+            }
+        }
+    }
+    if targets.is_empty() {
+        return CleanUpResult {
+            pixels_inpainted: 0,
+            passes: 0,
+            avg_delta: 0,
+        };
+    }
+
+    // Snapshot original RGB for delta telemetry.
+    let mut orig_rgb: Vec<(u8, u8, u8)> = Vec::with_capacity(targets.len());
+    for &(px, py) in &targets {
+        let off = (py * width + px) * 4;
+        orig_rgb.push((rgba[off], rgba[off + 1], rgba[off + 2]));
+    }
+
+    // Compute mean color of the outer unmasked ring as a stable fallback seed.
+    let rx0 = cx.saturating_sub(r + 2);
+    let ry0 = cy.saturating_sub(r + 2);
+    let rx1 = cx.saturating_add(r + 2).min(width.saturating_sub(1));
+    let ry1 = cy.saturating_add(r + 2).min(height.saturating_sub(1));
+    let ring_r2 = ((r + 2) as i64) * ((r + 2) as i64);
+    let mut ring_sr: u64 = 0;
+    let mut ring_sg: u64 = 0;
+    let mut ring_sb: u64 = 0;
+    let mut ring_cnt: u64 = 0;
+    for py in ry0..=ry1 {
+        let dy = py as i64 - cy as i64;
+        for px in rx0..=rx1 {
+            let dx = px as i64 - cx as i64;
+            let d2 = dx * dx + dy * dy;
+            if d2 > r2 && d2 <= ring_r2 {
+                let off = (py * width + px) * 4;
+                ring_sr += rgba[off] as u64;
+                ring_sg += rgba[off + 1] as u64;
+                ring_sb += rgba[off + 2] as u64;
+                ring_cnt += 1;
+            }
+        }
+    }
+    if ring_cnt > 0 {
+        let seed_r = (ring_sr / ring_cnt) as u8;
+        let seed_g = (ring_sg / ring_cnt) as u8;
+        let seed_b = (ring_sb / ring_cnt) as u8;
+        for &(px, py) in &targets {
+            let off = (py * width + px) * 4;
+            rgba[off] = seed_r;
+            rgba[off + 1] = seed_g;
+            rgba[off + 2] = seed_b;
+        }
+    }
+
+    let num_passes = passes.clamp(1, 8);
+    let mut next_rgb = vec![(0u8, 0u8, 0u8); targets.len()];
+    let dirs: [(isize, isize, u32); 8] = [
+        (-1, 0, 2),
+        (1, 0, 2),
+        (0, -1, 2),
+        (0, 1, 2),
+        (-1, -1, 1),
+        (1, -1, 1),
+        (-1, 1, 1),
+        (1, 1, 1),
+    ];
+
+    for _pass in 0..num_passes {
+        for (ti, &(px, py)) in targets.iter().enumerate() {
+            let mut sr: u32 = 0;
+            let mut sg: u32 = 0;
+            let mut sb: u32 = 0;
+            let mut wt_sum: u32 = 0;
+            for &(dx, dy, base_w) in &dirs {
+                let nx = px as isize + dx;
+                let ny = py as isize + dy;
+                if nx < 0 || ny < 0 || nx >= width as isize || ny >= height as isize {
+                    continue;
+                }
+                let nux = nx as usize;
+                let nuy = ny as usize;
+                let is_masked = if nux >= x0 && nux <= x1 && nuy >= y0 && nuy <= y1 {
+                    target_mask[(nuy - y0) * patch_w + (nux - x0)]
+                } else {
+                    false
+                };
+                // Weight boundary (unmasked) neighbors 3x higher to propagate real texture inward.
+                let w = if is_masked { base_w } else { base_w * 3 };
+                let off = (nuy * width + nux) * 4;
+                sr += rgba[off] as u32 * w;
+                sg += rgba[off + 1] as u32 * w;
+                sb += rgba[off + 2] as u32 * w;
+                wt_sum += w;
+            }
+            if wt_sum > 0 {
+                next_rgb[ti] = ((sr / wt_sum) as u8, (sg / wt_sum) as u8, (sb / wt_sum) as u8);
+            } else {
+                let off = (py * width + px) * 4;
+                next_rgb[ti] = (rgba[off], rgba[off + 1], rgba[off + 2]);
+            }
+        }
+        for (ti, &(px, py)) in targets.iter().enumerate() {
+            let off = (py * width + px) * 4;
+            rgba[off] = next_rgb[ti].0;
+            rgba[off + 1] = next_rgb[ti].1;
+            rgba[off + 2] = next_rgb[ti].2;
+        }
+    }
+
+    let mut delta_sum: u64 = 0;
+    for (ti, &(px, py)) in targets.iter().enumerate() {
+        let off = (py * width + px) * 4;
+        let (or, og, ob) = orig_rgb[ti];
+        delta_sum += (rgba[off].abs_diff(or) as u64)
+            + (rgba[off + 1].abs_diff(og) as u64)
+            + (rgba[off + 2].abs_diff(ob) as u64);
+    }
+    let avg_delta = (delta_sum / (targets.len() as u64 * 3)) as u32;
+    CleanUpResult {
+        pixels_inpainted: targets.len(),
+        passes: num_passes,
+        avg_delta,
+    }
+}
+
+/// Applies the `Clean Up` patch-inpainting brush across a sequence of stroke points.
+#[allow(dead_code)]
+pub fn clean_up_inpaint_stroke(
+    rgba: &mut [u8],
+    width: usize,
+    height: usize,
+    points: &[(usize, usize)],
+    radius: usize,
+    passes: u8,
+) -> CleanUpResult {
+    let mut total_px = 0usize;
+    let mut delta_acc: u64 = 0;
+    let mut steps: u64 = 0;
+    for &(px, py) in points.iter().take(64) {
+        let res = clean_up_inpaint_brush(rgba, width, height, px, py, radius, passes);
+        total_px = total_px.saturating_add(res.pixels_inpainted);
+        delta_acc = delta_acc.saturating_add(res.avg_delta as u64);
+        steps += 1;
+    }
+    CleanUpResult {
+        pixels_inpainted: total_px,
+        passes: passes.clamp(1, 8),
+        avg_delta: if steps > 0 {
+            (delta_acc / steps) as u32
+        } else {
+            0
+        },
+    }
 }

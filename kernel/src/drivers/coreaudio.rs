@@ -1406,7 +1406,7 @@ impl MicCaptureRing {
     }
 }
 
-/// WMOS v91.0.0 CoreAudio multi-sink dynamic routing, crossfade ramp, and MicCaptureRing self-test.
+/// WMOS v92.0.0 CoreAudio multi-sink dynamic routing, crossfade ramp, and MicCaptureRing self-test.
 #[allow(dead_code)]
 pub fn audio_route_v76_selftest() -> bool {
     // 1. Endpoint catalogue must include all 5 sinks including UsbAudio and BluetoothA2dp.
@@ -2005,7 +2005,7 @@ pub fn wrap_avdtp_rtp_sbc_packet(
     pkt
 }
 
-/// WMOS v91.0.0 deterministic self-test verifying the HDA Codec Quirk Matrix & EAPD CORB verbs,
+/// WMOS v92.0.0 deterministic self-test verifying the HDA Codec Quirk Matrix & EAPD CORB verbs,
 /// 3.5mm Headphone Jack-Sense crossfade routing, UAC 48 kHz 192 B/ms isochronous packetizer,
 /// and pure-integer Bluetooth A2DP SBC encoder + AVDTP RTP media packetizer.
 #[allow(dead_code)]
@@ -2228,4 +2228,289 @@ pub fn hda_codec_a2dp_v78_selftest() -> bool {
         "[wmos] hda_codec_a2dp_v78 selftest ok alc_eapd_matrix=ok jack_sense=ok uac_a2dp_sbc=ok"
     );
     true
+}
+
+// ============================================================================
+// Pure-Integer Apple-Style System Sound Cue Synthesizer (v92.0.0)
+// ============================================================================
+
+/// Built-in synthesized desktop system sound cues (zero external audio asset dependency).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemSound {
+    BootChime,
+    ScreenshotShutter,
+    EmptyTrashRustle,
+    VolumeTick,
+    AirDropPing,
+    AlarmChime,
+}
+
+#[allow(dead_code)]
+impl SystemSound {
+    pub const ALL: [Self; 6] = [
+        Self::BootChime,
+        Self::ScreenshotShutter,
+        Self::EmptyTrashRustle,
+        Self::VolumeTick,
+        Self::AirDropPing,
+        Self::AlarmChime,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::BootChime => "BootChime",
+            Self::ScreenshotShutter => "ScreenshotShutter",
+            Self::EmptyTrashRustle => "EmptyTrashRustle",
+            Self::VolumeTick => "VolumeTick",
+            Self::AirDropPing => "AirDropPing",
+            Self::AlarmChime => "AlarmChime",
+        }
+    }
+
+    pub const fn default_duration_ms(self) -> u16 {
+        match self {
+            Self::BootChime => 620,
+            Self::ScreenshotShutter => 110,
+            Self::EmptyTrashRustle => 260,
+            Self::VolumeTick => 38,
+            Self::AirDropPing => 280,
+            Self::AlarmChime => 420,
+        }
+    }
+}
+
+/// Global system sound mute flag (respects Focus / Silent Mode).
+static SYSTEM_SOUNDS_MUTED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Enables or disables synthesized CoreAudio system UI cues.
+#[allow(dead_code)]
+pub fn set_system_sounds_muted(muted: bool) {
+    SYSTEM_SOUNDS_MUTED.store(muted, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Returns `true` when synthesized CoreAudio system UI cues are muted.
+#[allow(dead_code)]
+pub fn are_system_sounds_muted() -> bool {
+    SYSTEM_SOUNDS_MUTED.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Exact Q15 quarter-wave sine LUT (`round(32767 * sin(i * pi / 64))`, 33 entries).
+const SIN_Q15_33: [i16; 33] = [
+        0,  1608,  3212,  4808,  6393,  7962,  9512, 11039,
+    12539, 14010, 15446, 16846, 18204, 19519, 20787, 22005,
+    23170, 24279, 25329, 26319, 27245, 28105, 28898, 29621,
+    30273, 30852, 31356, 31785, 32137, 32412, 32609, 32728,
+    32767,
+];
+
+#[inline]
+fn sin_quarter_q15(q: u16) -> i32 {
+    let idx = (q >> 9) as usize;
+    if idx >= 32 {
+        return 32_767;
+    }
+    let frac = (q & 0x1FF) as i32;
+    let v0 = SIN_Q15_33[idx] as i32;
+    let v1 = SIN_Q15_33[idx + 1] as i32;
+    v0 + (((v1 - v0) * frac) >> 9)
+}
+
+/// Pure-integer sine in Q15 where `phase_q16` covers `[0, 65536)` = `[0, 2*pi)`.
+#[inline]
+fn sin_q15(phase_q16: u16) -> i32 {
+    if phase_q16 < 16_384 {
+        sin_quarter_q15(phase_q16)
+    } else if phase_q16 < 32_768 {
+        sin_quarter_q15(32_768 - phase_q16)
+    } else if phase_q16 < 49_152 {
+        -sin_quarter_q15(phase_q16 - 32_768)
+    } else {
+        -sin_quarter_q15((65_536u32 - phase_q16 as u32) as u16)
+    }
+}
+
+/// 32-bit Galois LFSR pseudo-random noise generator returning signed `i16`-range sample.
+#[inline]
+fn lfsr_noise(state: &mut u32) -> i32 {
+    let lsb = *state & 1;
+    *state >>= 1;
+    if lsb != 0 {
+        *state ^= 0xD000_0001;
+    }
+    ((*state & 0xFFFF) as i32) - 32_768
+}
+
+/// Linear attack + smooth release envelope in Q8 (`0..=256`).
+#[inline]
+fn env_attack_decay_q8(idx: usize, total: usize, attack_samples: usize) -> i32 {
+    if total == 0 || idx >= total {
+        return 0;
+    }
+    if idx < attack_samples && attack_samples > 0 {
+        return ((idx as i32) * 256) / (attack_samples as i32);
+    }
+    let rem = total.saturating_sub(idx) as i64;
+    let span = total.saturating_sub(attack_samples).max(1) as i64;
+    let lin = (rem * 256) / span;
+    ((lin * lin) >> 8).clamp(0, 256) as i32
+}
+
+/// Synthesizes pure-integer mono 16-bit PCM for an Apple-style system sound cue.
+///
+/// Output samples are strictly bounded to `[-32_767, 32_767]` via [`soft_peak_limit`] and are
+/// guaranteed non-silent for any valid sample rate clamped to `8_000..=48_000` Hz.
+#[allow(dead_code)]
+pub fn synthesize_system_sound(cue: SystemSound, sample_rate_hz: u32) -> Vec<i16> {
+    let sr = sample_rate_hz.clamp(8_000, 48_000);
+    let dur_ms = cue.default_duration_ms() as u64;
+    let total = ((sr as u64 * dur_ms) / 1_000).max(64) as usize;
+    let mut pcm = Vec::with_capacity(total);
+
+    match cue {
+        SystemSound::BootChime => {
+            // Warm F# major harmonic chord pad (F#3=185, A#3=233, C#4=277, F#4=370, C#5=554 Hz).
+            const FREQS: [u32; 5] = [185, 233, 277, 370, 554];
+            const GAINS: [i32; 5] = [72, 54, 58, 48, 30];
+            let mut phases = [0u16; 5];
+            let incs: [u16; 5] = [
+                ((FREQS[0] as u64 * 65_536) / sr as u64) as u16,
+                ((FREQS[1] as u64 * 65_536) / sr as u64) as u16,
+                ((FREQS[2] as u64 * 65_536) / sr as u64) as u16,
+                ((FREQS[3] as u64 * 65_536) / sr as u64) as u16,
+                ((FREQS[4] as u64 * 65_536) / sr as u64) as u16,
+            ];
+            let attack = (total / 8).max(16);
+            for i in 0..total {
+                let mut acc: i64 = 0;
+                for v in 0..5 {
+                    acc += (sin_q15(phases[v]) as i64) * (GAINS[v] as i64);
+                    phases[v] = phases[v].wrapping_add(incs[v]);
+                }
+                let env = env_attack_decay_q8(i, total, attack) as i64;
+                let s = ((acc >> 8) * env) >> 8;
+                pcm.push(soft_peak_limit(s as i32).0);
+            }
+        }
+        SystemSound::ScreenshotShutter => {
+            // Crisp mechanical dual-click burst separated by ~28 ms.
+            let mut rng: u32 = 0x5A3C_9E17;
+            let mut lp: i32 = 0;
+            let click1_end = (sr as usize * 18) / 1_000;
+            let click2_start = (sr as usize * 46) / 1_000;
+            let click2_end = (sr as usize * 68) / 1_000;
+            let mut tone_phase: u16 = 0;
+            let tone_inc = ((1_900u64 * 65_536) / sr as u64) as u16;
+            for i in 0..total {
+                let n = lfsr_noise(&mut rng);
+                lp += (n - lp) >> 2;
+                let hp = n - lp;
+                let env = if i < click1_end {
+                    env_attack_decay_q8(i, click1_end, 4)
+                } else if i >= click2_start && i < click2_end {
+                    env_attack_decay_q8(i - click2_start, click2_end - click2_start, 4)
+                } else {
+                    0
+                };
+                let click_body = ((hp * 190 + sin_q15(tone_phase) * 70) >> 8) * env >> 8;
+                tone_phase = tone_phase.wrapping_add(tone_inc);
+                pcm.push(soft_peak_limit(click_body).0);
+            }
+        }
+        SystemSound::EmptyTrashRustle => {
+            // Soft sweeping crinkled-paper rustle via modulated LFSR noise bursts.
+            let mut rng: u32 = 0xA51F_338D;
+            let mut lp: i32 = 0;
+            let mut prev: i32 = 0;
+            let mut mod_phase: u16 = 0;
+            let mod_inc = ((24u64 * 65_536) / sr as u64) as u16;
+            let attack = (total / 10).max(8);
+            for i in 0..total {
+                let n = lfsr_noise(&mut rng);
+                lp += (n - lp) >> 1;
+                let bp = lp - prev;
+                prev = lp;
+                let mod_q8 = 110 + ((sin_q15(mod_phase).abs() * 146) >> 15);
+                mod_phase = mod_phase.wrapping_add(mod_inc);
+                let env = env_attack_decay_q8(i, total, attack);
+                let s = ((((bp >> 1) * mod_q8) >> 8) * env) >> 8;
+                pcm.push(soft_peak_limit(s).0);
+            }
+        }
+        SystemSound::VolumeTick => {
+            // Ultra-short rounded marimba/droplet pop (~38 ms at 880 Hz).
+            let mut phase: u16 = 0;
+            let mut phase2: u16 = 0;
+            let inc = ((880u64 * 65_536) / sr as u64) as u16;
+            let inc2 = ((1_760u64 * 65_536) / sr as u64) as u16;
+            let attack = (total / 12).max(4);
+            for i in 0..total {
+                let body = (sin_q15(phase) * 185 + sin_q15(phase2) * 55) >> 8;
+                phase = phase.wrapping_add(inc);
+                phase2 = phase2.wrapping_add(inc2);
+                let env = env_attack_decay_q8(i, total, attack);
+                let s = (body * env) >> 8;
+                pcm.push(soft_peak_limit(s).0);
+            }
+        }
+        SystemSound::AirDropPing => {
+            // Bright ascending crystalline duo: E5 (659 Hz) -> B5 (988 Hz).
+            let split = total / 3;
+            let mut p1: u16 = 0;
+            let mut p2: u16 = 0;
+            let inc_e5 = ((659u64 * 65_536) / sr as u64) as u16;
+            let inc_b5 = ((988u64 * 65_536) / sr as u64) as u16;
+            let inc_b6 = ((1_976u64 * 65_536) / sr as u64) as u16;
+            for i in 0..total {
+                let (s, env) = if i < split {
+                    let v = (sin_q15(p1) * 180 + sin_q15(p2) * 40) >> 8;
+                    p1 = p1.wrapping_add(inc_e5);
+                    p2 = p2.wrapping_add(inc_b5);
+                    (v, env_attack_decay_q8(i, split + 80, 16))
+                } else {
+                    let v = (sin_q15(p1) * 175 + sin_q15(p2) * 55) >> 8;
+                    p1 = p1.wrapping_add(inc_b5);
+                    p2 = p2.wrapping_add(inc_b6);
+                    (v, env_attack_decay_q8(i - split, total - split, 16))
+                };
+                pcm.push(soft_peak_limit((s * env) >> 8).0);
+            }
+        }
+        SystemSound::AlarmChime => {
+            // Clear rhythmic triple chime: G5 - E5 - G5.
+            let seg = (total / 3).max(16);
+            let freqs: [u32; 3] = [784, 659, 784];
+            let mut p1: u16 = 0;
+            let mut p2: u16 = 0;
+            for i in 0..total {
+                let band = (i / seg).min(2);
+                let local = i - band * seg;
+                let f = freqs[band];
+                let inc1 = ((f as u64 * 65_536) / sr as u64) as u16;
+                let inc2 = (((f * 2) as u64 * 65_536) / sr as u64) as u16;
+                let v = (sin_q15(p1) * 195 + sin_q15(p2) * 45) >> 8;
+                p1 = p1.wrapping_add(inc1);
+                p2 = p2.wrapping_add(inc2);
+                let env = env_attack_decay_q8(local, seg, 12);
+                pcm.push(soft_peak_limit((v * env) >> 8).0);
+            }
+        }
+    }
+
+    pcm
+}
+
+/// Synthesizes `cue` and submits it onto the hardware software mixer ring unless muted.
+/// Returns the number of PCM samples submitted (`0` when muted).
+#[allow(dead_code)]
+pub fn submit_system_sound(cue: SystemSound, sample_rate_hz: u32, gain_pct: u8) -> usize {
+    if are_system_sounds_muted() {
+        return 0;
+    }
+    let sr = sample_rate_hz.clamp(8_000, 48_000);
+    let pcm = synthesize_system_sound(cue, sr);
+    let len = pcm.len();
+    let _ = crate::drivers::audio::mix_channel_play(pcm, sr, 1, gain_pct.min(100));
+    len
 }

@@ -1,4 +1,4 @@
-//! Wave 1 (`v91.0.0`) Apple Daily-Driver Suite: Mail, Contacts, Weather, and Maps.
+//! Wave 1 (`v92.0.0`) Apple Daily-Driver Suite: Mail, Contacts, Weather, and Maps.
 //!
 //! Pure-integer `#![no_std]` Apple Liquid Glass Unified Workspace Window hosting four
 //! deeply interactive desktop apps with zero floating-point arithmetic:
@@ -765,7 +765,7 @@ Ready for final QEMU verification.";
 
         let seed5 = "From: User <user@wmos.dev>\r\n\
 To: Team <team@wmos.dev>\r\n\
-Subject: Release Notes Draft (v91.0.0)\r\n\
+Subject: Release Notes Draft (v92.0.0)\r\n\
 Date: Draft\r\n\
 Message-ID: <wmos-draft-005@wmos.dev>\r\n\
 \r\n\
@@ -5158,7 +5158,7 @@ pub fn apple_suite_v74_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 3 (`v91.0.0`): Real Internet Protocols for Built-In Apps
+// Wave 3 (`v92.0.0`): Real Internet Protocols for Built-In Apps
 // 1. Mail: RFC 5321 SMTP + RFC 3501 IMAP4rev1 Wire Protocol Engine
 // 2. Weather: Live Open-Meteo HTTPS JSON Client + VFS Cache Fallback
 // 3. Maps: Pure-Integer Slippy-Map XYZ / OpenStreetMap Tile Resolver & 16-Tile LRU Cache
@@ -6790,7 +6790,7 @@ fn blit_rgba_tile_clipped(fb: &mut Framebuffer, img: &crate::gfx::png::RgbaImage
     }
 }
 
-/// Wave 3 (`v91.0.0`) comprehensive protocol self-test covering:
+/// Wave 3 (`v92.0.0`) comprehensive protocol self-test covering:
 /// 1. Mail RFC 5321 SMTP state machine + Base64 `AUTH PLAIN` + leading-dot stuffing (`..`)
 ///    and RFC 3501 IMAP4rev1 tagged literal `{N}` `FETCH` -> `MailApp` inbox message import.
 /// 2. Calendar RFC 5545 `.ics` export/import + RFC 4791 CalDAV `REPORT`/`PUT`/`multistatus` UID dedup.
@@ -7092,4 +7092,319 @@ pub fn live_net_apps_v80_selftest() -> bool {
         );
     }
     all_ok
+}
+
+// ============================================================================
+// v92.0.0 Time Machine (`时间机器`) Layered Starfield Timeline UI
+// ============================================================================
+
+/// Snapshot summary row rendered in the receding Time Machine timeline stack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimeMachineSnapshotMeta {
+    pub id: u32,
+    pub label: String,
+    pub timestamp_sec: u64,
+    pub file_count: usize,
+    pub logical_bytes: usize,
+    pub added_count: usize,
+    pub modified_count: usize,
+    pub deleted_count: usize,
+    pub sample_files: Vec<String>,
+}
+
+/// Layered receding starfield timeline view backed by `crate::fs::snapshot::TimeMachineStore`.
+#[derive(Clone, Debug, Default)]
+pub struct TimeMachineTimelineView {
+    pub snapshots: Vec<TimeMachineSnapshotMeta>,
+    /// Index into `snapshots` ordered newest-first (`0` = frontmost layer).
+    pub selected_index: usize,
+    pub pending_restore_request: Option<(u32, String)>,
+}
+
+impl TimeMachineTimelineView {
+    /// Creates an empty Time Machine timeline view.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Populates timeline metadata & diff preview counts from a live `TimeMachineStore`.
+    pub fn sync_from_store(&mut self, store: &crate::fs::snapshot::TimeMachineStore) {
+        let recs = store.snapshots();
+        self.snapshots.clear();
+        // Store snapshots are chronological; display newest at index 0.
+        for (rev_pos, rec) in recs.iter().rev().enumerate() {
+            let chrono_idx = recs.len().saturating_sub(1 + rev_pos);
+            let (added, modified, deleted) = if chrono_idx > 0 {
+                let prev = &recs[chrono_idx - 1];
+                let (a, m, d) = store.diff_snapshots(prev.id, rec.id);
+                (a.len(), m.len(), d.len())
+            } else {
+                (rec.files.len(), 0, 0)
+            };
+            let sample_files = rec
+                .files
+                .iter()
+                .take(4)
+                .map(|f| f.path.clone())
+                .collect();
+            self.snapshots.push(TimeMachineSnapshotMeta {
+                id: rec.id,
+                label: rec.label.clone(),
+                timestamp_sec: rec.timestamp_sec,
+                file_count: rec.files.len(),
+                logical_bytes: rec.logical_bytes,
+                added_count: added,
+                modified_count: modified,
+                deleted_count: deleted,
+                sample_files,
+            });
+        }
+        if self.snapshots.is_empty() {
+            self.selected_index = 0;
+        } else if self.selected_index >= self.snapshots.len() {
+            self.selected_index = self.snapshots.len() - 1;
+        }
+    }
+
+    /// Selects a specific snapshot layer index (clamped to bounds).
+    pub fn select_index(&mut self, idx: usize) {
+        if !self.snapshots.is_empty() {
+            self.selected_index = idx.min(self.snapshots.len() - 1);
+        } else {
+            self.selected_index = 0;
+        }
+    }
+
+    /// Steps one snapshot deeper into history (older layer).
+    pub fn step_older(&mut self) -> bool {
+        if self.selected_index + 1 < self.snapshots.len() {
+            self.selected_index += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Steps one snapshot forward toward present (newer layer).
+    pub fn step_newer(&mut self) -> bool {
+        if self.selected_index > 0 {
+            self.selected_index -= 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns the currently focused snapshot metadata entry.
+    pub fn selected(&self) -> Option<&TimeMachineSnapshotMeta> {
+        self.snapshots.get(self.selected_index)
+    }
+
+    /// Queues a single-file restore request against `snap_id`.
+    pub fn request_restore_file(&mut self, snap_id: u32, path: &str) -> bool {
+        let clean = path.trim();
+        if clean.is_empty() {
+            return false;
+        }
+        if !self.snapshots.iter().any(|s| s.id == snap_id) {
+            return false;
+        }
+        self.pending_restore_request = Some((snap_id, String::from(clean)));
+        true
+    }
+
+    /// Takes the pending restore request, if any.
+    pub fn take_restore_request(&mut self) -> Option<(u32, String)> {
+        self.pending_restore_request.take()
+    }
+
+    /// Executes the pending single-file restore request against `store` with SHA-256 verification.
+    pub fn execute_restore_from_store(
+        &mut self,
+        store: &crate::fs::snapshot::TimeMachineStore,
+    ) -> Option<(u32, String, Vec<u8>)> {
+        let (snap_id, path) = self.pending_restore_request.take()?;
+        let data = store.restore_file(snap_id, &path)?;
+        Some((snap_id, path, data))
+    }
+
+    /// Computes receding perspective-stacked window geometry `(cx, cy, cw, ch)` for `layer_depth`.
+    pub fn card_rect(
+        &self,
+        layer_depth: usize,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+    ) -> Option<(usize, usize, usize, usize)> {
+        if w < 180 || h < 120 || layer_depth >= 6 {
+            return None;
+        }
+        let scrubber_w = 54usize;
+        let usable_w = w.saturating_sub(scrubber_w + 24);
+        let base_w = (usable_w * 82) / 100;
+        let base_h = (h * 64) / 100;
+        let shrink_w = layer_depth * ((base_w / 11).max(16));
+        let shrink_h = layer_depth * ((base_h / 12).max(10));
+        let cw = base_w.saturating_sub(shrink_w).max(120);
+        let ch = base_h.saturating_sub(shrink_h).max(76);
+        let cx = x + 16 + (usable_w.saturating_sub(cw)) / 2;
+        let front_y = (y + h).saturating_sub(ch + 28);
+        let cy = front_y.saturating_sub(layer_depth * 24).max(y + 12);
+        Some((cx, cy, cw, ch))
+    }
+
+    /// Hit-tests the right-edge time scrubber rail, returning the matching snapshot index.
+    pub fn scrubber_hit_test(
+        &self,
+        mx: usize,
+        my: usize,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+    ) -> Option<usize> {
+        if self.snapshots.is_empty() || w < 180 || h < 120 {
+            return None;
+        }
+        let rail_x = (x + w).saturating_sub(54);
+        if mx < rail_x || mx >= x + w || my < y + 20 || my >= (y + h).saturating_sub(20) {
+            return None;
+        }
+        let rail_h = h.saturating_sub(40).max(1);
+        let rel = my.saturating_sub(y + 20);
+        let idx = (rel * self.snapshots.len()) / rail_h;
+        Some(idx.min(self.snapshots.len() - 1))
+    }
+
+    /// Renders the receding starfield Time Machine stack, diff preview badge, and right-edge scrubber.
+    pub fn draw_starfield_timeline(
+        &self,
+        fb: &mut Framebuffer,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        _pal: ThemePalette,
+    ) {
+        if w < 180 || h < 120 {
+            return;
+        }
+        // Deep cosmic starfield backdrop.
+        fb.fill_gradient_v_region(
+            x,
+            y,
+            w,
+            h,
+            h,
+            Color::rgb(7, 10, 24),
+            Color::rgb(22, 16, 48),
+        );
+
+        // Deterministic integer starfield points.
+        let mut seed: u32 = 0x51A7_F1E1;
+        for _ in 0..48usize {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let sx = x + ((seed as usize) % w);
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let sy = y + ((seed as usize) % h);
+            let bright = 140 + ((seed >> 24) as u8 % 110);
+            fb.put_pixel(sx, sy, Color::rgb(bright, bright, 255));
+        }
+
+        // Draw snapshot windows back-to-front relative to selected_index.
+        let visible_layers = self
+            .snapshots
+            .len()
+            .saturating_sub(self.selected_index)
+            .min(5);
+        for depth in (0..visible_layers).rev() {
+            let snap_idx = self.selected_index + depth;
+            let meta = &self.snapshots[snap_idx];
+            let Some((cx, cy, cw, ch)) = self.card_rect(depth, x, y, w, h) else {
+                continue;
+            };
+            let is_front = depth == 0;
+            let alpha = 236u8.saturating_sub((depth as u8) * 34);
+            let bg = if is_front {
+                Color::rgb(26, 32, 52)
+            } else {
+                Color::rgb(18, 22, 38)
+            };
+            let border = if is_front {
+                Color::rgb(125, 211, 252)
+            } else {
+                Color::rgb(100, 116, 139)
+            };
+            fb.fill_rounded_rect_alpha(cx, cy, cw, ch, 12, bg, alpha);
+            fb.draw_rounded_rect_outline_alpha(cx, cy, cw, ch, 12, border, if is_front { 230 } else { 150 });
+            fb.fill_rounded_rect_alpha(cx + 1, cy + 1, cw.saturating_sub(2), 26, 10, Color::rgb(36, 44, 72), alpha);
+
+            let title = format!("#{} {}", meta.id, meta.label);
+            fb.draw_str_clipped(
+                cx + 12,
+                cy + 7,
+                cw.saturating_sub(130),
+                &title,
+                Color::rgb(241, 245, 249),
+                None,
+            );
+
+            // Diff preview badge (+added ~modified -deleted).
+            let badge = format!(
+                "+{} ~{} -{}",
+                meta.added_count, meta.modified_count, meta.deleted_count
+            );
+            let bw = (badge.len() * 8 + 12).min(cw.saturating_sub(12));
+            let bx = (cx + cw).saturating_sub(bw + 8);
+            fb.fill_rounded_rect_alpha(bx, cy + 5, bw, 18, 9, Color::rgb(14, 165, 233), 215);
+            fb.draw_str_centered(bx, cy + 7, bw, &badge, Color::rgb(255, 255, 255), None);
+
+            if is_front {
+                let mut fy = cy + 36;
+                for path in &meta.sample_files {
+                    if fy + 16 > cy + ch.saturating_sub(28) {
+                        break;
+                    }
+                    fb.draw_str_clipped(
+                        cx + 14,
+                        fy,
+                        cw.saturating_sub(28),
+                        path,
+                        Color::rgb(203, 213, 225),
+                        None,
+                    );
+                    fy += 18;
+                }
+                // Single-file Restore action button.
+                let rbw = 96usize;
+                let rbh = 22usize;
+                let rbx = (cx + cw).saturating_sub(rbw + 12);
+                let rby = (cy + ch).saturating_sub(rbh + 8);
+                fb.fill_rounded_rect_alpha(rbx, rby, rbw, rbh, 11, Color::rgb(48, 209, 88), 235);
+                fb.draw_str_centered(rbx, rby + 4, rbw, "Restore", Color::rgb(10, 18, 12), None);
+            }
+        }
+
+        // Right-edge time scrubber rail & tick marks.
+        let rail_x = (x + w).saturating_sub(50);
+        let rail_w = 40usize;
+        let rail_y = y + 20;
+        let rail_h = h.saturating_sub(40);
+        fb.fill_rounded_rect_alpha(rail_x, rail_y, rail_w, rail_h, 10, Color::rgb(15, 23, 42), 180);
+        if !self.snapshots.is_empty() {
+            for i in 0..self.snapshots.len() {
+                let ty = rail_y + 10 + (i * rail_h.saturating_sub(20)) / self.snapshots.len().max(1);
+                let selected = i == self.selected_index;
+                let tick_col = if selected {
+                    Color::rgb(56, 189, 248)
+                } else {
+                    Color::rgb(148, 163, 184)
+                };
+                let tw = if selected { 26 } else { 14 };
+                let tx = rail_x + rail_w - tw - 6;
+                fb.fill_rounded_rect_alpha(tx, ty, tw, if selected { 4 } else { 2 }, 2, tick_col, 240);
+            }
+        }
+    }
 }

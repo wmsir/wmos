@@ -2352,3 +2352,440 @@ pub fn richtext_selftest() -> bool {
     );
     true
 }
+
+// ============================================================================
+// Extended Color Emoji Dispatcher, FontWeight Tiers & RichDragPayload (v92.0.0)
+// ============================================================================
+
+/// Returns `true` if `ch` is a supported Unicode color emoji rendered as a multi-color icon
+/// instead of a monochrome glyph or tofu box.
+///
+/// Covers all 32 entries in [`EXTENDED_EMOJIS`], the core Sequoia toolbar/chat set
+/// (🌐 📸 🧠 🍎 ⭐ 💬 🔍), and the `U+1F300..=U+1FAFF` and `U+2600..=U+27BF` blocks.
+#[inline]
+pub fn is_supported_emoji(ch: char) -> bool {
+    let cp = ch as u32;
+    emoji_index(ch).is_some()
+        || matches!(
+            cp,
+            0x1F300..=0x1FAFF | 0x2600..=0x27BF | 0x2B50
+        )
+}
+
+/// Blits a scaled copy of an existing 16x16 ARGB emoji bitmap onto `fb` using pure-integer
+/// box/nearest-alpha sampling so icons look crisp at arbitrary sizes (`8..=64` px).
+fn blit_emoji_bitmap_scaled(fb: &mut Framebuffer, x: usize, y: usize, size: usize, bmp: &[u32; 256]) {
+    let fb_w = fb.width();
+    let fb_h = fb.height();
+    let s = size.max(1);
+    for dy in 0..s {
+        let py = y.saturating_add(dy);
+        if py >= fb_h {
+            break;
+        }
+        let sy = (dy * EMOJI_SIZE) / s;
+        for dx in 0..s {
+            let px = x.saturating_add(dx);
+            if px >= fb_w {
+                break;
+            }
+            let sx = (dx * EMOJI_SIZE) / s;
+            let argb = bmp[sy.min(15) * EMOJI_SIZE + sx.min(15)];
+            let a = ((argb >> 24) & 0xFF) as u8;
+            if a == 0 {
+                continue;
+            }
+            let col = Color::rgb(
+                ((argb >> 16) & 0xFF) as u8,
+                ((argb >> 8) & 0xFF) as u8,
+                (argb & 0xFF) as u8,
+            );
+            if a == 255 {
+                fb.put_pixel(px, py, col);
+            } else {
+                fb.blend_pixel(px, py, col, a);
+            }
+        }
+    }
+}
+
+/// Renders a crisp multi-color shaded mini-icon for `ch` into `[x..x+size, y..y+size)`.
+///
+/// Handles all 32 [`EXTENDED_EMOJIS`] (native 16x16 SDF path when `size == 16`, integer-scaled
+/// palette blit otherwise), dedicated multi-color SDF drawings for 🌐 📸 🧠 🍎 ⭐ 💬 🔍, and
+/// a deterministic shaded multi-color badge for any remaining `U+1F300..=U+1FAFF` or
+/// `U+2600..=U+27BF` codepoint so emoji text never degrades to tofu boxes.
+pub fn draw_color_emoji(fb: &mut Framebuffer, x: usize, y: usize, size: usize, ch: char) -> bool {
+    if !is_supported_emoji(ch) {
+        return false;
+    }
+    let s = size.clamp(8, 64);
+    if emoji_index(ch).is_some() {
+        if s == EMOJI_SIZE {
+            draw_emoji_16x16_aa(fb, x, y, ch);
+        } else if let Some(bmp) = emoji_bitmap(ch) {
+            blit_emoji_bitmap_scaled(fb, x, y, s, &bmp);
+        }
+        return true;
+    }
+
+    let c2x = (x as isize) * 2 + (s as isize);
+    let c2y = (y as isize) * 2 + (s as isize);
+    let r2 = ((s as isize) - 2).max(4);
+    let q = (s / 4).max(2);
+
+    match ch {
+        // 🌐 Globe with Meridians
+        '\u{1F310}' => {
+            fb.draw_circle_shaded_aa(
+                c2x,
+                c2y,
+                r2,
+                Color::rgb(122, 214, 255),
+                Color::rgb(38, 138, 240),
+                Color::rgb(16, 72, 168),
+                255,
+            );
+            fb.draw_ring_aa(c2x, c2y, r2, (r2 - 2).max(1), Color::rgb(220, 244, 255), 220);
+            fb.draw_hline(x + 2, y + s / 2, s.saturating_sub(4), Color::rgb(224, 246, 255));
+            fb.draw_hline(x + q, y + q + 1, s.saturating_sub(q * 2), Color::rgb(184, 232, 255));
+            fb.draw_hline(x + q, y + s.saturating_sub(q + 1), s.saturating_sub(q * 2), Color::rgb(184, 232, 255));
+            fb.draw_vline(x + s / 2, y + 2, s.saturating_sub(4), Color::rgb(224, 246, 255));
+            fb.draw_ring_aa(c2x, c2y, r2 / 2, (r2 / 2 - 2).max(1), Color::rgb(210, 240, 255), 185);
+        }
+        // 📸 Camera with Flash
+        '\u{1F4F8}' => {
+            let body_y = y + q;
+            let body_h = s.saturating_sub(q + 2).max(6);
+            fb.fill_rounded_rect(x + 1, body_y, s.saturating_sub(2), body_h, 3, Color::rgb(78, 86, 98));
+            fb.fill_rounded_rect(x + q + 1, y + 1, s.saturating_sub(q * 2 + 2).max(4), q, 2, Color::rgb(112, 122, 136));
+            fb.draw_circle_shaded_aa(
+                c2x,
+                (body_y as isize) * 2 + (body_h as isize),
+                (r2 / 2 + 1).max(3),
+                Color::rgb(148, 224, 255),
+                Color::rgb(32, 108, 212),
+                Color::rgb(20, 32, 62),
+                255,
+            );
+            // Golden flash burst in top-left corner
+            fb.draw_circle_aa_alpha((x + q) as isize * 2, (y + q) as isize * 2, 3, Color::rgb(255, 224, 68), 255);
+            fb.put_pixel(x + q, y + q, Color::rgb(255, 255, 232));
+        }
+        // 🧠 Brain
+        '\u{1F9E0}' => {
+            let lobe_r = (r2 * 5 / 8).max(3);
+            let pink_hi = Color::rgb(255, 196, 210);
+            let pink_mid = Color::rgb(244, 132, 162);
+            let pink_lo = Color::rgb(192, 74, 108);
+            fb.draw_circle_shaded_aa(c2x - lobe_r / 2, c2y - 1, lobe_r, pink_hi, pink_mid, pink_lo, 255);
+            fb.draw_circle_shaded_aa(c2x + lobe_r / 2, c2y - 1, lobe_r, pink_hi, pink_mid, pink_lo, 255);
+            fb.draw_circle_aa_alpha(c2x - lobe_r / 2, c2y + lobe_r / 2, (lobe_r * 2 / 3).max(2), pink_mid, 240);
+            fb.draw_circle_aa_alpha(c2x + lobe_r / 2, c2y + lobe_r / 2, (lobe_r * 2 / 3).max(2), pink_mid, 240);
+            fb.draw_vline(x + s / 2, y + q, s.saturating_sub(q * 2), pink_lo);
+            fb.draw_hline(x + q + 1, y + s / 2, (s / 2).saturating_sub(q + 1), Color::rgb(255, 218, 228));
+            fb.draw_hline(x + s / 2 + 1, y + s / 2 - 1, (s / 2).saturating_sub(q + 1), Color::rgb(255, 218, 228));
+        }
+        // 🍎 Red Apple
+        '\u{1F34E}' => {
+            let ar = (r2 * 5 / 7).max(4);
+            fb.draw_circle_shaded_aa(
+                c2x - ar / 3,
+                c2y + 2,
+                ar,
+                Color::rgb(255, 132, 122),
+                Color::rgb(232, 42, 54),
+                Color::rgb(148, 18, 30),
+                255,
+            );
+            fb.draw_circle_shaded_aa(
+                c2x + ar / 3,
+                c2y + 2,
+                ar,
+                Color::rgb(255, 118, 112),
+                Color::rgb(218, 34, 48),
+                Color::rgb(138, 14, 24),
+                255,
+            );
+            // Stem & green leaf
+            fb.draw_vline(x + s / 2, y + 1, q.max(3), Color::rgb(120, 74, 34));
+            fb.fill_ellipse_aa(
+                (x + s / 2 + q) as i64 * 16,
+                (y + 2 + q / 2) as i64 * 16,
+                (q as i64) * 14,
+                (q as i64) * 8,
+                Color::rgb(68, 198, 76),
+                255,
+            );
+            fb.draw_circle_aa_alpha(c2x - ar / 2, c2y - ar / 3, 2, Color::rgb(255, 224, 220), 210);
+        }
+        // ⭐ Star
+        '\u{2B50}' => {
+            let cx_i = (x + s / 2) as i64 * 16;
+            let cy_i = (y + s / 2) as i64 * 16;
+            let outer = (s as i64) * 7;
+            let gold = Color::rgb(255, 208, 42);
+            let gold_hi = Color::rgb(255, 246, 152);
+            let amber = Color::rgb(228, 150, 12);
+            fb.fill_triangle_aa(
+                (cx_i, cy_i - outer),
+                (cx_i - outer * 3 / 5, cy_i + outer * 4 / 5),
+                (cx_i + outer * 2 / 5, cy_i + outer / 4),
+                gold,
+                255,
+            );
+            fb.fill_triangle_aa(
+                (cx_i, cy_i - outer),
+                (cx_i + outer * 3 / 5, cy_i + outer * 4 / 5),
+                (cx_i - outer * 2 / 5, cy_i + outer / 4),
+                gold,
+                255,
+            );
+            fb.fill_triangle_aa(
+                (cx_i - outer, cy_i - outer / 5),
+                (cx_i + outer, cy_i - outer / 5),
+                (cx_i, cy_i + outer * 2 / 5),
+                amber,
+                255,
+            );
+            fb.draw_circle_aa_alpha(c2x, c2y - 1, (r2 / 3).max(2), gold_hi, 230);
+        }
+        // 💬 Speech Balloon
+        '\u{1F4AC}' => {
+            let bh = s.saturating_sub(q + 1).max(6);
+            fb.fill_rounded_rect(x + 1, y + 2, s.saturating_sub(2), bh, 4, Color::rgb(236, 244, 255));
+            fb.draw_rounded_rect_outline(x + 1, y + 2, s.saturating_sub(2), bh, 4, Color::rgb(64, 134, 236));
+            fb.fill_triangle_aa(
+                ((x + q) as i64 * 16, (y + bh) as i64 * 16),
+                ((x + q * 2) as i64 * 16, (y + bh) as i64 * 16),
+                ((x + q - 1) as i64 * 16, (y + s.saturating_sub(1)) as i64 * 16),
+                Color::rgb(236, 244, 255),
+                255,
+            );
+            let dot_y = (y + 2 + bh / 2) as isize * 2;
+            let dot_c = Color::rgb(48, 118, 224);
+            fb.draw_circle_aa_alpha((x + s / 4 + 1) as isize * 2, dot_y, 2, dot_c, 255);
+            fb.draw_circle_aa_alpha(c2x, dot_y, 2, dot_c, 255);
+            fb.draw_circle_aa_alpha((x + s * 3 / 4 - 1) as isize * 2, dot_y, 2, dot_c, 255);
+        }
+        // 🔍 Magnifying Glass
+        '\u{1F50D}' => {
+            let lr = (r2 * 5 / 9).max(3);
+            let lcx = c2x - 2;
+            let lcy = c2y - 2;
+            fb.draw_circle_shaded_aa(
+                lcx,
+                lcy,
+                lr,
+                Color::rgb(218, 246, 255),
+                Color::rgb(142, 212, 250),
+                Color::rgb(64, 152, 228),
+                255,
+            );
+            fb.draw_ring_aa(lcx, lcy, lr, (lr - 2).max(1), Color::rgb(82, 92, 108), 255);
+            fb.draw_capsule_seg_aa(
+                (lcx as i64 + lr as i64) * 8,
+                (lcy as i64 + lr as i64) * 8,
+                (x + s.saturating_sub(2)) as i64 * 16,
+                (y + s.saturating_sub(2)) as i64 * 16,
+                22,
+                Color::rgb(96, 104, 120),
+                255,
+            );
+            fb.draw_circle_aa_alpha(lcx - lr / 3, lcy - lr / 3, 2, Color::rgb(255, 255, 255), 220);
+        }
+        // Deterministic multi-color shaded orb badge for any other emoji in U+1F300..1FAFF / 2600..27BF
+        _ => {
+            let h = (ch as u32).wrapping_mul(2_654_435_761);
+            let r_base = 88u8.saturating_add(((h >> 24) & 0x7F) as u8);
+            let g_base = 88u8.saturating_add(((h >> 16) & 0x7F) as u8);
+            let b_base = 88u8.saturating_add(((h >> 8) & 0x7F) as u8);
+            let hi = Color::rgb(r_base.saturating_add(64), g_base.saturating_add(64), b_base.saturating_add(64));
+            let mid = Color::rgb(r_base, g_base, b_base);
+            let lo = Color::rgb(r_base / 2, g_base / 2, b_base / 2);
+            fb.draw_circle_shaded_aa(c2x, c2y, r2, hi, mid, lo, 255);
+            fb.draw_ring_aa(c2x, c2y, r2, (r2 - 2).max(1), hi, 180);
+            // Crisp specular spark inside the orb so it reads clearly as a multi-color icon.
+            let sp = (r2 / 3).max(2);
+            fb.draw_circle_aa_alpha(c2x - sp, c2y - sp, sp, Color::rgb(255, 255, 255), 220);
+            fb.draw_circle_aa_alpha(c2x + sp / 2, c2y + sp / 2, (sp - 1).max(1), Color::rgb(255, 232, 128), 210);
+        }
+    }
+    true
+}
+
+/// Named CoreText-style typographic weight tiers for synthetic stem rendering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontWeight {
+    Regular,
+    Medium,
+    Semibold,
+    Bold,
+}
+
+impl FontWeight {
+    /// Returns the corresponding CSS numeric weight (`400`, `500`, `600`, `700`).
+    #[inline]
+    pub const fn to_css_weight(self) -> u16 {
+        match self {
+            Self::Regular => 400,
+            Self::Medium => 500,
+            Self::Semibold => 600,
+            Self::Bold => 700,
+        }
+    }
+
+    /// Returns the synthetic horizontal stem dilation offset in pixels.
+    #[inline]
+    pub const fn stem_dilation_px(self) -> u8 {
+        match self {
+            Self::Regular | Self::Medium => 0,
+            Self::Semibold | Self::Bold => 1,
+        }
+    }
+
+    /// Returns the Q8 (`256 == 1.0x`) glyph coverage alpha boost factor.
+    #[inline]
+    pub const fn alpha_boost_q8(self) -> u16 {
+        match self {
+            Self::Regular => 256,
+            Self::Medium => 300,
+            Self::Semibold => 328,
+            Self::Bold => 372,
+        }
+    }
+
+    /// Returns the display label for this weight tier.
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Regular => "Regular",
+            Self::Medium => "Medium",
+            Self::Semibold => "Semibold",
+            Self::Bold => "Bold",
+        }
+    }
+}
+
+/// Typed content payload for rich cross-window Drag & Drop transfers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RichDragKind {
+    PlainText(String),
+    ImageRgba {
+        width: usize,
+        height: usize,
+        pixels: Vec<u8>,
+    },
+    FileUri(String),
+}
+
+/// Cross-window rich drag payload carrying typed text, RGBA image, or file URI data.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RichDragPayload {
+    pub id: u64,
+    pub source_win_id: u32,
+    pub label: String,
+    pub kind: RichDragKind,
+}
+
+impl RichDragPayload {
+    /// Creates a plain-text rich drag payload.
+    pub fn from_text(id: u64, source_win_id: u32, text: &str) -> Self {
+        let mut label = String::new();
+        for ch in text.chars().take(24) {
+            label.push(ch);
+        }
+        Self {
+            id,
+            source_win_id,
+            label,
+            kind: RichDragKind::PlainText(String::from(text)),
+        }
+    }
+
+    /// Creates an RGBA image rich drag payload.
+    pub fn from_image_rgba(
+        id: u64,
+        source_win_id: u32,
+        label: &str,
+        width: usize,
+        height: usize,
+        pixels: Vec<u8>,
+    ) -> Self {
+        Self {
+            id,
+            source_win_id,
+            label: String::from(label),
+            kind: RichDragKind::ImageRgba {
+                width,
+                height,
+                pixels,
+            },
+        }
+    }
+
+    /// Creates a file URI rich drag payload.
+    pub fn from_file_uri(id: u64, source_win_id: u32, uri: &str) -> Self {
+        let leaf = uri.rsplit('/').next().unwrap_or(uri);
+        Self {
+            id,
+            source_win_id,
+            label: String::from(leaf),
+            kind: RichDragKind::FileUri(String::from(uri)),
+        }
+    }
+
+    /// Returns the MIME type identifier for this payload.
+    #[inline]
+    pub const fn mime_type(&self) -> &'static str {
+        match self.kind {
+            RichDragKind::PlainText(_) => "text/plain",
+            RichDragKind::ImageRgba { .. } => "image/rgba",
+            RichDragKind::FileUri(_) => "text/uri-list",
+        }
+    }
+
+    /// Returns the raw payload byte count.
+    #[inline]
+    pub fn byte_size(&self) -> usize {
+        match &self.kind {
+            RichDragKind::PlainText(s) | RichDragKind::FileUri(s) => s.len(),
+            RichDragKind::ImageRgba { pixels, .. } => pixels.len(),
+        }
+    }
+
+    /// Bridges this typed payload into the legacy [`DragPayload`] used by [`DragDropManager`].
+    pub fn to_drag_payload(&self) -> DragPayload {
+        let data = match &self.kind {
+            RichDragKind::PlainText(s) | RichDragKind::FileUri(s) => s.as_bytes().to_vec(),
+            RichDragKind::ImageRgba {
+                width,
+                height,
+                pixels,
+            } => {
+                let mut buf = Vec::with_capacity(8 + pixels.len());
+                buf.extend_from_slice(&(*width as u32).to_le_bytes());
+                buf.extend_from_slice(&(*height as u32).to_le_bytes());
+                buf.extend_from_slice(pixels);
+                buf
+            }
+        };
+        DragPayload {
+            source_win_id: self.source_win_id,
+            mime_type: String::from(self.mime_type()),
+            data,
+            label: self.label.clone(),
+        }
+    }
+
+    /// Returns a compact human-readable description for drag ghost previews.
+    pub fn preview_summary(&self) -> String {
+        match &self.kind {
+            RichDragKind::PlainText(_) => alloc::format!("Text: {}", self.label),
+            RichDragKind::ImageRgba { width, height, .. } => {
+                alloc::format!("Image {}x{}: {}", width, height, self.label)
+            }
+            RichDragKind::FileUri(uri) => alloc::format!("File: {}", uri),
+        }
+    }
+}

@@ -5472,9 +5472,9 @@ fn draw_hero_window(fb: &mut [u32; FB_W * FB_H], info: &DesktopTelemetry) {
     let title_x = WX + WW.saturating_sub(text_width_bold(WIN_TITLE)) / 2;
     draw_text_semibold(fb, title_x, WY + 12, WIN_TITLE, pal.fg_primary);
 
-    // Refined frosted translucent Apple pill (`640x480 · v91.0.0`, replacing loud electric-blue pill)
+    // Refined frosted translucent Apple pill (`640x480 · v92.0.0`, replacing loud electric-blue pill)
     let mut res_pill = FixedBuf::<28>::new();
-    let _ = write!(res_pill, "{}x{} \u{00B7} v91.0.0", info.gpu_res.0, info.gpu_res.1);
+    let _ = write!(res_pill, "{}x{} \u{00B7} v92.0.0", info.gpu_res.0, info.gpu_res.1);
     let rp_txt = res_pill.as_str();
     let rp_w = 24 + text_width(rp_txt);
     draw_status_pill(
@@ -5812,6 +5812,242 @@ pub fn render_desktop(fb: &mut [u32; 640 * 480], info: &DesktopTelemetry) {
     draw_status_bar(fb, info);
     draw_hero_window(fb, info);
     draw_dock(fb);
+}
+
+// ============================================================================
+// WMOS v92.0.0 Q12 Parabolic Dock Magnification & Dynamic Resolution Desktop
+// ============================================================================
+
+/// Fixed-point Q12 unit scale (`1.0x` = `4096`).
+pub const DOCK_MAG_Q12_ONE: u32 = 4096;
+
+/// Pure-integer Q12 parabolic Dock magnification factor.
+///
+/// - When `hover_idx` is `None` (idle), strictly returns `DOCK_MAG_Q12_ONE` (`4096`, `1.0x`).
+/// - Within radius `3` icons of `hover_idx`, applies smooth quadratic falloff
+///   `1 + (max_scale - 1) * ((r - d) / r)^2`.
+pub const fn dock_magnify_q12(
+    item_idx: usize,
+    hover_idx: Option<usize>,
+    max_scale_q12: u32,
+) -> u32 {
+    let h = match hover_idx {
+        Some(idx) => idx,
+        None => return DOCK_MAG_Q12_ONE,
+    };
+    let clamped_max = if max_scale_q12 < DOCK_MAG_Q12_ONE {
+        DOCK_MAG_Q12_ONE
+    } else if max_scale_q12 > DOCK_MAG_Q12_ONE * 2 {
+        DOCK_MAG_Q12_ONE * 2
+    } else {
+        max_scale_q12
+    };
+    let dist = if item_idx >= h {
+        item_idx - h
+    } else {
+        h - item_idx
+    };
+    const RADIUS: usize = 3;
+    if dist >= RADIUS {
+        return DOCK_MAG_Q12_ONE;
+    }
+    let t = (RADIUS - dist) as u64;
+    let bonus = (clamped_max - DOCK_MAG_Q12_ONE) as u64;
+    let delta = (bonus * t * t) / ((RADIUS * RADIUS) as u64);
+    DOCK_MAG_Q12_ONE + delta as u32
+}
+
+/// Scales a logical Dock icon dimension by a Q12 magnification factor with integer rounding.
+#[inline]
+pub const fn dock_item_scaled_px(base_px: usize, scale_q12: u32) -> usize {
+    (((base_px as u64)
+        .saturating_mul(scale_q12 as u64)
+        .saturating_add((DOCK_MAG_Q12_ONE / 2) as u64))
+        / (DOCK_MAG_Q12_ONE as u64)) as usize
+}
+
+/// Renders an adaptive Liquid Glass ARM64 desktop into an arbitrary `w x h` framebuffer slice
+/// (supporting both `640x480` standard and `1280x800` HD VirtIO-GPU scanout modes).
+pub fn render_desktop_dynamic(
+    fb: &mut [u32],
+    w: usize,
+    h: usize,
+    info: &DesktopTelemetry,
+) {
+    render_desktop_dynamic_with_hover(fb, w, h, info, None);
+}
+
+/// Same as `render_desktop_dynamic`, with optional Q12 parabolic Dock magnification hover index.
+pub fn render_desktop_dynamic_with_hover(
+    fb: &mut [u32],
+    w: usize,
+    h: usize,
+    info: &DesktopTelemetry,
+    dock_hover_idx: Option<usize>,
+) {
+    if w == 0 || h == 0 || fb.len() < w.saturating_mul(h) {
+        return;
+    }
+    let pal = active_glass_palette();
+
+    if !blit_studio_wallpaper(fb, w, h) {
+        for py in 0..h {
+            let row_col = lerp_color(0x0B152B, 0x1A2E52, py, h.max(1));
+            let row = py * w;
+            for px in 0..w {
+                fb[row + px] = row_col;
+            }
+        }
+    }
+
+    // Menu bar
+    let bar_h = 24usize.min(h);
+    draw_glass_panel_slice(
+        fb,
+        w,
+        h,
+        0,
+        0,
+        w,
+        bar_h,
+        0,
+        pal.menu_tint,
+        pal.menu_alpha,
+        false,
+        pal.border_alpha,
+    );
+    if bar_h >= 16 {
+        draw_text_aa(fb, w, h, 14, 8, w.saturating_sub(28), "WMOS ARM64", pal.fg_primary, true);
+        let mut res_buf = FixedBuf::<32>::new();
+        let _ = write!(&mut res_buf, "{}x{}", info.gpu_res.0, info.gpu_res.1);
+        let rw = text_width(res_buf.as_str());
+        if w > rw + 20 {
+            draw_text_aa(
+                fb,
+                w,
+                h,
+                w - rw - 12,
+                8,
+                rw + 8,
+                res_buf.as_str(),
+                pal.fg_secondary,
+                false,
+            );
+        }
+    }
+
+    // Centered adaptive Liquid Glass hero card
+    if w >= 200 && h >= 160 {
+        let cw = (w * 70 / 100).clamp(180, 760).min(w.saturating_sub(24));
+        let ch = (h * 58 / 100).clamp(120, 420).min(h.saturating_sub(bar_h + 76));
+        let cx = (w - cw) / 2;
+        let cy = bar_h + ((h.saturating_sub(bar_h + 72)).saturating_sub(ch)) / 2;
+        draw_outer_shadow_slice(fb, w, h, cx, cy, cw, ch, 16, true, 12, 8, 96);
+        draw_glass_panel_slice(
+            fb,
+            w,
+            h,
+            cx,
+            cy,
+            cw,
+            ch,
+            16,
+            pal.window_tint,
+            pal.window_alpha,
+            true,
+            pal.border_alpha,
+        );
+        draw_text_aa_shadow(
+            fb,
+            w,
+            h,
+            cx + 20,
+            cy + 18,
+            cw.saturating_sub(40),
+            "WMOS Sequoia HD Desktop",
+            pal.fg_primary,
+            true,
+            132,
+        );
+        let mut meta = FixedBuf::<64>::new();
+        let _ = write!(
+            &mut meta,
+            "CPU {}  EL{}  {}x{}  Heap {}/{} KiB",
+            cpu_short_name(info.midr),
+            info.el,
+            w,
+            h,
+            info.heap_used_kib,
+            info.heap_total_kib
+        );
+        draw_text_aa(
+            fb,
+            w,
+            h,
+            cx + 20,
+            cy + 40,
+            cw.saturating_sub(40),
+            meta.as_str(),
+            pal.fg_secondary,
+            false,
+        );
+    }
+
+    // Floating Dock with Q12 parabolic magnification
+    if w >= 280 && h >= 100 {
+        let base_sz = if w >= 960 { 44usize } else { 32usize };
+        let gap = if w >= 960 { 12usize } else { 8usize };
+        const ITEM_COUNT: usize = 7;
+        let max_q12 = DOCK_MAG_Q12_ONE + (DOCK_MAG_Q12_ONE * 3) / 8; // 1.375x max hover
+        let mut total_w = 24usize;
+        let mut sizes = [0usize; ITEM_COUNT];
+        for (i, slot) in sizes.iter_mut().enumerate() {
+            let scale = dock_magnify_q12(i, dock_hover_idx, max_q12);
+            *slot = dock_item_scaled_px(base_sz, scale);
+            total_w += *slot;
+            if i + 1 < ITEM_COUNT {
+                total_w += gap;
+            }
+        }
+        let dock_w = total_w.min(w.saturating_sub(16));
+        let dock_h = base_sz + 16;
+        let dock_x = (w - dock_w) / 2;
+        let dock_y = h.saturating_sub(dock_h + 10);
+        draw_outer_shadow_slice(fb, w, h, dock_x, dock_y, dock_w, dock_h, 16, true, 10, 6, 84);
+        draw_glass_panel_slice(
+            fb,
+            w,
+            h,
+            dock_x,
+            dock_y,
+            dock_w,
+            dock_h,
+            16,
+            pal.dock_tint,
+            pal.dock_alpha,
+            true,
+            pal.border_alpha,
+        );
+        let mut cur_x = dock_x + 12;
+        let icon_drawers: [fn(&mut [u32], usize, usize, usize, usize, usize); ITEM_COUNT] = [
+            draw_arm64_icon_finder,
+            draw_arm64_icon_safari,
+            draw_arm64_icon_photos,
+            draw_arm64_icon_terminal,
+            draw_arm64_icon_monitor,
+            draw_arm64_icon_settings,
+            draw_arm64_icon_trash,
+        ];
+        for (i, &drawer) in icon_drawers.iter().enumerate() {
+            let sz = sizes[i];
+            if cur_x + sz > dock_x + dock_w {
+                break;
+            }
+            let iy = (dock_y + dock_h).saturating_sub(sz + 8);
+            drawer(fb, w, h, cur_x, iy, sz);
+            cur_x += sz + gap;
+        }
+    }
 }
 
 // ============================================================================

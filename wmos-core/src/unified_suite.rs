@@ -830,7 +830,7 @@ impl UnifiedSuiteState {
             finder_selected: 0,
 
             terminal_lines: vec![
-                String::from("wmos-dual-arch v91.0.0 [x86_64 + aarch64]"),
+                String::from("wmos-dual-arch v92.0.0 [x86_64 + aarch64]"),
                 String::from("$ coretest --suite unified24"),
                 String::from("[ok] 24 apps active, W^X enforced, SBAT v1"),
             ],
@@ -842,7 +842,7 @@ impl UnifiedSuiteState {
             editor_path: String::from("/etc/wmos-release.toml"),
             editor_lines: vec![
                 String::from("[release]"),
-                String::from("version = \"91.0.0\""),
+                String::from("version = \"92.0.0\""),
                 String::from("arch = [\"x86_64\", \"aarch64\"]"),
                 String::from("uefi_ca = \"Microsoft Third-Party UEFI CA\""),
             ],
@@ -1019,7 +1019,7 @@ impl UnifiedSuiteState {
             ],
             mail_sent: vec![MailEntry {
                 peer: String::from("release@wmos.io"),
-                subject: String::from("v91.0.0 Candidate Ready"),
+                subject: String::from("v92.0.0 Candidate Ready"),
                 snippet: String::from("Dual-arch coretest green."),
                 unread: false,
             }],
@@ -3145,7 +3145,546 @@ pub fn unified_suite_core_selftest() -> bool {
         return false;
     }
 
+    // Also verify v92 Sequoia shared descriptors
+    if QuickLookCategory::from_path("/home/wmos/report.pdf") != QuickLookCategory::Document {
+        return false;
+    }
+    let ql = QuickLookDescriptor::from_file("/home/wmos/src/main.rs", 2048, 84);
+    if ql.category != QuickLookCategory::Text || ql.formatted_size_unit() != (2, "KiB") {
+        return false;
+    }
+    let (mn_toks, mn_res) = analyze_math_note("budget = (120 + 80) * 3");
+    if !mn_res.expr_ok || !mn_res.has_assignment || mn_res.value != 600 || mn_toks.is_empty() {
+        return false;
+    }
+    let totp = TotpEntryMeta::from_epoch("WMOS", "dev@wmos.io", 0xA1B2_C3D4, 58, 6);
+    if totp.period_secs != TOTP_PERIOD_SECS || totp.remaining_secs != 2 || !totp.is_expiring_soon() {
+        return false;
+    }
+    if WritingToolMode::from_slug("proofread") != Some(WritingToolMode::Proofread) {
+        return false;
+    }
+
     true
+}
+
+// ============================================================================
+// WMOS v92.0.0 Cross-Arch Sequoia Shared Descriptors & Pure-Integer Models
+// ============================================================================
+
+/// Shared Quick Look preview category shared across `x86_64` and `aarch64`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickLookCategory {
+    Text,
+    Image,
+    Audio,
+    Archive,
+    ElfBinary,
+    Document,
+    Unknown,
+}
+
+impl QuickLookCategory {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "TEXT",
+            Self::Image => "IMAGE",
+            Self::Audio => "AUDIO",
+            Self::Archive => "ARCHIVE",
+            Self::ElfBinary => "ELF64",
+            Self::Document => "DOCUMENT",
+            Self::Unknown => "FILE",
+        }
+    }
+
+    pub const fn accent_rgb(self) -> u32 {
+        match self {
+            Self::Text => 0x60A5FA,
+            Self::Image => 0xEC4899,
+            Self::Audio => 0xFB7185,
+            Self::Archive => 0xFBBF24,
+            Self::ElfBinary => 0x34D399,
+            Self::Document => 0xA78BFA,
+            Self::Unknown => 0x94A3B8,
+        }
+    }
+
+    /// Infers preview category from file path extension (ASCII case-insensitive).
+    pub fn from_path(path: &str) -> Self {
+        let trimmed = path.trim();
+        let name = match trimmed.rsplit('/').next() {
+            Some(s) => s,
+            None => trimmed,
+        };
+        let ext = match name.rsplit('.').next() {
+            Some(e) if e.len() < name.len() => e,
+            _ => return Self::Unknown,
+        };
+        if ext.eq_ignore_ascii_case("rs")
+            || ext.eq_ignore_ascii_case("txt")
+            || ext.eq_ignore_ascii_case("md")
+            || ext.eq_ignore_ascii_case("toml")
+            || ext.eq_ignore_ascii_case("json")
+            || ext.eq_ignore_ascii_case("conf")
+            || ext.eq_ignore_ascii_case("log")
+            || ext.eq_ignore_ascii_case("sh")
+            || ext.eq_ignore_ascii_case("c")
+            || ext.eq_ignore_ascii_case("h")
+        {
+            Self::Text
+        } else if ext.eq_ignore_ascii_case("png")
+            || ext.eq_ignore_ascii_case("jpg")
+            || ext.eq_ignore_ascii_case("jpeg")
+            || ext.eq_ignore_ascii_case("bmp")
+            || ext.eq_ignore_ascii_case("svg")
+            || ext.eq_ignore_ascii_case("webp")
+        {
+            Self::Image
+        } else if ext.eq_ignore_ascii_case("wav")
+            || ext.eq_ignore_ascii_case("mp3")
+            || ext.eq_ignore_ascii_case("flac")
+            || ext.eq_ignore_ascii_case("pcm")
+            || ext.eq_ignore_ascii_case("ogg")
+        {
+            Self::Audio
+        } else if ext.eq_ignore_ascii_case("tar")
+            || ext.eq_ignore_ascii_case("gz")
+            || ext.eq_ignore_ascii_case("zip")
+            || ext.eq_ignore_ascii_case("zst")
+            || ext.eq_ignore_ascii_case("cpio")
+        {
+            Self::Archive
+        } else if ext.eq_ignore_ascii_case("elf")
+            || ext.eq_ignore_ascii_case("bin")
+            || ext.eq_ignore_ascii_case("so")
+            || ext.eq_ignore_ascii_case("o")
+        {
+            Self::ElfBinary
+        } else if ext.eq_ignore_ascii_case("pdf")
+            || ext.eq_ignore_ascii_case("doc")
+            || ext.eq_ignore_ascii_case("docx")
+            || ext.eq_ignore_ascii_case("rtf")
+            || ext.eq_ignore_ascii_case("csv")
+        {
+            Self::Document
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
+/// Shared Quick Look metadata descriptor for rendering previews on both architectures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuickLookDescriptor {
+    pub category: QuickLookCategory,
+    pub badge: &'static str,
+    pub size_bytes: u64,
+    pub line_or_page_count: u32,
+    pub accent_rgb: u32,
+}
+
+impl QuickLookDescriptor {
+    pub fn from_file(path: &str, size_bytes: u64, line_or_page_count: u32) -> Self {
+        let category = QuickLookCategory::from_path(path);
+        Self {
+            category,
+            badge: category.as_str(),
+            size_bytes,
+            line_or_page_count,
+            accent_rgb: category.accent_rgb(),
+        }
+    }
+
+    /// Returns `(scaled_value, unit_label)` using pure-integer binary unit scaling.
+    pub const fn formatted_size_unit(&self) -> (u64, &'static str) {
+        const KIB: u64 = 1024;
+        const MIB: u64 = 1024 * 1024;
+        const GIB: u64 = 1024 * 1024 * 1024;
+        if self.size_bytes >= GIB {
+            (self.size_bytes / GIB, "GiB")
+        } else if self.size_bytes >= MIB {
+            (self.size_bytes / MIB, "MiB")
+        } else if self.size_bytes >= KIB {
+            (self.size_bytes / KIB, "KiB")
+        } else {
+            (self.size_bytes, "B")
+        }
+    }
+}
+
+/// Operator or literal token produced by the pure-integer Math Notes tokenizer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MathNoteOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Assign,
+    Literal,
+}
+
+/// Span-tagged token inside a Math Notes line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MathNoteToken {
+    pub op: MathNoteOp,
+    pub value: i64,
+    pub start_byte: u16,
+    pub end_byte: u16,
+}
+
+/// Structured evaluation outcome for a Math Notes line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MathNoteResult {
+    pub expr_ok: bool,
+    pub has_assignment: bool,
+    pub var_name: String,
+    pub value: i64,
+    pub token_count: usize,
+    pub error_msg: &'static str,
+}
+
+/// Tokenizes and evaluates a pure-integer Math Notes line (with optional `var = expr`).
+pub fn analyze_math_note(line: &str) -> (Vec<MathNoteToken>, MathNoteResult) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return (
+            Vec::new(),
+            MathNoteResult {
+                expr_ok: false,
+                has_assignment: false,
+                var_name: String::new(),
+                value: 0,
+                token_count: 0,
+                error_msg: "empty math note",
+            },
+        );
+    }
+
+    let (has_assignment, var_name, expr_str, expr_offset) = match trimmed.find('=') {
+        Some(eq_pos) => {
+            let lhs = trimmed[..eq_pos].trim();
+            let rhs = trimmed[eq_pos + 1..].trim();
+            if lhs.is_empty() {
+                (false, String::new(), trimmed, 0usize)
+            } else {
+                let rhs_off = trimmed[eq_pos + 1..]
+                    .find(rhs)
+                    .map(|rel| eq_pos + 1 + rel)
+                    .unwrap_or(eq_pos + 1);
+                (true, String::from(lhs), rhs, rhs_off)
+            }
+        }
+        None => (false, String::new(), trimmed, 0usize),
+    };
+
+    let mut tokens = Vec::new();
+    if has_assignment {
+        if let Some(eq_pos) = trimmed.find('=') {
+            tokens.push(MathNoteToken {
+                op: MathNoteOp::Assign,
+                value: 0,
+                start_byte: eq_pos as u16,
+                end_byte: (eq_pos + 1) as u16,
+            });
+        }
+    }
+
+    let bytes = expr_str.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() || b == b'(' || b == b')' {
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_digit() {
+            let start = i;
+            let mut acc: i64 = 0;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                acc = acc
+                    .saturating_mul(10)
+                    .saturating_add((bytes[i] - b'0') as i64);
+                i += 1;
+            }
+            tokens.push(MathNoteToken {
+                op: MathNoteOp::Literal,
+                value: acc,
+                start_byte: (expr_offset + start) as u16,
+                end_byte: (expr_offset + i) as u16,
+            });
+            continue;
+        }
+        let op = match b {
+            b'+' => Some(MathNoteOp::Add),
+            b'-' => Some(MathNoteOp::Sub),
+            b'*' => Some(MathNoteOp::Mul),
+            b'/' => Some(MathNoteOp::Div),
+            _ => None,
+        };
+        if let Some(kind) = op {
+            tokens.push(MathNoteToken {
+                op: kind,
+                value: 0,
+                start_byte: (expr_offset + i) as u16,
+                end_byte: (expr_offset + i + 1) as u16,
+            });
+        }
+        i += 1;
+    }
+
+    match eval_simple_int_expr(expr_str) {
+        Ok(val) => {
+            let res = MathNoteResult {
+                expr_ok: true,
+                has_assignment,
+                var_name,
+                value: val,
+                token_count: tokens.len(),
+                error_msg: "",
+            };
+            (tokens, res)
+        }
+        Err(msg) => {
+            let res = MathNoteResult {
+                expr_ok: false,
+                has_assignment,
+                var_name,
+                value: 0,
+                token_count: tokens.len(),
+                error_msg: msg,
+            };
+            (tokens, res)
+        }
+    }
+}
+
+/// Standard TOTP time-step window in seconds (`30s` RFC 6238 bucket).
+pub const TOTP_PERIOD_SECS: u64 = 30;
+
+/// Shared Passwords app TOTP entry metadata with exact 30-second bucket countdown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TotpEntryMeta {
+    pub issuer: String,
+    pub account: String,
+    pub digits: u8,
+    pub period_secs: u64,
+    pub step_index: u64,
+    pub remaining_secs: u8,
+    pub code_preview: u32,
+}
+
+impl TotpEntryMeta {
+    /// Computes pure-integer 30-second TOTP bucket metadata and preview digits for `epoch_secs`.
+    pub fn from_epoch(
+        issuer: &str,
+        account: &str,
+        seed: u64,
+        epoch_secs: u64,
+        digits: u8,
+    ) -> Self {
+        let clamped_digits = digits.clamp(6, 8);
+        let step_index = epoch_secs / TOTP_PERIOD_SECS;
+        let elapsed_in_bucket = epoch_secs % TOTP_PERIOD_SECS;
+        let remaining_secs = (TOTP_PERIOD_SECS - elapsed_in_bucket) as u8;
+
+        let mut h: u64 = 0xCBF2_9CE4_8422_2325 ^ seed ^ step_index.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        for &b in issuer.as_bytes().iter().chain(account.as_bytes().iter()) {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        h ^= h >> 30;
+        h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        h ^= h >> 27;
+
+        let modulus: u64 = match clamped_digits {
+            8 => 100_000_000,
+            7 => 10_000_000,
+            _ => 1_000_000,
+        };
+        let code_preview = (h % modulus) as u32;
+
+        Self {
+            issuer: String::from(issuer),
+            account: String::from(account),
+            digits: clamped_digits,
+            period_secs: TOTP_PERIOD_SECS,
+            step_index,
+            remaining_secs,
+            code_preview,
+        }
+    }
+
+    /// Returns `true` when the active 30-second bucket has 5 seconds or fewer remaining.
+    pub const fn is_expiring_soon(&self) -> bool {
+        self.remaining_secs <= 5
+    }
+
+    /// Formats `code_preview` with leading zeros to match `self.digits`.
+    pub fn formatted_code(&self) -> String {
+        match self.digits {
+            8 => format!("{:08}", self.code_preview),
+            7 => format!("{:07}", self.code_preview),
+            _ => format!("{:06}", self.code_preview),
+        }
+    }
+}
+
+/// Shared Apple Intelligence Writing Tools transform modes across both architectures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WritingToolMode {
+    Proofread,
+    Rewrite,
+    Friendly,
+    Professional,
+    Concise,
+    Summarize,
+    KeyPoints,
+    Table,
+}
+
+impl WritingToolMode {
+    pub const ALL: [Self; 8] = [
+        Self::Proofread,
+        Self::Rewrite,
+        Self::Friendly,
+        Self::Professional,
+        Self::Concise,
+        Self::Summarize,
+        Self::KeyPoints,
+        Self::Table,
+    ];
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Proofread => "proofread",
+            Self::Rewrite => "rewrite",
+            Self::Friendly => "friendly",
+            Self::Professional => "professional",
+            Self::Concise => "concise",
+            Self::Summarize => "summarize",
+            Self::KeyPoints => "keypoints",
+            Self::Table => "table",
+        }
+    }
+
+    pub const fn label_en(self) -> &'static str {
+        match self {
+            Self::Proofread => "Proofread",
+            Self::Rewrite => "Rewrite",
+            Self::Friendly => "Friendly",
+            Self::Professional => "Professional",
+            Self::Concise => "Concise",
+            Self::Summarize => "Summarize",
+            Self::KeyPoints => "Key Points",
+            Self::Table => "Table",
+        }
+    }
+
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::Proofread => "校对",
+            Self::Rewrite => "重写",
+            Self::Friendly => "友好",
+            Self::Professional => "专业",
+            Self::Concise => "简洁",
+            Self::Summarize => "摘要",
+            Self::KeyPoints => "要点",
+            Self::Table => "表格",
+        }
+    }
+
+    pub const fn accent_rgb(self) -> u32 {
+        match self {
+            Self::Proofread => 0x34D399,
+            Self::Rewrite => 0x60A5FA,
+            Self::Friendly => 0xFBBF24,
+            Self::Professional => 0x818CF8,
+            Self::Concise => 0x38BDF8,
+            Self::Summarize => 0xC084FC,
+            Self::KeyPoints => 0xF472B6,
+            Self::Table => 0x2DD4BF,
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        let s = slug.trim();
+        for &mode in &Self::ALL {
+            if mode.slug().eq_ignore_ascii_case(s) {
+                return Some(mode);
+            }
+        }
+        None
+    }
+}
+
+/// Deterministic preview output for a Writing Tools transform request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WritingToolTransform {
+    pub mode: WritingToolMode,
+    pub input_chars: usize,
+    pub input_words: usize,
+    pub output_preview: String,
+}
+
+/// Builds a pure-integer deterministic preview of a Writing Tools transform mode.
+pub fn preview_writing_tool_transform(mode: WritingToolMode, input: &str) -> WritingToolTransform {
+    let trimmed = input.trim();
+    let input_chars = trimmed.chars().count();
+    let input_words = trimmed.split_whitespace().count();
+    let normalized = {
+        let mut out = String::new();
+        for (idx, word) in trimmed.split_whitespace().enumerate() {
+            if idx > 0 {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+        out
+    };
+    let output_preview = match mode {
+        WritingToolMode::Proofread => {
+            if normalized.is_empty() {
+                String::from("[Proofread] No text selected.")
+            } else {
+                format!("[Proofread] {}", normalized)
+            }
+        }
+        WritingToolMode::Rewrite => {
+            format!("[Rewrite] Clearer draft ({} words): {}", input_words, normalized)
+        }
+        WritingToolMode::Friendly => {
+            format!("[Friendly] Warm tone: {}", normalized)
+        }
+        WritingToolMode::Professional => {
+            format!("[Professional] Formal register: {}", normalized)
+        }
+        WritingToolMode::Concise => {
+            let mut short = String::new();
+            for (idx, word) in trimmed.split_whitespace().take(6).enumerate() {
+                if idx > 0 {
+                    short.push(' ');
+                }
+                short.push_str(word);
+            }
+            format!("[Concise] {}", short)
+        }
+        WritingToolMode::Summarize => {
+            format!("[Summary] {} chars / {} words captured.", input_chars, input_words)
+        }
+        WritingToolMode::KeyPoints => {
+            let first = trimmed.split_whitespace().next().unwrap_or("-");
+            format!("- Lead token: {} ({} words)", first, input_words)
+        }
+        WritingToolMode::Table => {
+            format!("| Mode | Words | Chars | -> | {} | {} | {} |", mode.label_en(), input_words, input_chars)
+        }
+    };
+    WritingToolTransform {
+        mode,
+        input_chars,
+        input_words,
+        output_preview,
+    }
 }
 
 #[cfg(test)]
@@ -3236,5 +3775,77 @@ mod tests {
             }
         }
         assert!(unified_suite_core_selftest());
+    }
+
+    #[test]
+    fn test_sequoia_v92_shared_descriptors() {
+        // 1. Quick Look category inference and binary size units
+        assert_eq!(QuickLookCategory::from_path("/src/kernel.rs"), QuickLookCategory::Text);
+        assert_eq!(QuickLookCategory::from_path("wallpaper.PNG"), QuickLookCategory::Image);
+        assert_eq!(QuickLookCategory::from_path("mix.wav"), QuickLookCategory::Audio);
+        assert_eq!(QuickLookCategory::from_path("initramfs.tar"), QuickLookCategory::Archive);
+        assert_eq!(QuickLookCategory::from_path("wmos-init.elf"), QuickLookCategory::ElfBinary);
+        assert_eq!(QuickLookCategory::from_path("manual.pdf"), QuickLookCategory::Document);
+        assert_eq!(QuickLookCategory::from_path("Makefile"), QuickLookCategory::Unknown);
+
+        let ql_small = QuickLookDescriptor::from_file("notes.txt", 512, 12);
+        assert_eq!(ql_small.badge, "TEXT");
+        assert_eq!(ql_small.formatted_size_unit(), (512, "B"));
+        let ql_kib = QuickLookDescriptor::from_file("dump.tar", 4096, 4);
+        assert_eq!(ql_kib.formatted_size_unit(), (4, "KiB"));
+        let ql_mib = QuickLookDescriptor::from_file("kernel.elf", 3 * 1024 * 1024, 1);
+        assert_eq!(ql_mib.formatted_size_unit(), (3, "MiB"));
+        assert_ne!(ql_small.accent_rgb, ql_mib.accent_rgb);
+
+        // 2. Math Notes tokenizer & evaluator
+        let (toks_assign, res_assign) = analyze_math_note("total = (25 + 15) * 4");
+        assert!(res_assign.expr_ok);
+        assert!(res_assign.has_assignment);
+        assert_eq!(res_assign.var_name, "total");
+        assert_eq!(res_assign.value, 160);
+        assert!(toks_assign.iter().any(|t| t.op == MathNoteOp::Assign));
+        assert!(toks_assign.iter().any(|t| t.op == MathNoteOp::Mul));
+
+        let (_toks_plain, res_plain) = analyze_math_note("100 - 37");
+        assert!(res_plain.expr_ok);
+        assert!(!res_plain.has_assignment);
+        assert_eq!(res_plain.value, 63);
+
+        let (_toks_err, res_err) = analyze_math_note("10 / 0");
+        assert!(!res_err.expr_ok);
+        assert_eq!(res_err.error_msg, "division by zero");
+
+        // 3. Passwords TOTP 30-second bucket remaining
+        let t0 = TotpEntryMeta::from_epoch("WMOS", "alice@wmos.io", 0x1234, 60, 6);
+        assert_eq!(t0.period_secs, 30);
+        assert_eq!(t0.step_index, 2);
+        assert_eq!(t0.remaining_secs, 30);
+        assert!(!t0.is_expiring_soon());
+        assert_eq!(t0.formatted_code().len(), 6);
+
+        let t_same_bucket = TotpEntryMeta::from_epoch("WMOS", "alice@wmos.io", 0x1234, 86, 6);
+        assert_eq!(t_same_bucket.step_index, 2);
+        assert_eq!(t_same_bucket.remaining_secs, 4);
+        assert!(t_same_bucket.is_expiring_soon());
+        assert_eq!(t_same_bucket.code_preview, t0.code_preview);
+
+        let t_next_bucket = TotpEntryMeta::from_epoch("WMOS", "alice@wmos.io", 0x1234, 90, 8);
+        assert_eq!(t_next_bucket.step_index, 3);
+        assert_eq!(t_next_bucket.remaining_secs, 30);
+        assert_eq!(t_next_bucket.formatted_code().len(), 8);
+
+        // 4. Writing Tools all 8 modes round-trip & preview transforms
+        assert_eq!(WritingToolMode::ALL.len(), 8);
+        for mode in WritingToolMode::ALL {
+            assert_eq!(WritingToolMode::from_slug(mode.slug()), Some(mode));
+            assert!(!mode.label_en().is_empty());
+            assert!(!mode.label_zh().is_empty());
+            assert_ne!(mode.accent_rgb(), 0);
+            let tr = preview_writing_tool_transform(mode, "  WMOS   Sequoia   parity  ready  ");
+            assert_eq!(tr.mode, mode);
+            assert_eq!(tr.input_words, 4);
+            assert!(!tr.output_preview.is_empty());
+        }
+        assert_eq!(WritingToolMode::from_slug("unknown-mode"), None);
     }
 }

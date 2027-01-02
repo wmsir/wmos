@@ -1658,3 +1658,368 @@ pub fn ai_multimodal_selftest() -> bool {
 
     true
 }
+
+// ============================================================================
+// 4. Photos Semantic Search Index & Memories Slideshow Builder (v92.0.0)
+// ============================================================================
+
+/// Metadata record stored inside [`PhotoSemanticIndex`].
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhotoMetadata {
+    pub id: u32,
+    pub path: String,
+    pub title: String,
+    pub date: String,
+    pub dominant_rgb: (u8, u8, u8),
+    pub tags: Vec<String>,
+    pub embedding: [i8; EMBED_DIM],
+}
+
+/// Ranked semantic photo search result.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhotoSearchHit {
+    pub id: u32,
+    pub path: String,
+    pub title: String,
+    pub date: String,
+    pub score_i32: i32,
+    pub matched_reason: String,
+}
+
+/// Descriptor for an auto-curated Photos Memories slideshow.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoriesSlideshow {
+    pub title: String,
+    pub subtitle: String,
+    pub query_tag: String,
+    pub photo_ids: Vec<u32>,
+    pub frame_duration_ms: u32,
+    pub total_duration_ms: u32,
+    pub transition_style: &'static str,
+}
+
+/// Derives semantic scene/color descriptors from a dominant RGB sample using integer math.
+fn derive_color_scene_tags(r: u8, g: u8, b: u8) -> &'static [&'static str] {
+    let luma = rgb_to_luma(r, g, b);
+    if luma < 56 {
+        &["night", "dark", "evening", "shadow"]
+    } else if b >= r.saturating_add(36) && b >= g.saturating_add(16) {
+        &["ocean", "sea", "sky", "blue", "water"]
+    } else if r >= b.saturating_add(52) && g >= b.saturating_add(16) {
+        &["sunset", "warm", "golden", "dusk", "orange"]
+    } else if g >= r.saturating_add(24) && g >= b.saturating_add(24) {
+        &["forest", "nature", "green", "tree", "park"]
+    } else if luma > 208 && r.abs_diff(g) < 22 && g.abs_diff(b) < 22 {
+        &["snow", "bright", "white", "cloud", "minimal"]
+    } else if r >= g.saturating_add(48) && r >= b.saturating_add(48) {
+        &["red", "autumn", "warm", "vivid"]
+    } else {
+        &["scene", "photo", "everyday"]
+    }
+}
+
+/// Expands a normalized lowercase query token to related scene/color synonyms.
+fn semantic_synonyms(token: &str) -> &'static [&'static str] {
+    match token {
+        "ocean" | "sea" | "beach" | "water" | "wave" | "sky" | "blue" => {
+            &["ocean", "sea", "beach", "water", "sky", "blue", "coast"]
+        }
+        "sunset" | "sunrise" | "dusk" | "dawn" | "golden" | "warm" | "orange" => {
+            &["sunset", "sunrise", "dusk", "dawn", "golden", "warm", "orange"]
+        }
+        "night" | "dark" | "moon" | "star" | "stars" | "midnight" | "evening" => {
+            &["night", "dark", "moon", "star", "midnight", "evening"]
+        }
+        "forest" | "tree" | "trees" | "nature" | "park" | "green" | "mountain" => {
+            &["forest", "tree", "nature", "park", "green", "mountain", "leaf"]
+        }
+        "snow" | "winter" | "ice" | "cloud" | "white" => {
+            &["snow", "winter", "ice", "cloud", "white", "bright"]
+        }
+        "city" | "street" | "urban" | "building" | "neon" => {
+            &["city", "street", "urban", "building", "neon", "architecture"]
+        }
+        "food" | "coffee" | "meal" | "dinner" | "cafe" => {
+            &["food", "coffee", "meal", "dinner", "cafe"]
+        }
+        "people" | "portrait" | "family" | "friend" | "smile" => {
+            &["people", "portrait", "family", "friend", "smile"]
+        }
+        _ => &[],
+    }
+}
+
+/// Computes integer lowercase ASCII conversion into a `String`.
+fn to_lower_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch.is_ascii_uppercase() {
+            out.push((ch as u8 + 32) as char);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Computes average RGB color of a tightly packed RGBA buffer using pure integer sums.
+fn average_rgba_rgb(rgba: &[u8], width: usize, height: usize) -> (u8, u8, u8) {
+    let Some(total) = width.checked_mul(height) else {
+        return (128, 128, 128);
+    };
+    let Some(req) = total.checked_mul(4) else {
+        return (128, 128, 128);
+    };
+    if total == 0 || rgba.len() < req {
+        return (128, 128, 128);
+    }
+    let stride = (total / 4096).max(1);
+    let mut sr: u64 = 0;
+    let mut sg: u64 = 0;
+    let mut sb: u64 = 0;
+    let mut count: u64 = 0;
+    let mut i = 0usize;
+    while i < total {
+        let off = i * 4;
+        sr += rgba[off] as u64;
+        sg += rgba[off + 1] as u64;
+        sb += rgba[off + 2] as u64;
+        count += 1;
+        i += stride;
+    }
+    if count == 0 {
+        return (128, 128, 128);
+    }
+    ((sr / count) as u8, (sg / count) as u8, (sb / count) as u8)
+}
+
+/// Pure-integer natural-language Photos semantic search & Memories slideshow index.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default)]
+pub struct PhotoSemanticIndex {
+    photos: Vec<PhotoMetadata>,
+}
+
+#[allow(dead_code)]
+impl PhotoSemanticIndex {
+    /// Creates an empty photo semantic index.
+    pub fn new() -> Self {
+        Self { photos: Vec::new() }
+    }
+
+    /// Number of indexed photos.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.photos.len()
+    }
+
+    /// Returns `true` if no photos are indexed.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.photos.is_empty()
+    }
+
+    /// Indexes or replaces a photo entry with explicit metadata and dominant color.
+    pub fn add_photo(
+        &mut self,
+        id: u32,
+        path: &str,
+        title: &str,
+        date: &str,
+        dominant_rgb: (u8, u8, u8),
+        tags: &[&str],
+    ) {
+        let mut all_tags: Vec<String> = Vec::with_capacity(tags.len() + 6);
+        let mut corpus = String::with_capacity(title.len() + date.len() + 64);
+        corpus.push_str(title);
+        corpus.push(' ');
+        corpus.push_str(date);
+        for &t in tags {
+            let norm = to_lower_string(t.trim());
+            if !norm.is_empty() {
+                corpus.push(' ');
+                corpus.push_str(&norm);
+                all_tags.push(norm);
+            }
+        }
+        for &auto_tag in derive_color_scene_tags(dominant_rgb.0, dominant_rgb.1, dominant_rgb.2) {
+            if !all_tags.iter().any(|existing| existing == auto_tag) {
+                corpus.push(' ');
+                corpus.push_str(auto_tag);
+                all_tags.push(String::from(auto_tag));
+            }
+        }
+        let embedding = embed_text_64(&corpus);
+        self.upsert_record(PhotoMetadata {
+            id,
+            path: String::from(path),
+            title: String::from(title),
+            date: String::from(date),
+            dominant_rgb,
+            tags: all_tags,
+            embedding,
+        });
+    }
+
+    /// Indexes a photo directly from an RGBA buffer, fusing color cues and `VisionEncoderInt8`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_photo_with_rgba(
+        &mut self,
+        id: u32,
+        path: &str,
+        title: &str,
+        date: &str,
+        rgba: &[u8],
+        width: usize,
+        height: usize,
+        tags: &[&str],
+    ) {
+        let dom = average_rgba_rgb(rgba, width, height);
+        self.add_photo(id, path, title, date, dom, tags);
+        if let Some(total) = width.checked_mul(height) {
+            if let Some(req) = total.checked_mul(4) {
+                if total > 0 && rgba.len() >= req {
+                    let mut rgb = Vec::with_capacity(total.saturating_mul(3));
+                    for px in 0..total {
+                        let off = px * 4;
+                        rgb.push(rgba[off]);
+                        rgb.push(rgba[off + 1]);
+                        rgb.push(rgba[off + 2]);
+                    }
+                    let vis = VisionEncoderInt8::encode_image_rgb(&rgb, width, height);
+                    if let Some(entry) = self.photos.iter_mut().find(|p| p.id == id) {
+                        let mut fused = [0i64; EMBED_DIM];
+                        for i in 0..EMBED_DIM {
+                            fused[i] = (entry.embedding[i] as i64) * 3 + (vis[i] as i64);
+                        }
+                        entry.embedding = l2_normalize_i8(&fused);
+                    }
+                }
+            }
+        }
+    }
+
+    fn upsert_record(&mut self, record: PhotoMetadata) {
+        if let Some(existing) = self.photos.iter_mut().find(|p| p.id == record.id) {
+            *existing = record;
+        } else {
+            self.photos.push(record);
+        }
+    }
+
+    /// Matches photos by natural-language scene, color, title, tag, or date query.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<PhotoSearchHit> {
+        let trimmed = query.trim();
+        if limit == 0 || trimmed.is_empty() || self.photos.is_empty() {
+            return Vec::new();
+        }
+        let q_lower = to_lower_string(trimmed);
+        let q_vec = embed_text_64(&q_lower);
+        let q_tokens: Vec<&str> = q_lower
+            .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+            .filter(|tok| !tok.is_empty())
+            .collect();
+
+        let mut hits: Vec<PhotoSearchHit> = Vec::new();
+        for photo in &self.photos {
+            let title_lower = to_lower_string(&photo.title);
+            let date_lower = to_lower_string(&photo.date);
+            let mut score: i32 = 0;
+            let mut reason = String::new();
+
+            for &tok in &q_tokens {
+                if date_lower.contains(tok) {
+                    score += 650;
+                    if reason.is_empty() {
+                        let _ = write!(&mut reason, "date:{}", tok);
+                    }
+                }
+                if title_lower.contains(tok) {
+                    score += 550;
+                    if reason.is_empty() {
+                        let _ = write!(&mut reason, "title:{}", tok);
+                    }
+                }
+                if photo.tags.iter().any(|t| t == tok) {
+                    score += 500;
+                    if reason.is_empty() {
+                        let _ = write!(&mut reason, "tag:{}", tok);
+                    }
+                } else if photo.tags.iter().any(|t| t.contains(tok)) {
+                    score += 260;
+                    if reason.is_empty() {
+                        let _ = write!(&mut reason, "tag~{}", tok);
+                    }
+                }
+                for &syn in semantic_synonyms(tok) {
+                    if syn != tok
+                        && (photo.tags.iter().any(|t| t == syn) || title_lower.contains(syn))
+                    {
+                        score += 220;
+                        if reason.is_empty() {
+                            let _ = write!(&mut reason, "scene:{}", syn);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            let cos_q15 = cosine_similarity_q15(&q_vec, &photo.embedding);
+            if cos_q15 > 4_000 {
+                score += cos_q15 / 64;
+                if reason.is_empty() {
+                    let _ = write!(&mut reason, "embed:{}", cos_q15);
+                }
+            }
+
+            if score >= 180 {
+                hits.push(PhotoSearchHit {
+                    id: photo.id,
+                    path: photo.path.clone(),
+                    title: photo.title.clone(),
+                    date: photo.date.clone(),
+                    score_i32: score,
+                    matched_reason: reason,
+                });
+            }
+        }
+
+        hits.sort_unstable_by(|a, b| b.score_i32.cmp(&a.score_i32).then_with(|| a.id.cmp(&b.id)));
+        hits.truncate(limit);
+        hits
+    }
+
+    /// Builds a curated Memories slideshow descriptor matching `query`.
+    pub fn build_memories_slideshow(
+        &self,
+        title: &str,
+        query: &str,
+        frame_duration_ms: u32,
+    ) -> MemoriesSlideshow {
+        let clamped_dur = frame_duration_ms.clamp(1_000, 15_000);
+        let hits = self.search(query, 24);
+        let photo_ids: Vec<u32> = hits.iter().map(|h| h.id).collect();
+        let total_duration_ms = (photo_ids.len() as u32).saturating_mul(clamped_dur);
+        let transition_style = if photo_ids.len() >= 4 {
+            "KenBurnsSlow"
+        } else if photo_ids.len() >= 2 {
+            "CrossFade"
+        } else {
+            "Dissolve"
+        };
+        let mut subtitle = String::new();
+        let _ = write!(&mut subtitle, "{} photos · {}", photo_ids.len(), query.trim());
+        MemoriesSlideshow {
+            title: String::from(title),
+            subtitle,
+            query_tag: String::from(query.trim()),
+            photo_ids,
+            frame_duration_ms: clamped_dur,
+            total_duration_ms,
+            transition_style,
+        }
+    }
+}

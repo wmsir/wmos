@@ -4000,7 +4000,7 @@ impl CalendarApp {
     }
 }
 
-/// Self-test for WMOS v91.0.0 Apple Calendar, Clock & Reminders Pro overhaul.
+/// Self-test for WMOS v92.0.0 Apple Calendar, Clock & Reminders Pro overhaul.
 #[allow(dead_code)]
 pub fn calendar_v69_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -4262,7 +4262,7 @@ pub fn calendar_v69_selftest() -> bool {
 }
 
 // ============================================================================
-// Wave 3 (`v91.0.0`): RFC 5545 iCalendar (`.ics`) & RFC 4791 CalDAV Two-Way Sync
+// Wave 3 (`v92.0.0`): RFC 5545 iCalendar (`.ics`) & RFC 4791 CalDAV Two-Way Sync
 // ============================================================================
 
 /// RFC 5545 recurrence frequency values (`FREQ=...`).
@@ -5285,7 +5285,7 @@ pub fn sync_caldav_live(
     Ok(merge_caldav_multistatus_into_calendar(xml_body))
 }
 
-/// Wave 3 (`v91.0.0`) self-test for RFC 5545 iCalendar (`.ics`) & RFC 4791 CalDAV two-way sync.
+/// Wave 3 (`v92.0.0`) self-test for RFC 5545 iCalendar (`.ics`) & RFC 4791 CalDAV two-way sync.
 pub fn caldav_ics_v80_selftest() -> bool {
     // 1. Export & import round-trip with escaped punctuation, newlines, RRULE, and VALARM -PT15M
     let ev1 = ParsedIcsEvent {
@@ -5504,4 +5504,994 @@ END:VCALENDAR\r\n";
         && stats2.updated == 1
         && items_after_2.len() == count_before + 2
         && updated_hit
+}
+
+// ============================================================================
+// v92.0.0 Apple Reminders Pro (`提醒事项`) & 4-in-1 Clock Pro (`时钟`)
+// ============================================================================
+
+/// A nested subtask inside an Apple Reminders Pro item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReminderSubtask {
+    pub id: u32,
+    pub title: String,
+    pub done: bool,
+}
+
+/// Rich reminder record supporting nested subtasks, flags, priorities, and
+/// bidirectional link synchronization with Calendar events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReminderProItem {
+    pub id: u32,
+    pub title: String,
+    pub notes: String,
+    pub due_year: u16,
+    pub due_month: u8,
+    pub due_day: u8,
+    pub due_min: Option<u16>,
+    pub priority: u8,
+    pub flagged: bool,
+    pub done: bool,
+    pub category: u8,
+    pub linked_event_id: Option<u32>,
+    pub subtasks: Vec<ReminderSubtask>,
+}
+
+impl ReminderProItem {
+    /// Returns `(completed_subtasks, total_subtasks)`.
+    pub fn subtask_progress(&self) -> (usize, usize) {
+        let done = self.subtasks.iter().filter(|s| s.done).count();
+        (done, self.subtasks.len())
+    }
+}
+
+/// 2x2 Smart Kanban bento counters for Apple Reminders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SmartKanbanCounts {
+    pub today: usize,
+    pub scheduled: usize,
+    pub all: usize,
+    pub flagged: usize,
+    pub completed: usize,
+}
+
+/// Apple Reminders Pro board with nested subtasks, priority/flag toggles,
+/// 2x2 smart Kanban counts, and bidirectional Calendar synchronization.
+#[derive(Clone, Debug, Default)]
+pub struct RemindersBoard {
+    pub items: Vec<ReminderProItem>,
+    next_id: u32,
+    next_subtask_id: u32,
+}
+
+impl RemindersBoard {
+    /// Creates an empty Reminders Pro board.
+    pub fn new() -> Self {
+        Self {
+            items: Vec::new(),
+            next_id: 1,
+            next_subtask_id: 1,
+        }
+    }
+
+    /// Creates a board seeded with realistic daily tasks and nested subtasks.
+    pub fn seeded(today_year: u16, today_month: u8, today_day: u8) -> Self {
+        let mut board = Self::new();
+        let a = board.add_item(
+            "Ship WMOS v92 release notes",
+            today_year,
+            today_month,
+            today_day,
+            Some(10 * 60),
+            2,
+            true,
+            CAT_WORK,
+        );
+        board.add_subtask(a, "Verify Reminders <-> Calendar sync");
+        board.add_subtask(a, "Check Clock Pro Pomodoro ring");
+        let b = board.add_item(
+            "Review Q16.16 Math Notes curves",
+            today_year,
+            today_month,
+            today_day,
+            Some(15 * 60 + 30),
+            1,
+            false,
+            CAT_PERSONAL,
+        );
+        board.add_subtask(b, "Plot y = sin_deg(x*4)");
+        let (ny, nm, nd) = add_days(today_year, today_month, today_day, 1);
+        board.add_item(
+            "Archive Time Machine snapshot",
+            ny,
+            nm,
+            nd,
+            Some(18 * 60),
+            1,
+            true,
+            CAT_URGENT,
+        );
+        board
+    }
+
+    /// Adds a new reminder item and returns its unique ID.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_item(
+        &mut self,
+        title: &str,
+        due_year: u16,
+        due_month: u8,
+        due_day: u8,
+        due_min: Option<u16>,
+        priority: u8,
+        flagged: bool,
+        category: u8,
+    ) -> u32 {
+        let id = self.next_id.max(1);
+        self.next_id = id.saturating_add(1);
+        let y = due_year.clamp(1970, 2099);
+        let m = due_month.clamp(1, 12);
+        let d = due_day.clamp(1, days_in_month(y, m));
+        self.items.push(ReminderProItem {
+            id,
+            title: String::from(title.trim()),
+            notes: String::new(),
+            due_year: y,
+            due_month: m,
+            due_day: d,
+            due_min: due_min.filter(|&v| v < 1440),
+            priority: priority.min(3),
+            flagged,
+            done: false,
+            category: category.min(3),
+            linked_event_id: None,
+            subtasks: Vec::new(),
+        });
+        id
+    }
+
+    /// Finds an immutable reference to a reminder item by ID.
+    pub fn get(&self, id: u32) -> Option<&ReminderProItem> {
+        self.items.iter().find(|it| it.id == id)
+    }
+
+    /// Appends a nested subtask to reminder `parent_id`, returning its subtask ID.
+    pub fn add_subtask(&mut self, parent_id: u32, title: &str) -> Option<u32> {
+        let clean = title.trim();
+        if clean.is_empty() {
+            return None;
+        }
+        let item = self.items.iter_mut().find(|it| it.id == parent_id)?;
+        let sid = self.next_subtask_id.max(1);
+        self.next_subtask_id = sid.saturating_add(1);
+        item.subtasks.push(ReminderSubtask {
+            id: sid,
+            title: String::from(clean),
+            done: false,
+        });
+        Some(sid)
+    }
+
+    /// Toggles completion state of subtask `sub_id` under `parent_id`.
+    pub fn toggle_subtask(&mut self, parent_id: u32, sub_id: u32) -> Option<bool> {
+        let item = self.items.iter_mut().find(|it| it.id == parent_id)?;
+        let sub = item.subtasks.iter_mut().find(|s| s.id == sub_id)?;
+        sub.done = !sub.done;
+        Some(sub.done)
+    }
+
+    /// Toggles flagged status of reminder `id`.
+    pub fn toggle_flag(&mut self, id: u32) -> Option<bool> {
+        let item = self.items.iter_mut().find(|it| it.id == id)?;
+        item.flagged = !item.flagged;
+        Some(item.flagged)
+    }
+
+    /// Sets priority (`0..=3`) of reminder `id`.
+    pub fn set_priority(&mut self, id: u32, prio: u8) -> bool {
+        if let Some(item) = self.items.iter_mut().find(|it| it.id == id) {
+            item.priority = prio.min(3);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Toggles completion status of reminder `id`, keeping linked Calendar event in sync.
+    pub fn toggle_done(&mut self, id: u32) -> Option<bool> {
+        let (done, linked) = {
+            let item = self.items.iter_mut().find(|it| it.id == id)?;
+            item.done = !item.done;
+            (item.done, item.linked_event_id)
+        };
+        if let Some(ev_id) = linked {
+            let cal_items = list_reminders();
+            if let Some(ev) = cal_items.iter().find(|e| e.id == ev_id) {
+                if ev.done != done {
+                    let _ = toggle_reminder_by_id(ev_id);
+                }
+            }
+        }
+        Some(done)
+    }
+
+    /// Computes live 2x2 smart Kanban counts (`Today`, `Scheduled`, `All`, `Flagged`, `Completed`).
+    pub fn kanban_counts(&self, today_y: u16, today_m: u8, today_d: u8) -> SmartKanbanCounts {
+        let mut counts = SmartKanbanCounts::default();
+        for it in &self.items {
+            if it.done {
+                counts.completed += 1;
+                continue;
+            }
+            counts.all += 1;
+            if it.due_year == today_y && it.due_month == today_m && it.due_day == today_d {
+                counts.today += 1;
+            }
+            if it.due_min.is_some()
+                || (it.due_year, it.due_month, it.due_day) > (today_y, today_m, today_d)
+            {
+                counts.scheduled += 1;
+            }
+            if it.flagged {
+                counts.flagged += 1;
+            }
+        }
+        counts
+    }
+
+    /// Pushes a single reminder to Calendar and stores its `linked_event_id`.
+    pub fn sync_item_to_calendar(&mut self, id: u32) -> Option<u32> {
+        let (year, month, day, title, due_min, category, priority, done, existing) = {
+            let it = self.items.iter().find(|r| r.id == id)?;
+            (
+                it.due_year,
+                it.due_month,
+                it.due_day,
+                it.title.clone(),
+                it.due_min,
+                it.category,
+                it.priority,
+                it.done,
+                it.linked_event_id,
+            )
+        };
+        if let Some(ev_id) = existing {
+            let _ = update_reminder_by_id(ev_id, &title, due_min, 30, category, priority, RECUR_NONE);
+            let cal_items = list_reminders();
+            if let Some(ev) = cal_items.iter().find(|e| e.id == ev_id) {
+                if ev.done != done {
+                    let _ = toggle_reminder_by_id(ev_id);
+                }
+            }
+            return Some(ev_id);
+        }
+        let ev_id =
+            add_reminder_ex(year, month, day, &title, due_min, 30, category, priority, RECUR_NONE)
+                .ok()?;
+        if done {
+            let _ = toggle_reminder_by_id(ev_id);
+        }
+        if let Some(it) = self.items.iter_mut().find(|r| r.id == id) {
+            it.linked_event_id = Some(ev_id);
+        }
+        Some(ev_id)
+    }
+
+    /// Performs bidirectional synchronization between this `RemindersBoard` and global Calendar events.
+    /// Returns `(pushed_or_updated_count, pulled_from_calendar_count)`.
+    pub fn sync_with_calendar(&mut self) -> (usize, usize) {
+        let mut pushed = 0usize;
+        let ids: Vec<u32> = self.items.iter().map(|it| it.id).collect();
+        for id in ids {
+            if self.sync_item_to_calendar(id).is_some() {
+                pushed += 1;
+            }
+        }
+
+        let cal_items = list_reminders();
+        let mut pulled = 0usize;
+        for ev in cal_items {
+            if let Some(local) = self.items.iter_mut().find(|it| it.linked_event_id == Some(ev.id)) {
+                local.title = ev.title;
+                local.due_year = ev.year;
+                local.due_month = ev.month;
+                local.due_day = ev.day;
+                local.due_min = ev.start_min;
+                local.priority = ev.priority;
+                local.category = ev.category;
+                local.done = ev.done;
+            } else {
+                let id = self.next_id.max(1);
+                self.next_id = id.saturating_add(1);
+                self.items.push(ReminderProItem {
+                    id,
+                    title: ev.title,
+                    notes: String::new(),
+                    due_year: ev.year,
+                    due_month: ev.month,
+                    due_day: ev.day,
+                    due_min: ev.start_min,
+                    priority: ev.priority,
+                    flagged: ev.priority >= 2,
+                    done: ev.done,
+                    category: ev.category,
+                    linked_event_id: Some(ev.id),
+                    subtasks: Vec::new(),
+                });
+                pulled += 1;
+            }
+        }
+        (pushed, pulled)
+    }
+
+    /// Renders the 2x2 Apple Reminders Smart Kanban Bento grid and top task rows.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_kanban_bento(
+        &self,
+        fb: &mut Framebuffer,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        today: (u16, u8, u8),
+        pal: ThemePalette,
+    ) {
+        if w < 160 || h < 120 {
+            return;
+        }
+        let counts = self.kanban_counts(today.0, today.1, today.2);
+        let gap = 10usize;
+        let card_w = w.saturating_sub(gap) / 2;
+        let bento_h = (h / 2).clamp(96, 148);
+        let card_h = bento_h.saturating_sub(gap) / 2;
+        let is_light = pal.win_bg.r > 180;
+        let card_bg = if is_light {
+            Color::rgb(255, 255, 255)
+        } else {
+            Color::rgb(34, 38, 48)
+        };
+        let border_col = if is_light {
+            Color::rgb(220, 224, 232)
+        } else {
+            Color::rgb(62, 68, 84)
+        };
+
+        let tiles: [(&str, usize, Color, usize, usize); 4] = [
+            ("Today", counts.today, Color::rgb(0x0A, 0x84, 0xFF), x, y),
+            (
+                "Scheduled",
+                counts.scheduled,
+                Color::rgb(0xFF, 0x45, 0x3A),
+                x + card_w + gap,
+                y,
+            ),
+            (
+                "All",
+                counts.all,
+                Color::rgb(0x64, 0x74, 0x8B),
+                x,
+                y + card_h + gap,
+            ),
+            (
+                "Flagged",
+                counts.flagged,
+                Color::rgb(0xFF, 0x9F, 0x0A),
+                x + card_w + gap,
+                y + card_h + gap,
+            ),
+        ];
+
+        for &(label, count, accent, cx, cy) in &tiles {
+            fb.fill_rounded_rect_alpha(cx, cy, card_w, card_h, 12, card_bg, 236);
+            fb.draw_rounded_rect_outline_alpha(cx, cy, card_w, card_h, 12, border_col, 160);
+            let badge_r = 10isize;
+            let bx2 = ((cx + 18) as isize) * 2;
+            let by2 = ((cy + 18) as isize) * 2;
+            fb.draw_circle_aa_alpha(bx2, by2, badge_r * 2, accent, 240);
+            let cnt_s = format!("{}", count);
+            let cnt_w = cnt_s.len() * 8;
+            let cnt_x = (cx + card_w).saturating_sub(cnt_w + 12);
+            fb.draw_str_clipped(cnt_x, cy + 12, cnt_w + 4, &cnt_s, pal.text_primary, None);
+            let lbl_y = (cy + card_h).saturating_sub(20);
+            fb.draw_str_clipped(cx + 12, lbl_y, card_w.saturating_sub(20), label, pal.text_muted, None);
+        }
+
+        // Render compact task list with nested subtask progress bars below the 2x2 bento grid.
+        let mut row_y = y + bento_h + 12;
+        let row_h = 28usize;
+        for item in self.items.iter().take(6) {
+            if row_y + row_h > y + h {
+                break;
+            }
+            let row_bg = if item.done {
+                Color::rgb(
+                    card_bg.r.saturating_sub(8),
+                    card_bg.g.saturating_sub(8),
+                    card_bg.b.saturating_sub(8),
+                )
+            } else {
+                card_bg
+            };
+            fb.fill_rounded_rect_alpha(x, row_y, w, row_h - 4, 8, row_bg, 210);
+            let cat_col = category_color(item.category);
+            fb.draw_ring_aa(
+                ((x + 14) as isize) * 2,
+                ((row_y + 12) as isize) * 2,
+                14,
+                10,
+                cat_col,
+                235,
+            );
+            if item.done {
+                fb.draw_circle_aa_alpha(
+                    ((x + 14) as isize) * 2,
+                    ((row_y + 12) as isize) * 2,
+                    8,
+                    cat_col,
+                    235,
+                );
+            }
+            let mut label = item.title.clone();
+            if item.priority > 0 {
+                label.push(' ');
+                label.push_str(priority_badge(item.priority));
+            }
+            fb.draw_str_clipped(
+                x + 28,
+                row_y + 6,
+                w.saturating_sub(110),
+                &label,
+                if item.done { pal.text_muted } else { pal.text_primary },
+                None,
+            );
+            if item.flagged {
+                fb.draw_circle_aa_alpha(
+                    ((x + w - 16) as isize) * 2,
+                    ((row_y + 12) as isize) * 2,
+                    7,
+                    Color::rgb(0xFF, 0x9F, 0x0A),
+                    240,
+                );
+            }
+            let (sdone, stot) = item.subtask_progress();
+            if stot > 0 {
+                let tag = format!("{}/{}", sdone, stot);
+                fb.draw_str_clipped(
+                    (x + w).saturating_sub(62),
+                    row_y + 6,
+                    38,
+                    &tag,
+                    pal.text_muted,
+                    None,
+                );
+            }
+            row_y += row_h;
+        }
+    }
+}
+
+/// Alarm entry for the 4-in-1 Clock Pro suite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlarmEntry {
+    pub id: u32,
+    pub hour: u8,
+    pub minute: u8,
+    pub label: String,
+    pub enabled: bool,
+    pub repeat_mask: u8,
+    pub snoozed_until_min: Option<u16>,
+    pub triggered: bool,
+}
+
+impl AlarmEntry {
+    /// Creates a new alarm entry.
+    pub fn new(id: u32, hour: u8, minute: u8, label: &str, enabled: bool) -> Self {
+        Self {
+            id,
+            hour: hour % 24,
+            minute: minute % 60,
+            label: String::from(label.trim()),
+            enabled,
+            repeat_mask: 0,
+            snoozed_until_min: None,
+            triggered: false,
+        }
+    }
+
+    /// Toggles the enabled state and clears any active snooze/trigger flag when disabled.
+    pub fn toggle(&mut self) -> bool {
+        self.enabled = !self.enabled;
+        if !self.enabled {
+            self.snoozed_until_min = None;
+            self.triggered = false;
+        }
+        self.enabled
+    }
+
+    /// Snoozes this alarm by `minutes` from its target (or current) minute of day.
+    pub fn snooze(&mut self, cur_hour: u8, cur_min: u8, minutes: u16) {
+        let now_min = (cur_hour as u16 % 24) * 60 + (cur_min as u16 % 60);
+        self.snoozed_until_min = Some((now_min + minutes.max(1)) % 1440);
+        self.triggered = false;
+    }
+
+    /// Dismisses a triggered alarm and clears snooze state.
+    pub fn dismiss(&mut self) {
+        self.snoozed_until_min = None;
+        self.triggered = false;
+    }
+
+    /// Evaluates whether the alarm triggers at `(cur_hour, cur_min, cur_weekday_sun0)`.
+    pub fn check_trigger(&mut self, cur_hour: u8, cur_min: u8, cur_weekday_sun0: u8) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        if self.repeat_mask != 0 && (self.repeat_mask & (1u8 << (cur_weekday_sun0 & 7))) == 0 {
+            return false;
+        }
+        let now_min = (cur_hour as u16 % 24) * 60 + (cur_min as u16 % 60);
+        if let Some(snooze_min) = self.snoozed_until_min {
+            if now_min == snooze_min {
+                self.snoozed_until_min = None;
+                self.triggered = true;
+                return true;
+            }
+            return false;
+        }
+        let target_min = (self.hour as u16 % 24) * 60 + (self.minute as u16 % 60);
+        if now_min == target_min {
+            self.triggered = true;
+            return true;
+        }
+        false
+    }
+}
+
+/// High-precision millisecond stopwatch with lap split table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StopwatchPro {
+    pub elapsed_ms: u64,
+    pub running: bool,
+    pub laps: Vec<(u16, u64, u64)>,
+    next_lap_seq: u16,
+}
+
+impl StopwatchPro {
+    /// Creates a stopped stopwatch at `00:00.000`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn start(&mut self) {
+        self.running = true;
+    }
+
+    pub fn pause(&mut self) {
+        self.running = false;
+    }
+
+    pub fn reset(&mut self) {
+        self.elapsed_ms = 0;
+        self.running = false;
+        self.laps.clear();
+        self.next_lap_seq = 0;
+    }
+
+    /// Advances elapsed time by `delta_ms` if currently running.
+    pub fn advance_ms(&mut self, delta_ms: u64) {
+        if self.running {
+            self.elapsed_ms = self.elapsed_ms.saturating_add(delta_ms);
+        }
+    }
+
+    /// Records a lap entry `(lap_no, cumulative_ms, split_ms)` and returns it.
+    pub fn lap(&mut self) -> (u16, u64, u64) {
+        let prev = self.laps.last().map(|&(_, cum, _)| cum).unwrap_or(0);
+        let split = self.elapsed_ms.saturating_sub(prev);
+        self.next_lap_seq = self.next_lap_seq.saturating_add(1);
+        let entry = (self.next_lap_seq, self.elapsed_ms, split);
+        if self.laps.len() >= MAX_LAPS {
+            self.laps.remove(0);
+        }
+        self.laps.push(entry);
+        entry
+    }
+
+    /// Formats milliseconds as `MM:SS.mmm`.
+    pub fn format_ms(ms: u64) -> String {
+        let rem_ms = ms % 1000;
+        let total_s = ms / 1000;
+        let s = total_s % 60;
+        let m = (total_s / 60).min(999);
+        format!("{:02}:{:02}.{:03}", m, s, rem_ms)
+    }
+}
+
+/// Phase state machine for the Focus Pomodoro Timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PomodoroPhase {
+    Focus,
+    ShortBreak,
+    LongBreak,
+}
+
+impl PomodoroPhase {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Focus => "Focus",
+            Self::ShortBreak => "Short Break",
+            Self::LongBreak => "Long Break",
+        }
+    }
+
+    pub const fn accent(self) -> Color {
+        match self {
+            Self::Focus => Color::rgb(0xFF, 0x45, 0x3A),
+            Self::ShortBreak => Color::rgb(0x30, 0xD1, 0x58),
+            Self::LongBreak => Color::rgb(0x0A, 0x84, 0xFF),
+        }
+    }
+}
+
+/// Focus Pomodoro timer with phase transitions and ring progress calculation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PomodoroTimer {
+    pub phase: PomodoroPhase,
+    pub focus_secs: u32,
+    pub short_break_secs: u32,
+    pub long_break_secs: u32,
+    pub rem_secs: u32,
+    pub total_secs: u32,
+    pub running: bool,
+    pub completed_focus_cycles: u32,
+}
+
+impl PomodoroTimer {
+    /// Creates a standard 25/5/15 minute Pomodoro timer.
+    pub const fn new_default() -> Self {
+        Self {
+            phase: PomodoroPhase::Focus,
+            focus_secs: 25 * 60,
+            short_break_secs: 5 * 60,
+            long_break_secs: 15 * 60,
+            rem_secs: 25 * 60,
+            total_secs: 25 * 60,
+            running: false,
+            completed_focus_cycles: 0,
+        }
+    }
+
+    pub fn start(&mut self) {
+        self.running = true;
+    }
+
+    pub fn pause(&mut self) {
+        self.running = false;
+    }
+
+    pub fn reset(&mut self) {
+        self.running = false;
+        self.phase = PomodoroPhase::Focus;
+        self.total_secs = self.focus_secs.max(1);
+        self.rem_secs = self.total_secs;
+        self.completed_focus_cycles = 0;
+    }
+
+    /// Advances the timer by `delta_secs`, returning `true` if a phase transition occurred.
+    pub fn advance_secs(&mut self, delta_secs: u32) -> bool {
+        if !self.running || delta_secs == 0 {
+            return false;
+        }
+        if delta_secs < self.rem_secs {
+            self.rem_secs -= delta_secs;
+            return false;
+        }
+        match self.phase {
+            PomodoroPhase::Focus => {
+                self.completed_focus_cycles = self.completed_focus_cycles.saturating_add(1);
+                if self.completed_focus_cycles % 4 == 0 {
+                    self.phase = PomodoroPhase::LongBreak;
+                    self.total_secs = self.long_break_secs.max(1);
+                } else {
+                    self.phase = PomodoroPhase::ShortBreak;
+                    self.total_secs = self.short_break_secs.max(1);
+                }
+            }
+            PomodoroPhase::ShortBreak | PomodoroPhase::LongBreak => {
+                self.phase = PomodoroPhase::Focus;
+                self.total_secs = self.focus_secs.max(1);
+            }
+        }
+        self.rem_secs = self.total_secs;
+        true
+    }
+
+    /// Returns elapsed progress in `0..=1000` permille for ring rendering.
+    pub fn progress_permille(&self) -> u32 {
+        let total = self.total_secs.max(1) as u64;
+        let elapsed = total.saturating_sub(self.rem_secs as u64);
+        ((elapsed * 1000) / total).min(1000) as u32
+    }
+}
+
+/// 4-in-1 Clock Pro suite aggregating World Clock, Alarms, Stopwatch Pro, and Pomodoro.
+#[derive(Clone, Debug)]
+pub struct ClockProSuite {
+    pub alarms: Vec<AlarmEntry>,
+    pub stopwatch: StopwatchPro,
+    pub pomodoro: PomodoroTimer,
+    next_alarm_id: u32,
+}
+
+impl Default for ClockProSuite {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClockProSuite {
+    /// Creates a new Clock Pro suite with default alarms.
+    pub fn new() -> Self {
+        Self {
+            alarms: alloc::vec![
+                AlarmEntry::new(1, 7, 30, "Morning Wake Up", true),
+                AlarmEntry::new(2, 9, 15, "Daily Standup", true),
+            ],
+            stopwatch: StopwatchPro::new(),
+            pomodoro: PomodoroTimer::new_default(),
+            next_alarm_id: 3,
+        }
+    }
+
+    /// Adds a new alarm and returns its ID.
+    pub fn add_alarm(&mut self, hour: u8, minute: u8, label: &str, enabled: bool) -> u32 {
+        let id = self.next_alarm_id.max(1);
+        self.next_alarm_id = id.saturating_add(1);
+        self.alarms.push(AlarmEntry::new(id, hour, minute, label, enabled));
+        id
+    }
+
+    /// Evaluates all enabled alarms at `(cur_hour, cur_min, weekday_sun0)` and returns triggered IDs.
+    pub fn poll_alarms(&mut self, cur_hour: u8, cur_min: u8, weekday_sun0: u8) -> Vec<u32> {
+        let mut fired = Vec::new();
+        for alarm in &mut self.alarms {
+            if alarm.check_trigger(cur_hour, cur_min, weekday_sun0) {
+                fired.push(alarm.id);
+            }
+        }
+        fired
+    }
+}
+
+/// Pure-integer LUT analog dial clock renderer with day/night face and 12-hour tick marks.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_analog_clock_dial(
+    fb: &mut Framebuffer,
+    cx: usize,
+    cy: usize,
+    radius: usize,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    is_daytime: bool,
+    pal: ThemePalette,
+) {
+    if radius < 16 {
+        return;
+    }
+    let face_col = if is_daytime {
+        Color::rgb(248, 250, 252)
+    } else {
+        Color::rgb(22, 26, 36)
+    };
+    let rim_col = if is_daytime {
+        Color::rgb(203, 213, 225)
+    } else {
+        Color::rgb(71, 85, 105)
+    };
+    let hand_col = if is_daytime {
+        Color::rgb(15, 23, 42)
+    } else {
+        Color::rgb(241, 245, 249)
+    };
+
+    let cx2 = (cx as isize) * 2;
+    let cy2 = (cy as isize) * 2;
+    let r2 = (radius as isize) * 2;
+    fb.draw_circle_aa_alpha(cx2, cy2, r2, face_col, 248);
+    fb.draw_ring_aa(cx2, cy2, r2, r2 - 4, rim_col, 230);
+
+    // 12-hour tick marks using pure-integer LUT.
+    for h in 0..12usize {
+        let step = (h * 64) / 12;
+        let (dx, dy) = sin_cos_64(step);
+        let r_out = (radius as i64) - 4;
+        let r_in = if h % 3 == 0 {
+            (radius as i64) - 10
+        } else {
+            (radius as i64) - 7
+        };
+        let x0 = cx as i64 + (dx as i64 * r_in) / 1024;
+        let y0 = cy as i64 + (dy as i64 * r_in) / 1024;
+        let x1 = cx as i64 + (dx as i64 * r_out) / 1024;
+        let y1 = cy as i64 + (dy as i64 * r_out) / 1024;
+        fb.draw_line_aa(x0, y0, x1, y1, if h % 3 == 0 { 16 } else { 10 }, rim_col, 220);
+    }
+
+    // Hour hand (12-hour cycle mapped onto 0..64 LUT steps).
+    let hr_frac_steps = (((hour % 12) as usize) * 60 + (minute as usize % 60)) * 64 / 720;
+    let (hx, hy) = sin_cos_64(hr_frac_steps);
+    let hr_len = (radius as i64 * 50) / 100;
+    fb.draw_line_aa(
+        cx as i64,
+        cy as i64,
+        cx as i64 + (hx as i64 * hr_len) / 1024,
+        cy as i64 + (hy as i64 * hr_len) / 1024,
+        24,
+        hand_col,
+        255,
+    );
+
+    // Minute hand.
+    let min_steps = ((minute as usize % 60) * 64) / 60;
+    let (mx, my) = sin_cos_64(min_steps);
+    let min_len = (radius as i64 * 72) / 100;
+    fb.draw_line_aa(
+        cx as i64,
+        cy as i64,
+        cx as i64 + (mx as i64 * min_len) / 1024,
+        cy as i64 + (my as i64 * min_len) / 1024,
+        16,
+        hand_col,
+        245,
+    );
+
+    // Second hand.
+    let sec_steps = ((second as usize % 60) * 64) / 60;
+    let (sx, sy) = sin_cos_64(sec_steps);
+    let sec_len = (radius as i64 * 80) / 100;
+    fb.draw_line_aa(
+        cx as i64,
+        cy as i64,
+        cx as i64 + (sx as i64 * sec_len) / 1024,
+        cy as i64 + (sy as i64 * sec_len) / 1024,
+        8,
+        Color::rgb(0xFF, 0x9F, 0x0A),
+        255,
+    );
+
+    // Center pivot pin + day/night dot.
+    fb.draw_circle_aa_alpha(cx2, cy2, 6, pal.accent, 255);
+    let badge_col = if is_daytime {
+        Color::rgb(0xF5, 0x9E, 0x0B)
+    } else {
+        Color::rgb(0x63, 0x66, 0xF1)
+    };
+    fb.draw_circle_aa_alpha(
+        cx2,
+        ((cy + radius / 2) as isize) * 2,
+        5,
+        badge_col,
+        220,
+    );
+}
+
+/// Renders a circular Pomodoro progress ring using pure-integer LUT segments.
+pub fn draw_pomodoro_ring(
+    fb: &mut Framebuffer,
+    cx: usize,
+    cy: usize,
+    radius: usize,
+    timer: &PomodoroTimer,
+    pal: ThemePalette,
+) {
+    if radius < 18 {
+        return;
+    }
+    let cx2 = (cx as isize) * 2;
+    let cy2 = (cy as isize) * 2;
+    let r2 = (radius as isize) * 2;
+    let track_col = if pal.win_bg.r > 180 {
+        Color::rgb(226, 232, 240)
+    } else {
+        Color::rgb(51, 65, 85)
+    };
+    fb.draw_ring_aa(cx2, cy2, r2 + 6, r2 - 6, track_col, 220);
+
+    let steps = ((timer.progress_permille() as usize) * 64) / 1000;
+    let accent = timer.phase.accent();
+    if steps > 0 {
+        let mut prev = sin_cos_64(0);
+        for s in 1..=steps.min(64) {
+            let cur = sin_cos_64(s);
+            let x0 = cx as i64 + (prev.0 as i64 * radius as i64) / 1024;
+            let y0 = cy as i64 + (prev.1 as i64 * radius as i64) / 1024;
+            let x1 = cx as i64 + (cur.0 as i64 * radius as i64) / 1024;
+            let y1 = cy as i64 + (cur.1 as i64 * radius as i64) / 1024;
+            fb.draw_capsule_seg_aa(x0 * 16, y0 * 16, x1 * 16, y1 * 16, 48, accent, 250);
+            prev = cur;
+        }
+    }
+
+    let mm = timer.rem_secs / 60;
+    let ss = timer.rem_secs % 60;
+    let txt = format!("{:02}:{:02}", mm, ss);
+    fb.draw_str_centered(
+        cx.saturating_sub(radius),
+        cy.saturating_sub(8),
+        radius * 2,
+        &txt,
+        pal.text_primary,
+        None,
+    );
+    fb.draw_str_centered(
+        cx.saturating_sub(radius),
+        cy + 8,
+        radius * 2,
+        timer.phase.label(),
+        accent,
+        None,
+    );
+}
+
+/// Renders the combined 4-in-1 Clock Pro panel (World Clock dials, Alarms, Stopwatch, Pomodoro).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_clock_pro_panel(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    suite: &ClockProSuite,
+    utc_hour: u8,
+    utc_minute: u8,
+    utc_second: u8,
+    pal: ThemePalette,
+) {
+    if w < 220 || h < 140 {
+        return;
+    }
+    let clocks = compute_world_clocks(utc_hour, utc_minute);
+    let dial_r = (w / 14).clamp(20, 32);
+    let col_w = w / 5;
+    for (i, wc) in clocks.iter().enumerate() {
+        let cx = x + i * col_w + col_w / 2;
+        let cy = y + dial_r + 12;
+        draw_analog_clock_dial(
+            fb,
+            cx,
+            cy,
+            dial_r,
+            wc.hour,
+            wc.minute,
+            utc_second,
+            wc.is_daytime,
+            pal,
+        );
+        let city = if i18n::is_zh() { wc.city_zh } else { wc.city_en };
+        fb.draw_str_centered(x + i * col_w, cy + dial_r + 6, col_w, city, pal.text_primary, None);
+    }
+
+    let lower_y = y + dial_r * 2 + 34;
+    let lower_h = (y + h).saturating_sub(lower_y);
+    if lower_h >= 84 {
+        let pomo_cx = x + lower_h.min(110) / 2 + 12;
+        let pomo_cy = lower_y + lower_h / 2;
+        let pomo_r = (lower_h / 2).saturating_sub(14).clamp(22, 46);
+        draw_pomodoro_ring(fb, pomo_cx, pomo_cy, pomo_r, &suite.pomodoro, pal);
+
+        let info_x = pomo_cx + pomo_r + 24;
+        let info_w = (x + w).saturating_sub(info_x + 8);
+        let sw_txt = format!("Stopwatch: {}", StopwatchPro::format_ms(suite.stopwatch.elapsed_ms));
+        fb.draw_str_clipped(info_x, lower_y + 8, info_w, &sw_txt, pal.text_primary, None);
+        for (i, &(seq, cum, split)) in suite.stopwatch.laps.iter().rev().take(3).enumerate() {
+            let line = format!(
+                "L{}  {}  (+{})",
+                seq,
+                StopwatchPro::format_ms(cum),
+                StopwatchPro::format_ms(split)
+            );
+            fb.draw_str_clipped(info_x, lower_y + 28 + i * 16, info_w, &line, pal.text_muted, None);
+        }
+    }
 }

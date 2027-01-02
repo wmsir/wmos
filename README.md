@@ -1,6 +1,6 @@
-# WMOS (`v91.0.0` — Ring-3 C++20 `<filesystem>`/`<chrono>` + `SYS_STATX`/Timed `futex`/`SYS_SELECT`, Zero-Overlap Continuity Banner, Sequoia Finder/Settings/Spotlight/DiskUtil & ARM64 Overlays Parity) — Dual-Arch Universal Commercial OS
+# WMOS (`v92.0.0` — Full Apple Sequoia / iOS 18 / iPadOS 18 / Apple Intelligence / Xcode / Ring-3 `AF_INET`+`epoll` & ARM64 `1280×800` EL0 Parity) — Dual-Arch Universal Commercial OS
 
-基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v91.0.0` 进一步打通 C++20 `<filesystem>`/`<chrono>` 完整系统调用并全面打磨双架构 macOS Sequoia 应用与交互浮层**：内核新增 256 字节 `SYS_STATX (332)`、`BlockedFutexTimed` 真实超时唤醒（支撑 `std::condition_variable::wait_for`）、管道感知 `SYS_POLL` 与 `SYS_SELECT`/`SYS_PSELECT6`，CI 第 10 阶段在 WMOS Ring-3 实机编译并跑通 `/opt/gcc/examples/cpp20_fs_chrono.cpp`；宽屏右侧终端与右下角 `苹果多端接力` 横幅实现 `10px` 零重叠净空；访达侧边栏、系统设置 7 枚 `20×20` 彩色圆角 SF Symbols 徽标、磁盘工具 4 端口 AHCI 视图、Spotlight/上下文菜单/`sys_overlays` 与原生 ARM64 控制中心 `22px` 胶囊滑块/Spotlight/通知中心全线对齐 Sequoia 质感；随 **10 阶段 QEMU CI** 校验 `h40_v91` 与 `[wmos-arm64] overlays_v91` 并发布 **22 项 GitHub Release 资产**；完整继承 `v90.0.0` 旗舰级 G2 图标与 22 枚 SF Symbols、`v89.0.0` POSIX 多线程与 `16 MiB ext4` 及 `WMOS-Launcher.apk v91.0.0`）。
+基于 Rust (`#![no_std]`, 100% Stable, `alloc`) 构建的独立 `x86_64` + **`aarch64` 双架构**（共享 `#![forbid(unsafe_code)]` `wmos-core` 核心库，**`v92.0.0` 全量补齐对标苹果最新生态的全部 7 大核心工程模块**：Sequoia 磁吸平铺预览 / Q12 Dock 悬停放大 / 24 应用分页启动台 / 灵动岛实时活动 / `300×600` `iPhone 镜像` / AirDrop 雷达 / 通用剪贴板；访达 Quick Look / 分栏视图 / 7 色标签、独立 `Passwords`（纯整数 RFC 6238 TOTP + `25×25` Wi-Fi QR）与 `Code Studio Pro` 四区 IDE；提醒事项、四合一时钟、可视化快捷指令、iPadOS 18 `Math Notes` (`Q16.16`)、Numbers CSV 与图表、Keynote/PDF 批注、时间机器层叠星空与 Freeform 无限白板；Apple Intelligence 写作工具/流光 Siri/通知摘要、照片语义搜索/`Clean Up`、CoreText 彩色 Emoji 与 4 档字重、6 枚 CoreAudio 系统声效与菜单栏 `Now Playing`；Ring-3 `AF_INET` TCP/UDP Berkeley Sockets + `epoll`/`poll`/`select` + 协作式 `pthread` 唤醒，CI 第 10 阶段实机编译跑通 `/opt/gcc/examples/posix_net_epoll.cpp`，`brew`/`open -a`/`osascript` 全量联动；ARM64 动态 `1280×800` HD VirtIO-GPU 与 EL0 `clone`/`futex`/`statx`/`AF_INET`/`epoll` SVC 追平；随 **10 阶段 QEMU CI** 校验 `h41_v92` 与 `[wmos-arm64] parity_v92` 并发布 **22 项 GitHub Release 资产**，完整继承 `v91.0.0`–`v87.0.0` 全部特性及 `WMOS-Launcher.apk v92.0.0`）。
 
 GitHub 仓库：`https://github.com/wmsir/wmos`
 
@@ -25,9 +25,16 @@ GitHub 仓库：`https://github.com/wmsir/wmos`
 
 ---
 
-## 核心特性（`v91.0.0`：C++20 `<filesystem>`/`<chrono>` + 零重叠接力横幅 + 双架构 Sequoia 应用与浮层精修）
+## 核心特性（`v92.0.0`：苹果生态全量补齐 — Sequoia 流体/镜像 + Quick Look/密码/Xcode + 数学笔记/时间机器 + Apple Intelligence/Emoji + Ring-3 `AF_INET`/`epoll` + ARM64 HD/EL0）
 
-- **Ring-3 C++20 `<filesystem>` / `<chrono>` / 定时 `futex` / `SYS_STATX` / `SYS_SELECT`（`v91.0.0` 新增，`kernel/src/arch/syscall.rs`、`scripts/build-gnu-gcc.sh`）**：
+- **Sequoia 流体交互与连续互通（`v92.0.0` 新增，`kernel/src/gfx/{sequoia_continuity,desktop,plugin,blur,clipboard}.rs`）**：
+  - 7 分区磁吸平铺预览与绿灯浮层、Q12 Dock 悬停放大（空闲严格 `1.0x`）、24 应用分页启动台与玻璃文件夹、灵动岛实时活动与 `Default`/`Dark`/`Tinted` 图标模式、`300×600` `iPhone 镜像` 悬浮窗、AirDrop 同心圆发现雷达、通用剪贴板历史及 SoftBus 编解码、脏矩形模糊/Vibrancy/HiDPI 缩放。
+- **访达 Quick Look、独立 `Passwords`、Xcode 四区 IDE 与第一方套件/苹果智能（`v92.0.0` 新增）**：
+  - 访达分栏视图/7 色标签/空格 Quick Look；独立 `Passwords`（RFC 6238 TOTP + `25×25` Wi-Fi QR + 弱/重复密码审计）；`Code Studio Pro` 四区 IDE；提醒事项/四合一时钟/可视化快捷指令、`Math Notes` (`Q16.16`)/Numbers CSV 与图表/Keynote/PDF 批注、时间机器层叠星空与 Freeform；8 模式 `Writing Tools`/流光 Siri/`AppIntent`+TTS/通知摘要、照片语义搜索/`Clean Up`/直方图、CoreText 彩色 Emoji 与 4 档字重、6 枚 CoreAudio 系统声效与菜单栏 `Now Playing`。
+- **Ring-3 `AF_INET` TCP/UDP + `epoll` 与 ARM64 动态 `1280×800` / EL0 追平（`v92.0.0` 新增，`kernel/src/arch/syscall.rs`、`kernel/src/net/sock.rs`、`scripts/build-gnu-gcc.sh`、`kernel-aarch64/src/{gpu,ui,apps_ui,el0_live,shell_ux}.rs`、`wmos-core/src/unified_suite.rs`）**：
+  - 完整 `OpenFileKind::InetSocket` 回环 TCP/UDP 与外部 IPv4 桥接、`epoll`/`poll`/`select` 与协作式 `pthread` 唤醒；Stage `[10/10]` 实机编译跑通 `/opt/gcc/examples/posix_net_epoll.cpp`（`WMOS_GNU_POSIX_NET_EPOLL_OK tcp_http=200 epoll_events=2 udp_bytes=6`）；`brew`/`open -a`/`osascript` 升级；ARM64 支持动态 `1280×800` VirtIO-GPU 切换、`wmos-core` 12/12 单测及 EL0 `clone`/`futex`/`statx`/`AF_INET`/`epoll` SVC（新增 `h41_v92` 与 `[wmos-arm64] parity_v92` 自检）。
+
+- **Ring-3 C++20 `<filesystem>` / `<chrono>` / 定时 `futex` / `SYS_STATX` / `SYS_SELECT`（`v91.0.0`，`kernel/src/arch/syscall.rs`、`scripts/build-gnu-gcc.sh`）**：
   - 实现 256 字节 `SYS_STATX (332)`、`BlockedFutexTimed` 超时唤醒与单调时钟、`SYS_POLL` 管道就绪及 `SYS_SELECT`/`SYS_PSELECT6`；CI 第 10 阶段实机编译运行 `/opt/gcc/examples/cpp20_fs_chrono.cpp`（目录创建/遍历/重命名/删除与 `condition_variable::wait_for` 超时）。
 - **零重叠接力横幅、Sequoia 访达/系统设置/磁盘工具与 ARM64 交互浮层追平（`v91.0.0` 新增，`kernel/src/gfx/{desktop,sys_overlays,apps,apple_utils}.rs`、`kernel-aarch64/src/{shell_ux,apps_ui}.rs`）**：
   - 宽屏右半终端与右下角 `苹果多端接力` 横幅留出 `10px` 零重叠纯壁纸净距；访达侧边栏新增 SF Symbols 与 `/opt/gcc`/`/ext4` 实时浏览，系统设置 7 大类目升级 `20×20` 彩色圆角 SF Symbols 徽标，Spotlight/上下文菜单/`sys_overlays` 与 ARM64 控制中心 `22px` 胶囊滑块/通知中心全线对齐苹果 Sequoia 质感（新增 `h40_v91` 与 `[wmos-arm64] overlays_v91` 自检）。

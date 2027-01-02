@@ -1,5 +1,6 @@
+use alloc::vec::Vec;
 use core::fmt::Write;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 use crate::arch::rtc;
 use crate::gfx::color::{self, Color, Theme, ThemePalette};
@@ -18,6 +19,19 @@ static TRAY_FOCUS_DND: AtomicBool = AtomicBool::new(false);
 static TRAY_NIGHT_SHIFT: AtomicBool = AtomicBool::new(false);
 static TRAY_AIRDROP_ON: AtomicBool = AtomicBool::new(false);
 static TRAY_RECORDING_ON: AtomicBool = AtomicBool::new(false);
+// Default all 13 dock apps pinned (`0x1FFF`).
+static DOCK_PINNED_MASK: AtomicU16 = AtomicU16::new((1u16 << APP_COUNT) - 1);
+// iOS 18 icon appearance mode: 0 = Default, 1 = Dark, 2 = Tinted(rgb in ICON_TINT_RGB).
+static ICON_APPEARANCE_TAG: AtomicU8 = AtomicU8::new(0);
+static ICON_TINT_RGB: AtomicU32 = AtomicU32::new(0x0038_BDF8);
+// Dynamic Island AirDrop Live Activity progress (active flag + 0..=100%).
+static ISLAND_AIRDROP_ACTIVE: AtomicBool = AtomicBool::new(false);
+static ISLAND_AIRDROP_PCT: AtomicU8 = AtomicU8::new(0);
+
+/// Pure-integer Q12 unity scale (`1.0x`).
+pub const DOCK_MAG_Q12_ONE: u32 = 4096;
+/// Pure-integer Q12 peak Dock magnification scale (`~1.38x`).
+pub const DOCK_MAG_Q12_MAX: u32 = 5652;
 
 const DOCK_BOUNCE_CURVE: [usize; 6] = [0, 7, 11, 8, 3, 1];
 
@@ -2392,6 +2406,27 @@ fn draw_ios_app_icon(fb: &mut Framebuffer, x: usize, y: usize, sz: usize, idx: u
     } else {
         icons::draw_dock_icon(fb, x, y, sz, idx);
     }
+    let mode = icon_appearance_mode();
+    if mode != IconAppearanceMode::Default {
+        let r = (sz * 24 / 100).max(5);
+        match mode {
+            IconAppearanceMode::Default => {}
+            IconAppearanceMode::Dark => {
+                fb.fill_squircle_alpha(x, y, sz, sz, r, Color::rgb(12, 16, 26), 118);
+                fb.draw_squircle_rim_aa(x, y, sz, sz, r, Color::rgb(148, 163, 184), 64);
+            }
+            IconAppearanceMode::Tinted(rgb) => {
+                let tint = Color::rgb(
+                    ((rgb >> 16) & 0xFF) as u8,
+                    ((rgb >> 8) & 0xFF) as u8,
+                    (rgb & 0xFF) as u8,
+                );
+                fb.fill_squircle_alpha(x, y, sz, sz, r, Color::rgb(14, 18, 28), 112);
+                fb.fill_squircle_alpha(x, y, sz, sz, r, tint, 96);
+                fb.draw_squircle_rim_aa(x, y, sz, sz, r, tint.lighten(48), 92);
+            }
+        }
+    }
 }
 
 struct IosSpringBoardGeom {
@@ -2715,6 +2750,44 @@ fn draw_ios_dynamic_island(
         let max_t = iw.saturating_sub(36);
         let t_fit = fit_str_px(ctx.island_alert_title, max_t);
         fb.draw_str_clipped(ix + 28, iy + 10, max_t, t_fit.as_str(), color::WHITE, None);
+    } else if get_island_airdrop_progress().0 {
+        // Compact Dynamic Island: AirDrop Live Activity progress ring
+        let (_, pct) = get_island_airdrop_progress();
+        let rcx2 = (ix + 16) as isize * 2;
+        let rcy2 = (iy + 14) as isize * 2;
+        fb.draw_ring_aa(rcx2, rcy2, 14, 9, Color::rgb(38, 60, 96), 220);
+        let fill_col = if pct >= 100 {
+            Color::rgb(52, 211, 153)
+        } else {
+            Color::rgb(56, 189, 248)
+        };
+        if pct >= 100 {
+            fb.draw_ring_aa(rcx2, rcy2, 14, 9, fill_col, 250);
+        } else if pct > 0 {
+            let end_dir = progress_dir_q8(pct);
+            fb.draw_arc_aa(
+                (ix + 16) as i64 * 16,
+                (iy + 14) as i64 * 16,
+                92,
+                20,
+                (0, -256),
+                end_dir,
+                pct > 50,
+                fill_col,
+                250,
+            );
+        }
+        fb.draw_str_clipped(
+            ix + 28,
+            iy + 10,
+            iw.saturating_sub(72),
+            "AirDrop",
+            color::WHITE,
+            None,
+        );
+        let mut pbuf = StackBuf::<8>::new();
+        let _ = write!(pbuf, "{}%", pct.min(100));
+        fb.draw_str(ix + iw.saturating_sub(38), iy + 10, pbuf.as_str(), fill_col, None);
     } else if {
         let (_, t_run, _, _) = crate::gfx::calendar::live_timer_state();
         t_run
@@ -3830,7 +3903,7 @@ impl UiShellPlugin for ClassicPlugin {
             fb.draw_str(
                 24,
                 14,
-                "WMOS v91.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
+                "WMOS v92.0.0 // Classic Pluggable UI | F2 Switch UI | F1 Spotlight | F4 Desktop | F6 Spaces",
                 ctx.pal.text_muted,
                 None,
             );
@@ -3994,7 +4067,7 @@ impl UiShellPlugin for TerminalPlugin {
         fb.draw_str(
             10,
             by + 7,
-            "WMOS v91.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: make / play --stream / space / backup / ca",
+            "WMOS v92.0.0 TTY | F2: Switch UI (macOS/iPadOS/iOS/Classic) | cmd: make / play --stream / space / backup / ca",
             ctx.pal.text_muted,
             None,
         );
@@ -4206,7 +4279,389 @@ pub fn set_tray_suite_indicators(airdrop_on: bool, recording: bool) {
     TRAY_RECORDING_ON.store(recording, Ordering::Relaxed);
 }
 
-/// Self-test verifying WMOS v91.0.0 continuous parabolic macOS Dock magnification, atomic feedback
+/// Pure-integer parabolic Q12 Dock magnification curve (`4096` = `1.0x`, peaks at `5652` = `~1.38x`).
+/// Returns strictly `DOCK_MAG_Q12_ONE` when `!hovering` or `dx >= radius`.
+#[inline]
+pub fn dock_magnification_q12(dx: usize, radius: usize, hovering: bool) -> u32 {
+    if !hovering || radius == 0 || dx >= radius {
+        return DOCK_MAG_Q12_ONE;
+    }
+    let span = (DOCK_MAG_Q12_MAX - DOCK_MAG_Q12_ONE) as u64;
+    let t = (radius - dx) as u64;
+    let r2 = (radius as u64) * (radius as u64);
+    let delta = (span * t * t + r2 / 2) / r2;
+    DOCK_MAG_Q12_ONE + (delta as u32).min(DOCK_MAG_Q12_MAX - DOCK_MAG_Q12_ONE)
+}
+
+/// Converts a logical base Dock tile size and Q12 magnification scale into integer pixel size.
+#[inline]
+pub const fn dock_magnified_size(base_tile: usize, q12_scale: u32) -> usize {
+    ((base_tile as u64 * q12_scale as u64 + (DOCK_MAG_Q12_ONE as u64 / 2))
+        / DOCK_MAG_Q12_ONE as u64) as usize
+}
+
+/// Bitmask state tracking which apps are pinned ("Keep in Dock").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DockPinState {
+    pub pinned_mask: u16,
+}
+
+impl DockPinState {
+    #[inline]
+    pub const fn is_pinned(self, app_idx: usize) -> bool {
+        if app_idx >= APP_COUNT {
+            return false;
+        }
+        (self.pinned_mask & (1u16 << app_idx)) != 0
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn set_pinned(&mut self, app_idx: usize, pinned: bool) {
+        if app_idx >= APP_COUNT {
+            return;
+        }
+        let bit = 1u16 << app_idx;
+        if pinned {
+            self.pinned_mask |= bit;
+        } else {
+            self.pinned_mask &= !bit;
+        }
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn toggle_pin(&mut self, app_idx: usize) -> bool {
+        let next = !self.is_pinned(app_idx);
+        self.set_pinned(app_idx, next);
+        next
+    }
+}
+
+/// Returns the current global Dock pin / keep-in-dock bitmask state.
+#[allow(dead_code)]
+pub fn dock_pin_state() -> DockPinState {
+    DockPinState {
+        pinned_mask: DOCK_PINNED_MASK.load(Ordering::Relaxed),
+    }
+}
+
+/// Sets the pinned ("Keep in Dock") state for `app_idx` and returns the new value.
+#[allow(dead_code)]
+pub fn set_dock_app_pinned(app_idx: usize, pinned: bool) -> bool {
+    if app_idx >= APP_COUNT {
+        return false;
+    }
+    let bit = 1u16 << app_idx;
+    if pinned {
+        DOCK_PINNED_MASK.fetch_or(bit, Ordering::Relaxed);
+    } else {
+        DOCK_PINNED_MASK.fetch_and(!bit, Ordering::Relaxed);
+    }
+    pinned
+}
+
+/// Returns whether `app_idx` is pinned in the Dock.
+#[allow(dead_code)]
+pub fn is_dock_app_pinned(app_idx: usize) -> bool {
+    dock_pin_state().is_pinned(app_idx)
+}
+
+/// Layout metadata for a minimized window thumbnail slot anchored beside the Dock Trash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MinimizedSlotMeta {
+    pub app_idx: usize,
+    pub title: &'static str,
+    pub thumb_w: usize,
+    pub thumb_h: usize,
+    pub slot_x: usize,
+    pub slot_y: usize,
+}
+
+/// Computes non-overlapping thumbnail slot metadata for all currently minimized windows.
+#[allow(dead_code)]
+pub fn compute_minimized_dock_slots(
+    screen_w: usize,
+    screen_h: usize,
+    min_mask: [bool; APP_COUNT],
+) -> Vec<MinimizedSlotMeta> {
+    let (dock_x, dock_y, dock_w, dock_h, _tile, _gap) = macos_dock_geom(screen_w, screen_h);
+    let thumb_w = 42usize;
+    let thumb_h = 30usize;
+    let gap = 6usize;
+    let slot_y = dock_y + dock_h.saturating_sub(thumb_h) / 2;
+    let mut cur_x = dock_x.saturating_add(dock_w).saturating_add(10);
+    let mut out = Vec::new();
+    for (app_idx, &is_min) in min_mask.iter().enumerate() {
+        if !is_min {
+            continue;
+        }
+        if cur_x + thumb_w > screen_w.saturating_sub(8) {
+            break;
+        }
+        out.push(MinimizedSlotMeta {
+            app_idx,
+            title: short_app_label(app_idx),
+            thumb_w,
+            thumb_h,
+            slot_x: cur_x,
+            slot_y,
+        });
+        cur_x += thumb_w + gap;
+    }
+    out
+}
+
+/// iOS 18 Home Screen icon appearance customization mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum IconAppearanceMode {
+    #[default]
+    Default,
+    Dark,
+    Tinted(u32),
+}
+
+/// Returns the active iOS 18 icon appearance mode (`Default` on boot).
+#[allow(dead_code)]
+pub fn icon_appearance_mode() -> IconAppearanceMode {
+    match ICON_APPEARANCE_TAG.load(Ordering::Relaxed) {
+        1 => IconAppearanceMode::Dark,
+        2 => IconAppearanceMode::Tinted(ICON_TINT_RGB.load(Ordering::Relaxed) & 0x00FF_FFFF),
+        _ => IconAppearanceMode::Default,
+    }
+}
+
+/// Updates the active iOS 18 icon appearance mode.
+#[allow(dead_code)]
+pub fn set_icon_appearance_mode(mode: IconAppearanceMode) {
+    match mode {
+        IconAppearanceMode::Default => ICON_APPEARANCE_TAG.store(0, Ordering::Relaxed),
+        IconAppearanceMode::Dark => ICON_APPEARANCE_TAG.store(1, Ordering::Relaxed),
+        IconAppearanceMode::Tinted(rgb) => {
+            ICON_TINT_RGB.store(rgb & 0x00FF_FFFF, Ordering::Relaxed);
+            ICON_APPEARANCE_TAG.store(2, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Applies pure-integer Dark or Tinted color transformation for iOS 18 icon palettes.
+#[inline]
+pub fn transform_icon_color(col: Color, mode: IconAppearanceMode) -> Color {
+    match mode {
+        IconAppearanceMode::Default => col,
+        IconAppearanceMode::Dark => {
+            let luma = ((col.r as u32 * 77 + col.g as u32 * 150 + col.b as u32 * 29 + 128) >> 8) as u8;
+            let r = ((col.r as u32 * 3 + luma as u32) / 10).min(255) as u8;
+            let g = ((col.g as u32 * 3 + luma as u32) / 10).min(255) as u8;
+            let b = ((col.b as u32 * 3 + luma as u32) / 10 + 14).min(255) as u8;
+            Color::rgb(r, g, b)
+        }
+        IconAppearanceMode::Tinted(rgb) => {
+            let tr = (rgb >> 16) & 0xFF;
+            let tg = (rgb >> 8) & 0xFF;
+            let tb = rgb & 0xFF;
+            let luma = (col.r as u32 * 77 + col.g as u32 * 150 + col.b as u32 * 29 + 128) >> 8;
+            let gain = 64 + (luma * 191) / 255;
+            Color::rgb(
+                ((tr * gain + 127) / 255).min(255) as u8,
+                ((tg * gain + 127) / 255).min(255) as u8,
+                ((tb * gain + 127) / 255).min(255) as u8,
+            )
+        }
+    }
+}
+
+/// Active iOS 18 Dynamic Island Live Activity payload variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum LiveActivityKind {
+    None,
+    NowPlaying { pct: u8, playing: bool },
+    CountdownTimer { remaining_sec: u32, total_sec: u32 },
+    AirDropTransfer { progress_pct: u8, peer_hash: u16 },
+}
+
+/// Updates the atomic AirDrop Live Activity progress displayed in the Dynamic Island.
+#[allow(dead_code)]
+pub fn set_island_airdrop_progress(active: bool, pct: u8) {
+    ISLAND_AIRDROP_PCT.store(pct.min(100), Ordering::Relaxed);
+    ISLAND_AIRDROP_ACTIVE.store(active, Ordering::Relaxed);
+}
+
+/// Returns `(active, progress_pct)` for the Dynamic Island AirDrop Live Activity.
+#[allow(dead_code)]
+pub fn get_island_airdrop_progress() -> (bool, u8) {
+    (
+        ISLAND_AIRDROP_ACTIVE.load(Ordering::Relaxed),
+        ISLAND_AIRDROP_PCT.load(Ordering::Relaxed).min(100),
+    )
+}
+
+/// Pure-integer clockwise unit direction vector in Q8 starting at 12 o'clock (`(0, -256)`).
+fn progress_dir_q8(pct: u8) -> (i64, i64) {
+    // 16-entry quarter-circle Q8 sine table (0..=90 deg in 6-deg increments).
+    const SIN_Q8: [i64; 16] = [
+        0, 27, 53, 79, 104, 128, 150, 171, 190, 207, 222, 234, 244, 250, 254, 256,
+    ];
+    let deg = ((pct.min(100) as usize) * 360) / 100;
+    let quad = (deg / 90) % 4;
+    let rem = deg % 90;
+    let idx = (rem / 6).min(15);
+    let s = SIN_Q8[idx];
+    let c = SIN_Q8[15 - idx];
+    match quad {
+        0 => (s, -c),
+        1 => (c, s),
+        2 => (-s, c),
+        _ => (-c, -s),
+    }
+}
+
+/// Renders a tap-expandable iOS 18 Dynamic Island Live Activity card into `(x, y, w, h)`.
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub fn draw_live_activity_card(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    kind: LiveActivityKind,
+    label: &str,
+    phase: u32,
+) {
+    if w < 48 || h < 28 {
+        return;
+    }
+    let rad = (h / 3).clamp(14, 26);
+    fb.draw_soft_shadow(x, y, w, h, rad, 10, 4, 118);
+    fb.fill_rounded_rect(x, y, w, h, rad, Color::rgb(0, 0, 0));
+    fb.draw_rounded_rect_outline_alpha(x, y, w, h, rad, color::WHITE, 28);
+
+    match kind {
+        LiveActivityKind::None => {
+            fb.draw_str_centered(x, y + h / 2 - 4, w, label, Color::rgb(160, 174, 198), None);
+        }
+        LiveActivityKind::NowPlaying { pct, playing } => {
+            let art_sz = h.saturating_sub(24).clamp(24, 44);
+            let ay = y + h.saturating_sub(art_sz) / 2;
+            fb.fill_rounded_rect(x + 12, ay, art_sz, art_sz, 9, Color::rgb(232, 54, 96));
+            let tx = x + 20 + art_sz;
+            let tw = w.saturating_sub(art_sz + 84);
+            ttf::draw_str(fb, tx, y + 14, label, 12, color::WHITE, tw);
+            ttf::draw_str(
+                fb,
+                tx,
+                y + 32,
+                if playing {
+                    i18n::tr("Playing", "正在播放")
+                } else {
+                    i18n::tr("Paused", "已暂停")
+                },
+                10,
+                Color::rgb(162, 176, 202),
+                tw,
+            );
+            // Animated integer waveform equalizer bars
+            let wx = x + w.saturating_sub(54);
+            let wy = y + h / 2 + 10;
+            for bi in 0..5usize {
+                let bh = if playing {
+                    6 + (((phase as usize + bi * 3) * 7) % 16)
+                } else {
+                    5 + (bi % 2) * 3
+                };
+                let bcol = if bi == 2 {
+                    color::WHITE
+                } else {
+                    Color::rgb(255, 72, 108)
+                };
+                fb.fill_rounded_rect(wx + bi * 8, wy.saturating_sub(bh), 4, bh, 2, bcol);
+            }
+            let bar_w = w.saturating_sub(24);
+            let fill_w = (bar_w * (pct.min(100) as usize)) / 100;
+            fb.fill_rounded_rect(x + 12, y + h - 9, bar_w, 3, 1, Color::rgb(38, 46, 62));
+            fb.fill_rounded_rect(x + 12, y + h - 9, fill_w.max(4), 3, 1, Color::rgb(255, 72, 108));
+        }
+        LiveActivityKind::CountdownTimer {
+            remaining_sec,
+            total_sec,
+        } => {
+            let pct = if total_sec > 0 {
+                (((total_sec.saturating_sub(remaining_sec)) as u64 * 100) / total_sec as u64)
+                    .min(100) as u8
+            } else {
+                0
+            };
+            let cx = x + 28;
+            let cy = y + h / 2;
+            fb.draw_ring_aa(cx as isize * 2, cy as isize * 2, 26, 18, Color::rgb(64, 42, 16), 220);
+            if pct >= 100 {
+                fb.draw_ring_aa(cx as isize * 2, cy as isize * 2, 26, 18, Color::rgb(255, 159, 10), 250);
+            } else if pct > 0 {
+                fb.draw_arc_aa(
+                    cx as i64 * 16,
+                    cy as i64 * 16,
+                    176,
+                    28,
+                    (0, -256),
+                    progress_dir_q8(pct),
+                    pct > 50,
+                    Color::rgb(255, 159, 10),
+                    250,
+                );
+            }
+            let mins = remaining_sec / 60;
+            let secs = remaining_sec % 60;
+            let mut tbuf = StackBuf::<16>::new();
+            let _ = write!(tbuf, "{:02}:{:02}", mins, secs);
+            ttf::draw_str(fb, x + 56, y + 15, label, 12, Color::rgb(255, 224, 178), w.saturating_sub(124));
+            ttf::draw_str(fb, x + w.saturating_sub(68), y + 18, tbuf.as_str(), 14, Color::rgb(255, 188, 66), 60);
+            let bar_w = w.saturating_sub(72);
+            let fill_w = (bar_w * (pct as usize)) / 100;
+            fb.fill_rounded_rect(x + 56, y + h - 18, bar_w, 4, 2, Color::rgb(54, 42, 24));
+            fb.fill_rounded_rect(x + 56, y + h - 18, fill_w.max(4), 4, 2, Color::rgb(255, 159, 10));
+        }
+        LiveActivityKind::AirDropTransfer {
+            progress_pct,
+            peer_hash,
+        } => {
+            let pct = progress_pct.min(100);
+            let cx = x + 30;
+            let cy = y + h / 2;
+            let col = if pct >= 100 {
+                Color::rgb(52, 211, 153)
+            } else {
+                Color::rgb(56, 189, 248)
+            };
+            fb.draw_ring_aa(cx as isize * 2, cy as isize * 2, 28, 20, Color::rgb(26, 46, 76), 230);
+            if pct >= 100 {
+                fb.draw_ring_aa(cx as isize * 2, cy as isize * 2, 28, 20, col, 252);
+            } else if pct > 0 {
+                fb.draw_arc_aa(
+                    cx as i64 * 16,
+                    cy as i64 * 16,
+                    192,
+                    30,
+                    (0, -256),
+                    progress_dir_q8(pct),
+                    pct > 50,
+                    col,
+                    252,
+                );
+            }
+            let mut pbuf = StackBuf::<16>::new();
+            let _ = write!(pbuf, "{}%", pct);
+            fb.draw_str_centered(cx.saturating_sub(14), cy.saturating_sub(4), 28, pbuf.as_str(), col, None);
+            ttf::draw_str(fb, x + 60, y + 16, label, 12, color::WHITE, w.saturating_sub(74));
+            let mut sub = StackBuf::<32>::new();
+            let _ = write!(sub, "TLS 1.3 · #{:04X}", peer_hash);
+            ttf::draw_str(fb, x + 60, y + 36, sub.as_str(), 10, Color::rgb(148, 198, 242), w.saturating_sub(74));
+        }
+    }
+}
+
+/// Self-test verifying WMOS v92.0.0 continuous parabolic macOS Dock magnification, atomic feedback
 /// & tray indicator state round-trips, iOS 18 Dynamic Island specular rim + Music widget rendering,
 /// and active vs inactive macOS window depth hierarchy.
 #[allow(dead_code)]

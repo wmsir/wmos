@@ -5697,7 +5697,7 @@ pub fn icons_v71_selftest() -> bool {
 }
 
 // ============================================================================
-// v91.0.0 Apple SF-Style Analytical SDF Micro-Glyphs & Self-Test
+// v92.0.0 Apple SF-Style Analytical SDF Micro-Glyphs & Self-Test
 // ============================================================================
 
 /// SF-style crescent moon glyph (Focus / Do Not Disturb) via single-pass two-disc SDF subtraction
@@ -5904,7 +5904,7 @@ pub fn draw_lock_icon_aa(fb: &mut Framebuffer, x: usize, y: usize, size: usize, 
     }
 }
 
-/// Self-test for WMOS v91.0.0 Apple Release-Grade icon craft:
+/// Self-test for WMOS v92.0.0 Apple Release-Grade icon craft:
 /// 1. `cache`: verifies premultiplied sprite cache miss->hit and consistent blending across backgrounds;
 /// 2. `sf_micro`: verifies all 5 new SF micro-glyphs (`moon`, `nightshift`, `check`, `math`, `lock`);
 /// 3. `file_types`: verifies extension-aware Finder document icons produce 5 pairwise distinct hashes;
@@ -7164,7 +7164,7 @@ pub fn draw_suite_icon_aa(fb: &mut Framebuffer, x: usize, y: usize, sz: usize, k
 }
 
 // ============================================================================
-// v91.0.0 Unified Apple SF Symbols API (`SfSymbolKind` + `draw_sf_symbol`)
+// v92.0.0 Unified Apple SF Symbols API (`SfSymbolKind` + `draw_sf_symbol`)
 // ============================================================================
 
 /// Unified system SF Symbol catalog for macOS Sequoia / iOS 18 UI surfaces
@@ -7935,7 +7935,7 @@ pub fn draw_sf_symbol(
     }
 }
 
-/// Deterministic self-test for WMOS v91.0.0 Flagship Sequoia / iOS 18 Icon & SF Symbol Overhaul:
+/// Deterministic self-test for WMOS v92.0.0 Flagship Sequoia / iOS 18 Icon & SF Symbol Overhaul:
 /// verifies `draw_squircle_base`, all `draw_dock_icon(0..15)`, `draw_dock_trash_icon(0 and 3)`,
 /// `draw_desktop_icon`, smooth 8-bit AA `draw_wmos_emblem`, inner-gap `draw_battery_icon_aa`,
 /// and ALL 22 `SfSymbolKind` variants across `[12, 16, 28, 48]`.

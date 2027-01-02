@@ -1355,6 +1355,33 @@ fn draw_cjk_12x12_aa(
     adv
 }
 
+#[inline]
+pub fn is_supported_emoji(ch: char) -> bool {
+    crate::gfx::richtext::is_supported_emoji(ch)
+}
+
+/// Draws a multi-color shaded Unicode emoji mini-icon at `(x, y)` sized to `px_size`.
+#[inline]
+pub fn draw_color_emoji(fb: &mut Framebuffer, x: usize, y: usize, px_size: u16, ch: char) -> bool {
+    crate::gfx::richtext::draw_color_emoji(fb, x, y, px_size.clamp(10, 64) as usize, ch)
+}
+
+#[inline]
+fn is_emoji_variation_selector(ch: char) -> bool {
+    matches!(ch, '\u{FE0E}' | '\u{FE0F}')
+}
+
+#[inline]
+fn text_contains_emoji(text: &str) -> bool {
+    text.chars()
+        .any(|ch| is_supported_emoji(ch) || is_emoji_variation_selector(ch))
+}
+
+#[inline]
+fn boosted_alpha(a: u8, boost_q8: u16) -> u8 {
+    (((a as u32) * (boost_q8 as u32) + 128) >> 8).min(255) as u8
+}
+
 pub fn draw_str(
     fb: &mut Framebuffer,
     x: usize,
@@ -1365,8 +1392,38 @@ pub fn draw_str(
     max_w: usize,
 ) -> usize {
     if !has_any_ttf_fast() {
-        fb.draw_str_clipped(x, y, max_w, text, color, None);
-        return crate::gfx::font::text_width(text).min(max_w);
+        if !text_contains_emoji(text) {
+            fb.draw_str_clipped(x, y, max_w, text, color, None);
+            return crate::gfx::font::text_width(text).min(max_w);
+        }
+        let mut pen_x = x;
+        let limit_x = x.saturating_add(max_w);
+        let esz = px_size.clamp(10, 64) as usize;
+        for ch in text.chars() {
+            if pen_x >= limit_x {
+                break;
+            }
+            if is_emoji_variation_selector(ch) {
+                continue;
+            }
+            if is_supported_emoji(ch) {
+                if pen_x.saturating_add(esz) > limit_x {
+                    break;
+                }
+                let _ = draw_color_emoji(fb, pen_x, y, esz as u16, ch);
+                pen_x = pen_x.saturating_add(esz + 1);
+                continue;
+            }
+            let s = alloc::format!("{}", ch);
+            let rem = limit_x.saturating_sub(pen_x);
+            let w = crate::gfx::font::text_width(&s);
+            if w > rem {
+                break;
+            }
+            fb.draw_str_clipped(pen_x, y, rem, &s, color, None);
+            pen_x = pen_x.saturating_add(w);
+        }
+        return pen_x.saturating_sub(x);
     }
     let cjk_ttf = HAS_CJK_TTF.load(Ordering::Relaxed);
     let mut pen_x = x as i32;
@@ -1377,6 +1434,18 @@ pub fn draw_str(
     for ch in text.chars() {
         if pen_x >= limit_x {
             break;
+        }
+        if is_emoji_variation_selector(ch) {
+            continue;
+        }
+        if is_supported_emoji(ch) {
+            let esz = px_size.clamp(10, 64) as i32;
+            if pen_x + esz > limit_x {
+                break;
+            }
+            let _ = draw_color_emoji(fb, pen_x.max(0) as usize, y, esz as u16, ch);
+            pen_x += esz + 1;
+            continue;
         }
         // Lock-free CJK fast path when no CJK TrueType font or GB2312 pack is installed
         if !cjk_ttf && !crate::gfx::font_cjk::has_gb2312_pack() && (ch as u32) >= 0x2E80 {
@@ -1439,15 +1508,169 @@ pub fn draw_str(
     (pen_x - x as i32).max(0) as usize
 }
 
+/// Draws text with synthetic CoreText-style stem weight (`Regular`, `Medium`, `Semibold`, `Bold`)
+/// and full-color Unicode emoji interception.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_str_weighted(
+    fb: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    text: &str,
+    px_size: u16,
+    weight: crate::gfx::richtext::FontWeight,
+    color: Color,
+    max_w: usize,
+) -> usize {
+    use crate::gfx::richtext::FontWeight;
+    if weight == FontWeight::Regular {
+        return draw_str(fb, x, y, text, px_size, color, max_w);
+    }
+    let dilation = weight.stem_dilation_px() as usize;
+    let boost = weight.alpha_boost_q8();
+    if !has_any_ttf_fast() {
+        let drawn = draw_str(fb, x, y, text, px_size, color, max_w);
+        if dilation > 0 && max_w > 1 && !text_contains_emoji(text) {
+            let _ = draw_str(fb, x.saturating_add(1), y, text, px_size, color, max_w.saturating_sub(1));
+            return drawn.saturating_add(1).min(max_w);
+        }
+        return drawn;
+    }
+
+    let cjk_ttf = HAS_CJK_TTF.load(Ordering::Relaxed);
+    let mut pen_x = x as i32;
+    let limit_x = (x + max_w) as i32;
+    let fb_w = fb.width() as i32;
+    let fb_h = fb.height() as i32;
+    let extra_adv = if weight == FontWeight::Bold { 1 } else { 0 };
+
+    for ch in text.chars() {
+        if pen_x >= limit_x {
+            break;
+        }
+        if is_emoji_variation_selector(ch) {
+            continue;
+        }
+        if is_supported_emoji(ch) {
+            let esz = px_size.clamp(10, 64) as i32;
+            if pen_x + esz > limit_x {
+                break;
+            }
+            let _ = draw_color_emoji(fb, pen_x.max(0) as usize, y, esz as u16, ch);
+            pen_x += esz + 1;
+            continue;
+        }
+        if !cjk_ttf && !crate::gfx::font_cjk::has_gb2312_pack() && (ch as u32) >= 0x2E80 {
+            if let Some(cjk_bits) = crate::gfx::font_cjk::glyph_12x12(ch) {
+                let adv = draw_cjk_12x12_aa(fb, pen_x, y, cjk_bits, px_size, color, None, limit_x);
+                if dilation > 0 && pen_x + 1 < limit_x {
+                    let _ = draw_cjk_12x12_aa(fb, pen_x + 1, y, cjk_bits, px_size, color, None, limit_x);
+                }
+                if adv == 0 {
+                    break;
+                }
+                pen_x += adv + extra_adv;
+                continue;
+            }
+        }
+        if let Some(g) = get_glyph(ch, px_size) {
+            if pen_x + g.advance + extra_adv > limit_x {
+                break;
+            }
+            let gx0 = pen_x + g.offset_x;
+            let gy0 = (y as i32) + g.offset_y;
+            for row in 0..g.height {
+                let dy = gy0 + row as i32;
+                if dy < 0 || dy >= fb_h {
+                    continue;
+                }
+                for col in 0..g.width {
+                    let raw_a = g.alpha[row * g.width + col];
+                    if raw_a == 0 {
+                        continue;
+                    }
+                    let a = boosted_alpha(raw_a, boost);
+                    let dx = gx0 + col as i32;
+                    if dx >= 0 && dx < fb_w && dx < limit_x {
+                        fb.blend_pixel(dx as usize, dy as usize, color, a);
+                    }
+                    if dilation > 0 {
+                        let dx2 = dx + 1;
+                        let sa = if weight == FontWeight::Bold {
+                            (a as u16 * 192 >> 8) as u8
+                        } else {
+                            (a as u16 * 116 >> 8) as u8
+                        };
+                        if sa > 0 && dx2 >= 0 && dx2 < fb_w && dx2 < limit_x {
+                            fb.blend_pixel(dx2 as usize, dy as usize, color, sa);
+                        }
+                    }
+                }
+            }
+            pen_x += g.advance + extra_adv;
+            continue;
+        }
+        let s = alloc::format!("{}", ch);
+        let rem = (limit_x - pen_x).max(0) as usize;
+        if rem < 8 {
+            break;
+        }
+        fb.draw_str_clipped(pen_x as usize, y, rem, &s, color, None);
+        if dilation > 0 && rem > 9 {
+            fb.draw_str_clipped((pen_x + 1) as usize, y, rem - 1, &s, color, None);
+        }
+        pen_x += crate::gfx::font::text_width(&s) as i32 + extra_adv;
+    }
+    (pen_x - x as i32).max(0) as usize
+}
+
+/// Measures rendered pixel width of `text` at `px_size` and `weight`.
+#[allow(dead_code)]
+pub fn text_width_weighted_px(
+    text: &str,
+    px_size: u16,
+    weight: crate::gfx::richtext::FontWeight,
+) -> usize {
+    let base = text_width_px(text, px_size);
+    if weight == crate::gfx::richtext::FontWeight::Bold {
+        let extra = text
+            .chars()
+            .filter(|&c| !is_emoji_variation_selector(c) && !is_supported_emoji(c))
+            .count();
+        base.saturating_add(extra)
+    } else {
+        base
+    }
+}
+
 /// Measures the rendered pixel width of `text` at `px_size` using TrueType metrics (with bitmap fallback).
 pub fn text_width_px(text: &str, px_size: u16) -> usize {
+    let esz = px_size.clamp(10, 64) as usize;
     if !has_any_ttf_fast() {
-        return crate::gfx::font::text_width(text);
+        if !text_contains_emoji(text) {
+            return crate::gfx::font::text_width(text);
+        }
+        let mut w = 0usize;
+        for ch in text.chars() {
+            if is_emoji_variation_selector(ch) {
+                continue;
+            }
+            if is_supported_emoji(ch) {
+                w = w.saturating_add(esz + 1);
+            } else {
+                w = w.saturating_add(crate::gfx::font::char_width(ch));
+            }
+        }
+        return w;
     }
     let cjk_ttf = HAS_CJK_TTF.load(Ordering::Relaxed);
     let mut w = 0i32;
     for ch in text.chars() {
-        if !cjk_ttf && (ch as u32) >= 0x2E80 {
+        if is_emoji_variation_selector(ch) {
+            continue;
+        }
+        if is_supported_emoji(ch) {
+            w += (esz as i32) + 1;
+        } else if !cjk_ttf && (ch as u32) >= 0x2E80 {
             w += cjk_scaled_advance(px_size);
         } else if let Some(g) = get_glyph(ch, px_size) {
             w += g.advance;
@@ -1473,8 +1696,38 @@ pub fn draw_str_shadowed(
     max_w: usize,
 ) -> usize {
     if !has_any_ttf_fast() {
-        fb.draw_str_shadowed_soft(x, y, max_w, text, color);
-        return crate::gfx::font::text_width(text).min(max_w);
+        if !text_contains_emoji(text) {
+            fb.draw_str_shadowed_soft(x, y, max_w, text, color);
+            return crate::gfx::font::text_width(text).min(max_w);
+        }
+        let mut pen_x = x;
+        let limit_x = x.saturating_add(max_w);
+        let esz = px_size.clamp(10, 64) as usize;
+        for ch in text.chars() {
+            if pen_x >= limit_x {
+                break;
+            }
+            if is_emoji_variation_selector(ch) {
+                continue;
+            }
+            if is_supported_emoji(ch) {
+                if pen_x.saturating_add(esz) > limit_x {
+                    break;
+                }
+                let _ = draw_color_emoji(fb, pen_x, y, esz as u16, ch);
+                pen_x = pen_x.saturating_add(esz + 1);
+                continue;
+            }
+            let s = alloc::format!("{}", ch);
+            let rem = limit_x.saturating_sub(pen_x);
+            let w = crate::gfx::font::text_width(&s);
+            if w > rem {
+                break;
+            }
+            fb.draw_str_shadowed_soft(pen_x, y, rem, &s, color);
+            pen_x = pen_x.saturating_add(w);
+        }
+        return pen_x.saturating_sub(x);
     }
     let cjk_ttf = HAS_CJK_TTF.load(Ordering::Relaxed);
     let shadow = Color::rgb(0, 0, 0);
@@ -1488,6 +1741,18 @@ pub fn draw_str_shadowed(
     for ch in text.chars() {
         if pen_x >= limit_x {
             break;
+        }
+        if is_emoji_variation_selector(ch) {
+            continue;
+        }
+        if is_supported_emoji(ch) {
+            let esz = px_size.clamp(10, 64) as i32;
+            if pen_x + esz > limit_x {
+                break;
+            }
+            let _ = draw_color_emoji(fb, pen_x.max(0) as usize, y, esz as u16, ch);
+            pen_x += esz + 1;
+            continue;
         }
         if !cjk_ttf && !crate::gfx::font_cjk::has_gb2312_pack() && (ch as u32) >= 0x2E80 {
             if let Some(cjk_bits) = crate::gfx::font_cjk::glyph_12x12(ch) {

@@ -449,6 +449,223 @@ fn region_luma_stats(buf: &[u32], stride: usize, x: usize, y: usize, w: usize, h
     (mean, var_sum / count)
 }
 
+/// Pure-integer rectangular dirty region for incremental backdrop blur updates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirtyRect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+impl DirtyRect {
+    #[inline]
+    pub const fn new(x: usize, y: usize, w: usize, h: usize) -> Self {
+        Self { x, y, w, h }
+    }
+
+    #[inline]
+    pub const fn is_empty(self) -> bool {
+        self.w == 0 || self.h == 0
+    }
+
+    #[inline]
+    pub fn clamp_to(self, buf_w: usize, buf_h: usize) -> Option<Self> {
+        if self.is_empty() || self.x >= buf_w || self.y >= buf_h {
+            return None;
+        }
+        let rw = self.w.min(buf_w - self.x);
+        let rh = self.h.min(buf_h - self.y);
+        if rw == 0 || rh == 0 {
+            None
+        } else {
+            Some(Self::new(self.x, self.y, rw, rh))
+        }
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        let x0 = self.x.min(other.x);
+        let y0 = self.y.min(other.y);
+        let x1 = self.x.saturating_add(self.w).max(other.x.saturating_add(other.w));
+        let y1 = self.y.saturating_add(self.h).max(other.y.saturating_add(other.h));
+        Self::new(x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0))
+    }
+}
+
+/// Integer HiDPI UI scale factor (`100%`, `150%`, or `200%`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HidpiScale {
+    #[default]
+    Scale100,
+    Scale150,
+    Scale200,
+}
+
+impl HidpiScale {
+    #[inline]
+    #[allow(dead_code)]
+    pub const fn pct(self) -> usize {
+        match self {
+            Self::Scale100 => 100,
+            Self::Scale150 => 150,
+            Self::Scale200 => 200,
+        }
+    }
+
+    #[inline]
+    #[allow(dead_code)]
+    pub const fn from_pct(pct: usize) -> Option<Self> {
+        match pct {
+            100 => Some(Self::Scale100),
+            150 => Some(Self::Scale150),
+            200 => Some(Self::Scale200),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn scale_px(self, logical_px: usize) -> usize {
+        match self {
+            Self::Scale100 => logical_px,
+            Self::Scale150 => (logical_px * 3 + 1) / 2,
+            Self::Scale200 => logical_px * 2,
+        }
+    }
+
+    #[inline]
+    pub const fn unscale_px(self, physical_px: usize) -> usize {
+        match self {
+            Self::Scale100 => physical_px,
+            Self::Scale150 => (physical_px * 2 + 1) / 3,
+            Self::Scale200 => physical_px / 2,
+        }
+    }
+}
+
+/// Applies separable sliding-window box blur strictly over non-empty dirty rectangles,
+/// reusing a single scratch allocation across all rectangles. Returns total pixels processed.
+#[allow(dead_code)]
+pub fn box_blur_dirty_rects(
+    buf: &mut [u32],
+    stride: usize,
+    dirty: &[DirtyRect],
+    radius: usize,
+) -> usize {
+    if radius == 0 || stride == 0 || buf.is_empty() || dirty.is_empty() {
+        return 0;
+    }
+    let buf_h = buf.len() / stride;
+    if buf_h == 0 {
+        return 0;
+    }
+
+    let mut max_pixels = 0usize;
+    let mut max_w = 0usize;
+    for rect in dirty {
+        if let Some(c) = rect.clamp_to(stride, buf_h) {
+            if let Some(area) = c.w.checked_mul(c.h) {
+                max_pixels = max_pixels.max(area);
+                max_w = max_w.max(c.w);
+            }
+        }
+    }
+    if max_pixels == 0 || max_w == 0 {
+        return 0;
+    }
+
+    let mut tmp = vec![0u32; max_pixels];
+    let mut col_r = vec![0u64; max_w];
+    let mut col_g = vec![0u64; max_w];
+    let mut col_b = vec![0u64; max_w];
+    let mut processed = 0usize;
+
+    for rect in dirty {
+        if let Some(c) = rect.clamp_to(stride, buf_h) {
+            if let Some(area) = c.w.checked_mul(c.h) {
+                box_blur_pass_scratch(
+                    buf,
+                    stride,
+                    c.x,
+                    c.y,
+                    c.w,
+                    c.h,
+                    radius,
+                    &mut tmp[..area],
+                    &mut col_r[..c.w],
+                    &mut col_g[..c.w],
+                    &mut col_b[..c.w],
+                );
+                processed = processed.saturating_add(area);
+            }
+        }
+    }
+    processed
+}
+
+/// Computes pure-integer Rec.601 mean luminance (`0..=255`) for a clamped region.
+#[allow(dead_code)]
+pub fn region_mean_luma(buf: &[u32], stride: usize, x: usize, y: usize, w: usize, h: usize) -> u8 {
+    let Some((rw, rh)) = clamp_region(buf.len(), stride, x, y, w, h) else {
+        return 0;
+    };
+    let (mean, _) = region_luma_stats(buf, stride, x, y, rw, rh);
+    mean.min(255) as u8
+}
+
+/// Chooses a high-legibility Vibrancy foreground text RGB (`0xRRGGBB`) for a glass backdrop luma.
+#[inline]
+pub const fn vibrancy_text_color(bg_luma: u8, high_contrast: bool) -> u32 {
+    if bg_luma >= 140 {
+        if high_contrast {
+            0x000B_0F17
+        } else {
+            0x0018_202C
+        }
+    } else if high_contrast {
+        0x00FF_FFFF
+    } else {
+        0x00F1_F5F9
+    }
+}
+
+/// Applies dirty-rect backdrop blur + Liquid Glass tint + specular rim and returns the
+/// contrast-matched Vibrancy foreground text RGB (`0xRRGGBB`).
+#[allow(dead_code)]
+pub fn apply_vibrancy_backdrop(
+    buf: &mut [u32],
+    stride: usize,
+    rect: DirtyRect,
+    radius: usize,
+    tint_rgb: u32,
+    tint_alpha: u8,
+) -> u32 {
+    if rect.is_empty() || stride == 0 || buf.is_empty() {
+        return vibrancy_text_color(0, true);
+    }
+    apply_liquid_glass(
+        buf,
+        stride,
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        radius,
+        tint_rgb,
+        tint_alpha,
+        true,
+    );
+    let mean = region_mean_luma(buf, stride, rect.x, rect.y, rect.w, rect.h);
+    vibrancy_text_color(mean, false)
+}
+
 /// Self-test verifying 3-pass Gaussian blur variance reduction on a high-contrast checkerboard,
 /// Apple Liquid Glass tint luminance & specular rim bounds, and soft shadow monotonic falloff.
 #[allow(dead_code)]

@@ -32,7 +32,11 @@ use crate::gfx::plugin::{
 };
 use crate::gfx::productivity::{self, ScreenRecorder};
 use crate::gfx::richtext::{DragDropManager, DragPayload};
+use crate::gfx::sequoia_continuity::{
+    self, IphoneMirrorState, LaunchpadHit, LaunchpadModel, SequoiaSnapZone, TilePopoverItem,
+};
 use crate::gfx::shortcuts::{self, DesktopShortcut, ShortcutTarget};
+use wmos_core::unified_suite::UnifiedAppId;
 use crate::gfx::sys_overlays::{self, SysOverlayAction, SysOverlayKind, SysOverlayManager};
 use crate::gfx::ui::{
     BORDER_W, CURSOR_H, CURSOR_W, CursorLayer, CursorStyle, ResizeEdge, StackBuf, TAB_STRIP_H,
@@ -164,6 +168,7 @@ impl SnapZone {
         }
     }
 
+    #[allow(dead_code)]
     #[inline]
     fn label(self) -> &'static str {
         match self {
@@ -557,6 +562,8 @@ pub struct DesktopState {
     volume_hud_until: u64,
     notif_history: Vec<(String, String, String)>,
     launchpad_open: bool,
+    launchpad_model: LaunchpadModel,
+    iphone_mirror: IphoneMirrorState,
     switcher_open: bool,
     switcher_selected: usize,
     switcher_apps: Vec<usize>,
@@ -742,6 +749,8 @@ impl DesktopState {
             volume_hud_until: 0,
             notif_history: Vec::new(),
             launchpad_open: false,
+            launchpad_model: LaunchpadModel::new(),
+            iphone_mirror: IphoneMirrorState::new(w, h),
             switcher_open: false,
             switcher_selected: 0,
             switcher_apps: Vec::new(),
@@ -1276,7 +1285,10 @@ impl DesktopState {
                 return;
             }
             self.launchpad_open = !self.launchpad_open;
+            self.launchpad_model.open = self.launchpad_open;
             if self.launchpad_open {
+                self.launchpad_model.active_folder = None;
+                self.launchpad_model.hovered_idx = None;
                 self.menu_open = None;
                 self.spotlight_open = false;
                 self.control_center_open = false;
@@ -1374,6 +1386,7 @@ impl DesktopState {
             && (self.ctx_menu.visible
                 || self.about_modal_open
                 || self.launchpad_open
+                || self.iphone_mirror.visible
                 || self.switcher_open
                 || self.control_center_open
                 || self.notif_center_open
@@ -1394,6 +1407,9 @@ impl DesktopState {
             self.about_modal_open = false;
             self.about_modal_hover = None;
             self.launchpad_open = false;
+            self.launchpad_model.open = false;
+            self.launchpad_model.close_folder();
+            self.iphone_mirror.visible = false;
             self.switcher_open = false;
             self.control_center_open = false;
             self.cc_drag_slider = None;
@@ -1419,6 +1435,41 @@ impl DesktopState {
             }
             self.redraw_full_with_cursor();
             return;
+        }
+
+        // Route keys to active 24-app Launchpad or iPhone Mirroring window
+        if self.launchpad_open {
+            match ev {
+                KeyEvent::Left => {
+                    self.launchpad_model.prev_page();
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+                KeyEvent::Right => {
+                    self.launchpad_model.next_page();
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+                KeyEvent::Backspace => {
+                    self.launchpad_model.pop_query_char();
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+                KeyEvent::Char(b) if b >= b' ' && b != 0x7f => {
+                    self.launchpad_model.push_query_char(b as char);
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if self.iphone_mirror.visible {
+            if let KeyEvent::Char(b) = ev {
+                if self.iphone_mirror.handle_key(b as char) {
+                    self.redraw_full_with_cursor();
+                    return;
+                }
+            }
         }
 
         // Route keys to active Wave 1 overlays & Clipboard History popover
@@ -2886,6 +2937,11 @@ impl DesktopState {
                 return;
             }
             if self.about_modal_open && self.handle_about_modal_click(mx, my) {
+                self.redraw_full_with_cursor();
+                self.last_mouse_pos = (mx, my);
+                return;
+            }
+            if self.iphone_mirror.visible && self.iphone_mirror.handle_click(mx, my).is_some() {
                 self.redraw_full_with_cursor();
                 self.last_mouse_pos = (mx, my);
                 return;
@@ -5451,36 +5507,16 @@ impl DesktopState {
                 self.ui_plugin == UiPluginId::IpadOs && self.ipados_split_active;
             if let Some(zone) = self.snap_preview {
                 let work = plug.work_area(w, h);
-                let (sx, sy, sw, sh) = snap_zone_rect(zone, work);
-                self.fb.draw_glass_panel(
-                    sx,
-                    sy,
-                    sw,
-                    sh,
-                    14,
-                    pal.accent,
-                    58,
-                    color::WHITE,
-                    172,
-                    true,
-                );
-                self.fb.draw_rounded_rect_outline_alpha(
-                    sx + 1,
-                    sy + 1,
-                    sw.saturating_sub(2),
-                    sh.saturating_sub(2),
-                    13,
-                    pal.accent_bright,
-                    214,
-                );
-                let zlbl = zone.label();
-                let bw = (ttf::text_width_px(zlbl, 12) + 24).min(sw.saturating_sub(16));
-                let bh = 26usize;
-                let bx = sx + sw.saturating_sub(bw) / 2;
-                let by = sy + sh.saturating_sub(bh) / 2;
-                self.fb.fill_rounded_rect_alpha(bx, by, bw, bh, 9, pal.dock_bg, 212);
-                self.fb.draw_rounded_rect_outline_alpha(bx, by, bw, bh, 9, color::WHITE, 120);
-                draw_ttf_centered(&mut self.fb, bx, by + 6, bw, zlbl, 12, pal.text_primary);
+                let sz = match zone {
+                    SnapZone::Left => SequoiaSnapZone::Left,
+                    SnapZone::Right => SequoiaSnapZone::Right,
+                    SnapZone::TopMaximize => SequoiaSnapZone::TopFill,
+                    SnapZone::TopLeft => SequoiaSnapZone::TopLeft,
+                    SnapZone::TopRight => SequoiaSnapZone::TopRight,
+                    SnapZone::BottomLeft => SequoiaSnapZone::BottomLeft,
+                    SnapZone::BottomRight => SequoiaSnapZone::BottomRight,
+                };
+                sequoia_continuity::draw_snap_preview(&mut self.fb, sz, work, pal, i18n::is_zh());
             }
             let top_merged_idx = self.topmost_merged_open_idx();
             for i in 0..WIN_COUNT {
@@ -5565,14 +5601,22 @@ impl DesktopState {
                 .draw(&mut self.fb, w, h, pal, self.last_mouse_pos);
         }
         if let Some(tp) = self.tile_popover {
-            draw_tile_popover_menu(
+            let hov_item = tp.hovered.and_then(|i| match i {
+                0 => Some(TilePopoverItem::LeftHalf),
+                1 => Some(TilePopoverItem::RightHalf),
+                2 => Some(TilePopoverItem::Fill),
+                3 => Some(TilePopoverItem::Arrange),
+                4 => Some(TilePopoverItem::MoveToDisplay),
+                _ => None,
+            });
+            sequoia_continuity::draw_tile_popover(
                 &mut self.fb,
                 tp.anchor_x,
                 tp.anchor_y,
                 w,
                 h,
                 pal,
-                tp.hovered,
+                hov_item,
                 i18n::is_zh(),
             );
         }
@@ -5602,6 +5646,16 @@ impl DesktopState {
         }
         if self.launchpad_open {
             self.draw_launchpad_overlay();
+        }
+        if self.iphone_mirror.visible {
+            let phase = (pit::ticks() & 0xFFFF_FFFF) as u32;
+            sequoia_continuity::draw_iphone_mirror(
+                &mut self.fb,
+                &self.iphone_mirror,
+                pal,
+                i18n::is_zh(),
+                phase,
+            );
         }
         if self.spotlight_open {
             self.draw_spotlight_overlay();
@@ -5800,7 +5854,7 @@ impl DesktopState {
 
         // Top Sequoia / iOS 18 lock screen date & large TrueType RTC clock
         let mut date_buf = StackBuf::<40>::new();
-        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v91.0.0", dt.year, dt.month, dt.day);
+        let _ = write!(date_buf, "{:04}-{:02}-{:02}  WMOS v92.0.0", dt.year, dt.month, dt.day);
         if ttf::info().is_some() {
             let dw = ttf::text_width_px(date_buf.as_str(), 15).min(w.saturating_sub(24));
             let dx = w.saturating_sub(dw) / 2;
@@ -8616,12 +8670,20 @@ impl DesktopState {
             None,
         );
 
-        // Center Glowing Radar Orb (HarmonyOS Super Device visual metaphor)
+        // Center Glowing AirDrop Concentric Radar (pure-integer Sequoia Continuity rings)
         let orb_cx = rx + rw / 2;
         let orb_cy = ry + 78;
-        self.fb.draw_circle_aa(orb_cx as isize * 2, orb_cy as isize * 2, 74, Color::rgb(22, 42, 78));
-        self.fb.draw_circle_aa(orb_cx as isize * 2, orb_cy as isize * 2, 52, Color::rgb(26, 68, 126));
-        self.fb.draw_circle_aa(orb_cx as isize * 2, orb_cy as isize * 2, 34, pal.accent);
+        let radar_nodes = sequoia_continuity::default_airdrop_nodes();
+        let radar_phase = (pit::ticks() & 0xFFFF_FFFF) as u32;
+        sequoia_continuity::draw_airdrop_radar(
+            &mut self.fb,
+            orb_cx,
+            orb_cy,
+            42,
+            radar_phase,
+            &radar_nodes,
+            pal,
+        );
         self.fb.draw_str_centered(orb_cx.saturating_sub(54), orb_cy.saturating_sub(4), 108, &snap.self_name, color::WHITE, None);
 
         let local_line = format!(
@@ -8778,6 +8840,7 @@ impl DesktopState {
         true
     }
 
+    #[allow(dead_code)]
     fn launchpad_rect(&self) -> (usize, usize, usize, usize) {
         let lw = 560usize.min(self.fb.width().saturating_sub(48));
         let lh = 352usize.min(self.fb.height().saturating_sub(96));
@@ -8786,6 +8849,7 @@ impl DesktopState {
         (lx, ly, lw, lh)
     }
 
+    #[allow(dead_code)]
     fn launchpad_extra_apps(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for p in pkg::installed() {
@@ -8804,6 +8868,7 @@ impl DesktopState {
         out
     }
 
+    #[allow(dead_code)]
     fn draw_launchpad_extra_icon(fb: &mut Framebuffer, x: usize, y: usize, size: usize, app_id: &str) {
         match app_id {
             "wmos-calc-pro" => icons::draw_dock_icon(fb, x, y, size, 4),
@@ -8816,105 +8881,101 @@ impl DesktopState {
         }
     }
 
-    fn draw_launchpad_overlay(&mut self) {
-        let (lx, ly, lw, lh) = self.launchpad_rect();
-        let pal = self.theme.palette();
-        let is_light = pal.dock_bg.r > 180;
-        self.fb.draw_soft_shadow(lx, ly, lw, lh, 16, 16, 8, 130);
-        self.fb.draw_glass_panel(
-            lx,
-            ly,
-            lw,
-            lh,
-            16,
-            pal.dock_bg,
-            if is_light { 196 } else { 182 },
-            color::WHITE,
-            if is_light { 145 } else { 72 },
-            true,
+    /// Toggles the floating `300x600` Titanium `iPhone Mirroring` window.
+    #[allow(dead_code)]
+    pub fn toggle_iphone_mirror(&mut self) {
+        self.iphone_mirror.toggle();
+        crate::serial_println!(
+            "[wmos] iphone mirror open={}",
+            self.iphone_mirror.visible
         );
-        draw_ttf_centered(
-            &mut self.fb,
-            lx,
-            ly + 12,
-            lw,
-            i18n::tr("Launchpad (F5 / Esc to Close)", "Launchpad 启动台 (按 F5 或 Esc 关闭)"),
-            13,
-            pal.text_primary,
-        );
+    }
 
-        let cols = if lw < 420 { 3usize } else if lw < 510 { 4usize } else { 5usize };
-        let cell_w = (lw - 32) / cols;
-        let extras = self.launchpad_extra_apps();
-        let total = WIN_COUNT + extras.len().min(7);
-        let cell_h = if total > cols * 3 { 74usize } else { 84usize };
-        for idx in 0..total {
-            let r = idx / cols;
-            let c = idx % cols;
-            let tx = lx + 16 + c * cell_w + cell_w.saturating_sub(46) / 2;
-            let ty = ly + 42 + r * cell_h;
-            if ty + 64 > ly + lh {
-                break;
+    /// Returns whether the floating `iPhone Mirroring` window is currently visible.
+    #[allow(dead_code)]
+    pub fn is_iphone_mirror_open(&self) -> bool {
+        self.iphone_mirror.visible
+    }
+
+    /// Queues a drag-and-drop file transfer into the `iPhone Mirroring` Downloads folder.
+    #[allow(dead_code)]
+    pub fn drop_file_to_iphone_mirror(&mut self, name: &str, size_bytes: u64) -> String {
+        self.iphone_mirror.enqueue_drop(name, size_bytes)
+    }
+
+    fn draw_launchpad_overlay(&mut self) {
+        self.launchpad_model.open = self.launchpad_open;
+        let w = self.fb.width();
+        let h = self.fb.height();
+        let pal = self.theme.palette();
+        sequoia_continuity::draw_launchpad_24(
+            &mut self.fb,
+            &self.launchpad_model,
+            w,
+            h,
+            pal,
+            i18n::is_zh(),
+        );
+    }
+
+    fn open_unified_app_from_launchpad(&mut self, app: UnifiedAppId) {
+        let legacy = match app {
+            UnifiedAppId::ActivityMonitor => Some(0usize),
+            UnifiedAppId::Terminal => Some(1),
+            UnifiedAppId::Finder => Some(2),
+            UnifiedAppId::TextEdit => Some(3),
+            UnifiedAppId::Calculator => Some(4),
+            UnifiedAppId::PaintStudio => Some(5),
+            UnifiedAppId::AppStore => Some(6),
+            UnifiedAppId::Settings => Some(7),
+            UnifiedAppId::HomeIot => Some(8),
+            UnifiedAppId::Browser => Some(9),
+            UnifiedAppId::MessagesChat => Some(10),
+            UnifiedAppId::MediaPlayer => Some(11),
+            UnifiedAppId::Calendar => Some(12),
+            _ => None,
+        };
+        if let Some(idx) = legacy {
+            if idx == 2 {
+                self.finder.refresh();
+            } else if idx == 11 {
+                self.player.refresh_library();
             }
-            if idx < WIN_COUNT {
-                icons::draw_dock_icon(&mut self.fb, tx, ty, 46, idx);
-                draw_ttf_centered(
-                    &mut self.fb,
-                    lx + 16 + c * cell_w,
-                    ty + 50,
-                    cell_w,
-                    self.wins[idx].title,
-                    11,
-                    pal.text_primary,
-                );
-            } else if let Some((id, name)) = extras.get(idx - WIN_COUNT) {
-                Self::draw_launchpad_extra_icon(&mut self.fb, tx, ty, 46, id);
-                draw_ttf_centered(
-                    &mut self.fb,
-                    lx + 16 + c * cell_w,
-                    ty + 50,
-                    cell_w,
-                    name,
-                    11,
-                    pal.text_primary,
-                );
-            }
+            self.open_and_focus(idx);
+        } else {
+            let d = app.descriptor();
+            crate::serial_println!("[wmos] launchpad launch app={}", d.slug);
+            let title = if i18n::is_zh() { d.title_zh } else { d.title_en };
+            self.notify(title, d.category.label_en());
         }
     }
 
     fn handle_launchpad_click(&mut self, mx: usize, my: usize) -> bool {
-        let (lx, ly, lw, lh) = self.launchpad_rect();
-        if mx < lx || mx >= lx + lw || my < ly || my >= ly + lh {
-            self.launchpad_open = false;
-            crate::serial_println!("[wmos] launchpad close");
-            return true;
-        }
-        let cols = if lw < 420 { 3usize } else if lw < 510 { 4usize } else { 5usize };
-        let cell_w = (lw - 32) / cols;
-        let extras = self.launchpad_extra_apps();
-        let total = WIN_COUNT + extras.len().min(7);
-        let cell_h = if total > cols * 3 { 74usize } else { 84usize };
-        if my >= ly + 42 && mx >= lx + 16 {
-            let col = (mx - lx - 16) / cell_w;
-            let row = (my - ly - 42) / cell_h;
-            let idx = row * cols + col;
-            if col < cols {
-                if idx < WIN_COUNT {
-                    self.launchpad_open = false;
-                    if idx == 2 {
-                        self.finder.refresh();
-                    } else if idx == 11 {
-                        self.player.refresh_library();
-                    }
-                    self.open_and_focus(idx);
-                    return true;
-                }
-                if let Some((id, _)) = extras.get(idx - WIN_COUNT) {
-                    self.launchpad_open = false;
-                    self.launch_package_or_wapp(id);
-                    return true;
-                }
+        let w = self.fb.width();
+        let h = self.fb.height();
+        match sequoia_continuity::hit_test_launchpad_24(&self.launchpad_model, w, h, mx, my) {
+            LaunchpadHit::Outside => {
+                self.launchpad_open = false;
+                self.launchpad_model.open = false;
+                self.launchpad_model.close_folder();
+                crate::serial_println!("[wmos] launchpad close");
             }
+            LaunchpadHit::CloseFolder => {
+                self.launchpad_model.close_folder();
+            }
+            LaunchpadHit::FolderChip(cat) => {
+                self.launchpad_model.open_folder(cat);
+            }
+            LaunchpadHit::PageDot(p) => {
+                self.launchpad_model.set_page(p);
+            }
+            LaunchpadHit::App(app) => {
+                self.launchpad_open = false;
+                self.launchpad_model.open = false;
+                self.launchpad_model.close_folder();
+                self.open_unified_app_from_launchpad(app);
+            }
+            LaunchpadHit::SearchBar | LaunchpadHit::None => {}
         }
         true
     }
@@ -9803,7 +9864,7 @@ impl DesktopState {
             (
                 SpotlightAction::AboutWmos,
                 i18n::tr("About This WMOS", "关于本机 WMOS"),
-                i18n::tr("WMOS Sequoia v91.0.0 hardware & system specs", "查看 WMOS Sequoia v91.0.0 硬件规格"),
+                i18n::tr("WMOS Sequoia v92.0.0 hardware & system specs", "查看 WMOS Sequoia v92.0.0 硬件规格"),
                 "about this wmos mac version specs hardware guanyu",
             ),
             (
@@ -11867,7 +11928,7 @@ impl DesktopState {
     }
 
     // ========================================================================
-    // Wave 1 (v91.0.0) Tiling Popover, Merged Tabs, Overlays, DND, Capture,
+    // Wave 1 (v92.0.0) Tiling Popover, Merged Tabs, Overlays, DND, Capture,
     // Clipboard History, and Hot Corners
     // ========================================================================
 
@@ -14613,7 +14674,7 @@ impl ActivityMonitorState {
         } else {
             let _ = write!(
                 kpi,
-                "WMOS v91.0.0 {} · {}c · {}sw · {:02}:{:02}",
+                "WMOS v92.0.0 {} · {}c · {}sw · {:02}:{:02}",
                 lic.tier.code(),
                 smp_s.online_cpus,
                 pstat.total_switches,
@@ -15665,7 +15726,7 @@ fn render_terminal_prompt_only(
     draw_prompt_line(fb, x, y, max_w, max_y, term, blink_on, pal);
 }
 
-/// Self-test for v91.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
+/// Self-test for v92.0.0 Desktop features: Liquid Glass ContextMenu clamping & hit-testing,
 /// Finder file extension associations, and SystemPrefs config round-trip.
 #[allow(dead_code)]
 pub fn desktop_v64_selftest() -> bool {
@@ -15759,7 +15820,7 @@ pub fn desktop_v64_selftest() -> bool {
     }
 }
 
-/// Self-test for v91.0.0 Desktop UX upgrades: Finder `.wapp` classification,
+/// Self-test for v92.0.0 Desktop UX upgrades: Finder `.wapp` classification,
 /// Finder keyboard navigation & live `/` filter, and signed `.wapp` Desktop shortcut pinning.
 #[allow(dead_code)]
 pub fn desktop_v66_ux_selftest() -> bool {
@@ -15984,7 +16045,7 @@ fn cycle_switcher_index(cur: usize, delta: isize, len: usize) -> usize {
     }
 }
 
-/// Self-test for v91.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
+/// Self-test for v92.0.0 Apple Sequoia window management, overlays, Spotlight, and 7-slot menu bar.
 #[allow(dead_code)]
 pub fn desktop_apple_v67_selftest() -> bool {
     let work = (0usize, 26usize, 1024usize, 674usize);
@@ -16434,7 +16495,7 @@ fn is_ibeam_in_text_pane(win: &Window, idx: usize, mx: usize, my: usize) -> bool
     }
 }
 
-/// Self-test for WMOS v91.0.0 Apple Golden Master polish:
+/// Self-test for WMOS v92.0.0 Apple Golden Master polish:
 /// iPadOS top-center toast placement, global macOS shortcut routing, `CursorStyle::IBeam`
 /// hit detection, and shell-aware Pinyin IME floating bar bounds.
 #[allow(dead_code)]
@@ -16499,7 +16560,7 @@ pub fn desktop_v68_gm_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v91.0.0 Apple Activity Monitor Pro:
+/// Self-test for WMOS v92.0.0 Apple Activity Monitor Pro:
 /// 4-tab switching, rolling 48-sample sparkline ring buffers, merged Ring-3 + Ring-0 process/task
 /// table, and kernel-task Force Quit protection.
 #[allow(dead_code)]
@@ -16609,7 +16670,7 @@ pub fn monitor_v69_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v91.0.0 System Default Text Editor Pro desktop, keyboard, shell,
+/// Self-test for WMOS v92.0.0 System Default Text Editor Pro desktop, keyboard, shell,
 /// and chrome integration.
 #[allow(dead_code)]
 pub fn editor_v70_desktop_selftest() -> bool {
@@ -17095,7 +17156,7 @@ fn draw_cc_sun_glyph(fb: &mut Framebuffer, cx: usize, cy: usize, col: Color) {
     }
 }
 
-/// Self-test for WMOS v91.0.0 Apple-Level UI Icon Craft chrome delegations,
+/// Self-test for WMOS v92.0.0 Apple-Level UI Icon Craft chrome delegations,
 /// Trash empty/full states, alias arrow badge, iOS switcher close cross, and Control Center glyphs.
 #[allow(dead_code)]
 pub fn chrome_icons_v71_selftest() -> bool {
@@ -17624,7 +17685,7 @@ fn draw_about_modal_card(
     );
     icons::draw_wmos_emblem(fb, orb_cx.saturating_sub(7), orb_cy.saturating_sub(8), color::WHITE);
 
-    // Bold "WMOS Sequoia" title + "Version 91.0.0 (26M9100)" subtitle
+    // Bold "WMOS Sequoia" title + "Version 92.0.0 (26M9200)" subtitle
     let title = "WMOS Sequoia";
     let tw = ttf::text_width_px(title, 18).min(aw.saturating_sub(24));
     let tx = ax + aw.saturating_sub(tw) / 2;
@@ -17635,7 +17696,7 @@ fn draw_about_modal_card(
         ax + 12,
         ay + 110,
         aw.saturating_sub(24),
-        "Version 91.0.0 (26M9100)",
+        "Version 92.0.0 (26M9200)",
         11,
         pal.text_muted,
     );
@@ -17779,7 +17840,7 @@ fn draw_about_modal_card(
     }
 }
 
-/// Self-test for WMOS v91.0.0 Desktop UX Interactive Polish:
+/// Self-test for WMOS v92.0.0 Desktop UX Interactive Polish:
 /// pure-integer Spotlight calculator, Night Shift + Focus/DND toggle & warm tint,
 /// rubber-band marquee intersection selection, and offscreen `"About This WMOS"` Liquid Glass modal.
 #[allow(dead_code)]
@@ -17893,7 +17954,7 @@ pub fn desktop_ux_v73_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v91.0.0 Window Tiling, Cross-Window Drag & Drop, Rich 20-Slot Clipboard
+/// Self-test for WMOS v92.0.0 Window Tiling, Cross-Window Drag & Drop, Rich 20-Slot Clipboard
 /// History, Screenshot/Recorder Capture Flow, Configurable Hot Corners, and Dynamic Per-App Menus.
 #[allow(dead_code)]
 pub fn desktop_ux_v74_selftest() -> bool {
@@ -18081,7 +18142,7 @@ pub fn desktop_ux_v74_selftest() -> bool {
     }
 }
 
-/// Self-test for WMOS v91.0.0 Zero-Overlap Continuity Toast Layout (`1280x800`), Sequoia Toast
+/// Self-test for WMOS v92.0.0 Zero-Overlap Continuity Toast Layout (`1280x800`), Sequoia Toast
 /// Glass + AirPlay Medallion, Spotlight / Menu / Context Menu SF Symbols, and App Switcher ring.
 #[allow(dead_code)]
 pub fn desktop_toast_layout_v91_selftest() -> bool {

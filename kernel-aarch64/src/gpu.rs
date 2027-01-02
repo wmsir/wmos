@@ -8,12 +8,17 @@
 use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_bytes, write_volatile};
-use core::sync::atomic::{compiler_fence, AtomicBool, AtomicU16, Ordering};
+use core::sync::atomic::{compiler_fence, AtomicBool, AtomicU16, AtomicU32, Ordering};
 
 pub const FB_W: usize = 640;
 pub const FB_H: usize = 480;
 pub const FB_PIXELS: usize = FB_W * FB_H;
 pub const FB_BYTES: usize = FB_PIXELS * 4;
+
+pub const HD_FB_W: usize = 1280;
+pub const HD_FB_H: usize = 800;
+pub const HD_FB_PIXELS: usize = HD_FB_W * HD_FB_H;
+pub const HD_FB_BYTES: usize = HD_FB_PIXELS * 4;
 
 const VIRTIO_MMIO_BASE: usize = 0x0A00_0000;
 const VIRTIO_MMIO_STRIDE: usize = 0x200;
@@ -58,6 +63,7 @@ const VIRTQ_DESC_F_NEXT: u16 = 1;
 const VIRTQ_DESC_F_WRITE: u16 = 2;
 
 const RESOURCE_ID: u32 = 1;
+const RESOURCE_ID_HD: u32 = 2;
 
 pub const VIRTIO_GPU_CMD_GET_DISPLAY_INFO: u32 = 0x0100;
 pub const VIRTIO_GPU_CMD_RESOURCE_CREATE_2D: u32 = 0x0101;
@@ -397,6 +403,7 @@ struct GpuState {
     mmio_base: usize,
     avail_idx: u16,
     last_used_idx: u16,
+    hd_resource_ready: bool,
     info: ArmGpuInfo,
 }
 
@@ -406,6 +413,7 @@ impl GpuState {
             mmio_base: 0,
             avail_idx: 0,
             last_used_idx: 0,
+            hd_resource_ready: false,
             info: ArmGpuInfo {
                 width: FB_W as u32,
                 height: FB_H as u32,
@@ -419,6 +427,9 @@ impl GpuState {
 }
 
 static FB: AlignedDma<[u32; FB_PIXELS]> = AlignedDma::new([0u32; FB_PIXELS]);
+static HD_FB: AlignedDma<[u32; HD_FB_PIXELS]> = AlignedDma::new([0u32; HD_FB_PIXELS]);
+static ACTIVE_W: AtomicU32 = AtomicU32::new(FB_W as u32);
+static ACTIVE_H: AtomicU32 = AtomicU32::new(FB_H as u32);
 static CTRL_VQ: AlignedDma<Virtq> = AlignedDma::new(Virtq::zeroed());
 static CTRL_CMD: AlignedDma<[u8; 4096]> = AlignedDma::new([0u8; 4096]);
 static CTRL_RESP: AlignedDma<[u8; 4096]> = AlignedDma::new([0u8; 4096]);
@@ -660,6 +671,7 @@ pub fn init() -> Option<ArmGpuInfo> {
         mmio_base: base,
         avail_idx: 0,
         last_used_idx: 0,
+        hd_resource_ready: false,
         info: ArmGpuInfo {
             width: FB_W as u32,
             height: FB_H as u32,
@@ -747,8 +759,132 @@ pub fn init() -> Option<ArmGpuInfo> {
     unsafe {
         *GPU_STATE.as_ptr() = state;
     }
+    ACTIVE_W.store(FB_W as u32, Ordering::Release);
+    ACTIVE_H.store(FB_H as u32, Ordering::Release);
     GPU_READY.store(true, Ordering::Release);
     Some(state.info)
+}
+
+/// Returns the active framebuffer resolution `(width, height)`. Defaults to `(640, 480)`.
+pub fn active_resolution() -> (u32, u32) {
+    (
+        ACTIVE_W.load(Ordering::Acquire),
+        ACTIVE_H.load(Ordering::Acquire),
+    )
+}
+
+/// Dynamically switches the ARM64 framebuffer resolution between `(640, 480)` and `(1280, 800)`.
+/// When live VirtIO-GPU MMIO hardware is active, lazily creates/attaches the HD 2D resource
+/// (`RESOURCE_ID_HD = 2`) and rebinds scanout `0`. In offscreen/software mode (before `init()`
+/// or on host test targets), reconfigures the active backing buffer metadata cleanly.
+pub fn set_resolution(w: u32, h: u32) -> bool {
+    let (target_res_id, target_scale, target_bytes, target_ptr) =
+        if w == FB_W as u32 && h == FB_H as u32 {
+            (RESOURCE_ID, 100u16, FB_BYTES as u32, FB.as_ptr() as u64)
+        } else if w == HD_FB_W as u32 && h == HD_FB_H as u32 {
+            (
+                RESOURCE_ID_HD,
+                200u16,
+                HD_FB_BYTES as u32,
+                HD_FB.as_ptr() as u64,
+            )
+        } else {
+            return false;
+        };
+
+    if is_ready() {
+        let state = unsafe { &mut *GPU_STATE.as_ptr() };
+        if target_res_id == RESOURCE_ID_HD && !state.hd_resource_ready {
+            unsafe {
+                write_volatile(
+                    CTRL_CMD.as_ptr() as *mut GpuResourceCreate2d,
+                    GpuResourceCreate2d::new(
+                        RESOURCE_ID_HD,
+                        VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM,
+                        HD_FB_W as u32,
+                        HD_FB_H as u32,
+                    ),
+                );
+            }
+            if send_ctrl_cmd(
+                state,
+                size_of::<GpuResourceCreate2d>() as u32,
+                size_of::<GpuCtrlHdr>() as u32,
+            ) != Some(VIRTIO_GPU_RESP_OK_NODATA)
+            {
+                return false;
+            }
+
+            unsafe {
+                write_volatile(
+                    CTRL_CMD.as_ptr() as *mut GpuAttachBackingReq,
+                    GpuAttachBackingReq::new(RESOURCE_ID_HD, target_ptr, target_bytes),
+                );
+            }
+            if send_ctrl_cmd(
+                state,
+                size_of::<GpuAttachBackingReq>() as u32,
+                size_of::<GpuCtrlHdr>() as u32,
+            ) != Some(VIRTIO_GPU_RESP_OK_NODATA)
+            {
+                return false;
+            }
+            state.hd_resource_ready = true;
+        }
+
+        let rect = GpuRect {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        };
+        unsafe {
+            write_volatile(
+                CTRL_CMD.as_ptr() as *mut GpuSetScanout,
+                GpuSetScanout::new(0, target_res_id, rect),
+            );
+        }
+        if send_ctrl_cmd(
+            state,
+            size_of::<GpuSetScanout>() as u32,
+            size_of::<GpuCtrlHdr>() as u32,
+        ) != Some(VIRTIO_GPU_RESP_OK_NODATA)
+        {
+            return false;
+        }
+
+        state.info.width = w;
+        state.info.height = h;
+        state.info.resource_id = target_res_id;
+    } else {
+        let state = unsafe { &mut *GPU_STATE.as_ptr() };
+        state.info.width = w;
+        state.info.height = h;
+        state.info.resource_id = target_res_id;
+    }
+
+    ACTIVE_W.store(w, Ordering::Release);
+    ACTIVE_H.store(h, Ordering::Release);
+    ACTIVE_HIDPI_SCALE_X100.store(target_scale, Ordering::Release);
+    true
+}
+
+/// Returns mutable access to the active backing framebuffer slice along with `(width, height)`.
+pub fn active_framebuffer_mut() -> (&'static mut [u32], usize, usize) {
+    let (w, h) = active_resolution();
+    if w == HD_FB_W as u32 && h == HD_FB_H as u32 {
+        (
+            unsafe { core::slice::from_raw_parts_mut(HD_FB.as_ptr() as *mut u32, HD_FB_PIXELS) },
+            HD_FB_W,
+            HD_FB_H,
+        )
+    } else {
+        (
+            unsafe { core::slice::from_raw_parts_mut(FB.as_ptr() as *mut u32, FB_PIXELS) },
+            FB_W,
+            FB_H,
+        )
+    }
 }
 
 /// Returns mutable access to the static `640x480` `B8G8R8X8` (`0x00RRGGBB`) framebuffer.
@@ -756,14 +892,19 @@ pub fn framebuffer_mut() -> &'static mut [u32; FB_W * FB_H] {
     unsafe { &mut *FB.as_ptr() }
 }
 
-/// Transfers the full `640x480` framebuffer to host memory and flushes scanout `0`.
+/// Transfers the active framebuffer (`640x480` or `1280x800`) to host memory and flushes scanout `0`.
 pub fn flush() -> bool {
     if !is_ready() {
         return false;
     }
     dsb_sy();
     let state = unsafe { &mut *GPU_STATE.as_ptr() };
-    let rect = GpuRect::full();
+    let rect = GpuRect {
+        x: 0,
+        y: 0,
+        width: state.info.width,
+        height: state.info.height,
+    };
 
     unsafe {
         write_volatile(
@@ -944,7 +1085,7 @@ pub fn active_display_mode() -> ArmDisplayMode {
 }
 
 // ============================================================================
-// Wave 2 (v91.0.0): MIPI-DSI DCS Packetizer & SimpleFB Orientation Handoff
+// Wave 2 (v92.0.0): MIPI-DSI DCS Packetizer & SimpleFB Orientation Handoff
 // ============================================================================
 
 /// MIPI-DSI Data Type: DCS Short Write, 0 parameters.

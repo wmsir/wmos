@@ -18,6 +18,27 @@
 
 ---
 
+## [v92.0.0] - 2027-01-02 (Full Apple Ecosystem Parity Swarm: Sequoia Snap/24-App Launchpad/iPhone Mirroring, Quick Look/Passwords RFC 6238 TOTP/Xcode 4-Zone IDE, Reminders/Clock/Math Notes Q16.16/Office/Time Machine/Freeform, Apple Intelligence/Color Emoji/CoreAudio, Ring-3 AF_INET TCP+UDP+epoll & ARM64 1280x800/EL0 Parity)
+
+- **变更类型**：`feat` / `arch` / `gfx` / `ui` / `net` / `audio` / `arm64` / `toolchain` / `ci` / `docs`
+- **改动文件**：
+  - `S1-Sequoia-Fluid-Continuity`：`kernel/src/gfx/{sequoia_continuity,desktop,plugin,blur,clipboard}.rs`
+  - `S2-Finder-Passwords-Xcode`：`kernel/src/gfx/{apps,apple_utils}.rs`、`kernel/src/auth/keychain.rs`
+  - `S3-Reminders-MathNotes-Office-TM`：`kernel/src/gfx/{calendar,shortcuts,office_suite,productivity,apple_suite}.rs`
+  - `S4-AppleIntel-Emoji-CoreAudio`：`kernel/src/gfx/{apple_intelligence,image_editor,ttf,richtext,player}.rs`、`kernel/src/user/ai_multimodal.rs`、`kernel/src/drivers/coreaudio.rs`
+  - `S5-Ring3-INET-Epoll-Brew`：`kernel/src/arch/syscall.rs`、`kernel/src/net/sock.rs`、`kernel/src/shell_compat/macos_cli.rs`、`scripts/build-gnu-gcc.sh`
+  - `S6-ARM64-HD1280-EL0-Core`：`kernel-aarch64/src/{gpu,ui,shell_ux,apps_ui,el0_live}.rs`、`wmos-core/src/unified_suite.rs`
+  - 集成、校验与文档：`kernel/src/gfx/mod.rs`、`kernel/src/main.rs`、`kernel-aarch64/src/main.rs`、`scripts/verify-qemu.sh`、`docs/{DESIGN,CHANGELOG}.md`、`README.md` 及全栈版本常量同步至 `92.0.0` / `26M9200`
+- **变更摘要**：
+  - **Sequoia 流体交互与连续互通**：边缘磁吸平铺预览、绿灯平铺浮层、Q12 余弦抛物线 Dock 悬停放大（空闲严格 `1.0x`）、24 应用分页启动台与玻璃文件夹、灵动岛实时活动与 `Default`/`Dark`/`Tinted` 图标模式、`300×600` `iPhone 镜像` 悬浮窗、AirDrop 同心圆发现雷达、通用剪贴板历史及 SoftBus 编解码、脏矩形盒式模糊/Vibrancy/HiDPI 缩放。
+  - **访达 / 密码 / Xcode 四区 IDE**：访达 3 栏分栏视图、7 色标签/智能文件夹与空格毛玻璃 Quick Look；钥匙串纯整数 RFC 6238 TOTP（HMAC-SHA1/SHA256）、Base32、弱/重复密码审计、`25×25` Wi-Fi QR 与独立 `Passwords` 应用；`CodeStudioPro` 工程树 + 断点编辑器 + Live Canvas + 可跳转诊断/调试控制台。
+  - **第一方套件与苹果智能/排版/声效**：提醒事项 2×2 看板、四合一时钟、可视化快捷指令链、iPadOS 18 `Math Notes`（`Q16.16` 求解+曲线绘制）、Numbers CSV 与柱/折线图、Keynote/PDF 批注序列化、时间机器层叠星空时间轴、Freeform 无限白板；8 模式 `Writing Tools`、流光 Siri、`AppIntent`+TTS、专注模式通知摘要、照片语义搜索/`Clean Up`/直方图、CoreText 彩色 Emoji 与 4 档字重、`RichDragPayload`、6 枚 CoreAudio 系统声效与菜单栏 `Now Playing`。
+  - **Ring-3 `AF_INET` TCP/UDP + `epoll` 与 ARM64 追平**：完整 `OpenFileKind::InetSocket` 回环 TCP/UDP + 外部 IPv4 桥接、`epoll`/`poll`/`select` 与协作式 `pthread` 让权唤醒、Stage `[10/10]` 机内真编译 `posix_net_epoll.cpp`（`WMOS_GNU_POSIX_NET_EPOLL_OK tcp_http=200 epoll_events=2 udp_bytes=6`）与 `brew`/`open -a`/`osascript` 升级；ARM64 动态 `1280×800` HD VirtIO-GPU 切换、`wmos-core` 第 12 条单测与 EL0 `clone`/`futex`/`statx`/`AF_INET` Socket/`epoll` SVC 追平（新增 `h41_v92` 与 `[wmos-arm64] parity_v92` 自检）。
+- **验证结果**：
+  - 本地双架构门禁与安全审计验证中（待云端 10 阶段 CI 与 6 屏商业视觉 QA 回填）。
+
+---
+
 ## [v91.0.0] - 2027-01-01 (Ring-3 C++20 <filesystem>/<chrono> + SYS_STATX/Timed Futex/SYS_SELECT, Zero-Overlap Continuity Banner, Sequoia Spotlight/Menus/Finder/Settings/DiskUtil & ARM64 Overlays Parity)
 
 - **变更类型**：`feat` / `arch` / `gfx` / `ui` / `arm64` / `toolchain` / `ci` / `docs`

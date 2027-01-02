@@ -6731,19 +6731,469 @@ const FINDER_LOC_TRASH: FinderSidebarItem = FinderSidebarItem {
     is_location: true,
 };
 
+// ============================================================================
+// WMOS v92.0.0: Finder View Modes, 7-Color Tags, Smart Folders & Quick Look
+// ============================================================================
+
+/// Display mode for the macOS Sequoia Finder content pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinderViewMode {
+    List,
+    Grid,
+    Columns,
+}
+
+impl FinderViewMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::List => "List",
+            Self::Grid => "Grid",
+            Self::Columns => "Cols",
+        }
+    }
+
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::List => "列表",
+            Self::Grid => "网格",
+            Self::Columns => "分栏",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::List => Self::Grid,
+            Self::Grid => Self::Columns,
+            Self::Columns => Self::List,
+        }
+    }
+}
+
+/// Classic 7 macOS Finder tag colors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FinderTagColor {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+    Gray,
+}
+
+impl FinderTagColor {
+    pub const ALL: [FinderTagColor; 7] = [
+        FinderTagColor::Red,
+        FinderTagColor::Orange,
+        FinderTagColor::Yellow,
+        FinderTagColor::Green,
+        FinderTagColor::Blue,
+        FinderTagColor::Purple,
+        FinderTagColor::Gray,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Red => "Red",
+            Self::Orange => "Orange",
+            Self::Yellow => "Yellow",
+            Self::Green => "Green",
+            Self::Blue => "Blue",
+            Self::Purple => "Purple",
+            Self::Gray => "Gray",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub const fn label_zh(self) -> &'static str {
+        match self {
+            Self::Red => "红色",
+            Self::Orange => "橙色",
+            Self::Yellow => "黄色",
+            Self::Green => "绿色",
+            Self::Blue => "蓝色",
+            Self::Purple => "紫色",
+            Self::Gray => "灰色",
+        }
+    }
+
+    pub const fn rgb(self) -> Color {
+        match self {
+            Self::Red => Color::rgb(255, 69, 58),
+            Self::Orange => Color::rgb(255, 159, 10),
+            Self::Yellow => Color::rgb(255, 214, 10),
+            Self::Green => Color::rgb(48, 209, 88),
+            Self::Blue => Color::rgb(10, 132, 255),
+            Self::Purple => Color::rgb(191, 90, 242),
+            Self::Gray => Color::rgb(152, 152, 157),
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "red" => Some(Self::Red),
+            "orange" => Some(Self::Orange),
+            "yellow" => Some(Self::Yellow),
+            "green" => Some(Self::Green),
+            "blue" => Some(Self::Blue),
+            "purple" => Some(Self::Purple),
+            "gray" | "grey" => Some(Self::Gray),
+            _ => None,
+        }
+    }
+}
+
+/// Smart Folder preset query filters for Finder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum FinderSmartFolder {
+    None,
+    AllTags,
+    SourceCode,
+    Images,
+    Documents,
+    Media,
+    Archives,
+}
+
+impl FinderSmartFolder {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::AllTags => "Tagged",
+            Self::SourceCode => "Source Code",
+            Self::Images => "Images",
+            Self::Documents => "Documents",
+            Self::Media => "Media",
+            Self::Archives => "Archives",
+        }
+    }
+
+    pub fn matches(self, item_name: &str, tags: &[FinderTagColor]) -> bool {
+        let low = item_name.to_ascii_lowercase();
+        match self {
+            Self::None => true,
+            Self::AllTags => !tags.is_empty(),
+            Self::SourceCode => matches!(
+                EditorLang::from_filename(&low),
+                EditorLang::Rust
+                    | EditorLang::C
+                    | EditorLang::Cpp
+                    | EditorLang::JavaScript
+                    | EditorLang::Python
+                    | EditorLang::Shell
+                    | EditorLang::Html
+            ),
+            Self::Images => wallpaper::is_image_path(&low),
+            Self::Documents => {
+                low.ends_with(".pdf")
+                    || low.ends_with(".md")
+                    || low.ends_with(".txt")
+                    || low.ends_with(".doc")
+                    || low.ends_with(".rtf")
+            }
+            Self::Media => crate::gfx::media::is_media_file(&low),
+            Self::Archives => {
+                low.ends_with(".tar")
+                    || low.ends_with(".tar.gz")
+                    || low.ends_with(".tgz")
+                    || low.ends_with(".zip")
+                    || low.ends_with(".gz")
+            }
+        }
+    }
+}
+
+/// Content classification for the frosted Sequoia Quick Look modal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuickLookKind {
+    Image,
+    Media,
+    Pdf,
+    Archive,
+    SourceCode,
+    Text,
+    Directory,
+    Binary,
+}
+
+impl QuickLookKind {
+    pub fn classify(name: &str, is_dir: bool) -> Self {
+        if is_dir {
+            return Self::Directory;
+        }
+        let low = name.to_ascii_lowercase();
+        if wallpaper::is_image_path(&low) {
+            Self::Image
+        } else if crate::gfx::media::is_media_file(&low) {
+            Self::Media
+        } else if low.ends_with(".pdf") {
+            Self::Pdf
+        } else if low.ends_with(".tar")
+            || low.ends_with(".tar.gz")
+            || low.ends_with(".tgz")
+            || low.ends_with(".zip")
+            || low.ends_with(".gz")
+        {
+            Self::Archive
+        } else {
+            match EditorLang::from_filename(&low) {
+                EditorLang::C
+                | EditorLang::Cpp
+                | EditorLang::Rust
+                | EditorLang::JavaScript
+                | EditorLang::Python
+                | EditorLang::Html
+                | EditorLang::Shell => Self::SourceCode,
+                EditorLang::Markdown | EditorLang::Config => Self::Text,
+                EditorLang::Plain if low.ends_with(".txt") || low.ends_with(".log") => Self::Text,
+                EditorLang::Plain => Self::Binary,
+            }
+        }
+    }
+
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Image => "IMAGE",
+            Self::Media => "MEDIA",
+            Self::Pdf => "PDF",
+            Self::Archive => "ARCHIVE",
+            Self::SourceCode => "CODE",
+            Self::Text => "TEXT",
+            Self::Directory => "FOLDER",
+            Self::Binary => "BINARY",
+        }
+    }
+}
+
+fn count_pdf_pages_fast(bytes: &[u8]) -> usize {
+    if bytes.len() < 8 || !bytes.starts_with(b"%PDF") {
+        return 0;
+    }
+    let needle = b"/Type /Page";
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i + needle.len() <= bytes.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            let next_b = bytes.get(i + needle.len()).copied().unwrap_or(b' ');
+            if next_b != b's' {
+                count += 1;
+            }
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    count.max(1)
+}
+
+fn scan_archive_entries_preview(bytes: &[u8], name_low: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    if name_low.ends_with(".zip") || bytes.starts_with(b"PK\x03\x04") {
+        let mut off = 0usize;
+        while off + 30 <= bytes.len() && lines.len() < 16 {
+            if &bytes[off..off + 4] != b"PK\x03\x04" {
+                break;
+            }
+            let comp_sz = u32::from_le_bytes([
+                bytes[off + 18],
+                bytes[off + 19],
+                bytes[off + 20],
+                bytes[off + 21],
+            ]) as usize;
+            let fn_len = u16::from_le_bytes([bytes[off + 26], bytes[off + 27]]) as usize;
+            let ex_len = u16::from_le_bytes([bytes[off + 28], bytes[off + 29]]) as usize;
+            let fn_start = off + 30;
+            let fn_end = fn_start.saturating_add(fn_len).min(bytes.len());
+            let entry_name = String::from_utf8_lossy(&bytes[fn_start..fn_end]);
+            lines.push(format!("{}  ({} B)", entry_name, comp_sz));
+            let next_off = fn_start.saturating_add(fn_len).saturating_add(ex_len).saturating_add(comp_sz);
+            if next_off <= off {
+                break;
+            }
+            off = next_off;
+        }
+    } else if bytes.len() >= 512 && name_low.ends_with(".tar") {
+        let mut off = 0usize;
+        while off + 512 <= bytes.len() && lines.len() < 16 {
+            let hdr = &bytes[off..off + 512];
+            if hdr.iter().all(|&b| b == 0) {
+                break;
+            }
+            let end_n = hdr[..100].iter().position(|&b| b == 0).unwrap_or(100);
+            let entry_name = String::from_utf8_lossy(&hdr[..end_n]);
+            let sz_raw = core::str::from_utf8(&hdr[124..136]).unwrap_or("").trim_matches(|c| c == '\0' || c == ' ');
+            let sz = usize::from_str_radix(sz_raw, 8).unwrap_or(0);
+            lines.push(format!("{}  ({} B)", entry_name, sz));
+            let blocks = (sz + 511) / 512;
+            off = off.saturating_add(512 + blocks * 512);
+        }
+    }
+    if lines.is_empty() {
+        lines.push(format!("Compressed archive ({} bytes)", bytes.len()));
+    }
+    lines
+}
+
+/// Modal Quick Look state triggered by `Space` or the Quick Look eye button.
+#[derive(Clone, Debug)]
+pub struct QuickLookState {
+    pub open: bool,
+    pub kind: QuickLookKind,
+    pub path: String,
+    pub title: String,
+    pub scroll: usize,
+    pub size_bytes: usize,
+    pub detail_lines: Vec<String>,
+    pub source_lang: &'static str,
+    pub page_count: usize,
+}
+
+impl QuickLookState {
+    pub fn new() -> Self {
+        Self {
+            open: false,
+            kind: QuickLookKind::Text,
+            path: String::new(),
+            title: String::new(),
+            scroll: 0,
+            size_bytes: 0,
+            detail_lines: Vec::new(),
+            source_lang: "Plain",
+            page_count: 0,
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+
+    pub fn scroll_by(&mut self, delta: isize) {
+        if delta < 0 {
+            self.scroll = self.scroll.saturating_sub((-delta) as usize);
+        } else {
+            let max_s = self.detail_lines.len().saturating_sub(1);
+            self.scroll = self.scroll.saturating_add(delta as usize).min(max_s);
+        }
+    }
+
+    /// Populates Quick Look directly from in-memory bytes (deterministic & zero-IO for selftests).
+    pub fn load_bytes(&mut self, path: &str, name: &str, is_dir: bool, bytes: &[u8]) {
+        self.path = String::from(path);
+        self.title = String::from(name);
+        self.scroll = 0;
+        self.size_bytes = bytes.len();
+        self.kind = QuickLookKind::classify(name, is_dir);
+        self.source_lang = EditorLang::from_filename(name).label();
+        self.page_count = 0;
+        self.detail_lines.clear();
+
+        let low = name.to_ascii_lowercase();
+        match self.kind {
+            QuickLookKind::Directory => {
+                self.detail_lines.push(format!("Folder: /{}", path));
+                self.detail_lines.push(String::from("Press Enter or click to inspect contents"));
+            }
+            QuickLookKind::Image => {
+                if let Ok(img) = wallpaper::decode_image(bytes) {
+                    self.detail_lines.push(format!(
+                        "{}  {}x{} px  ({} B)",
+                        img.format, img.src_width, img.src_height, bytes.len()
+                    ));
+                } else {
+                    self.detail_lines.push(format!("Image asset ({} B)", bytes.len()));
+                }
+            }
+            QuickLookKind::Media => {
+                let meta = crate::gfx::media::parse_id3_metadata(bytes);
+                if !meta.title.is_empty() {
+                    self.detail_lines.push(format!("Title: {}", meta.title));
+                }
+                if !meta.artist.is_empty() {
+                    self.detail_lines.push(format!("Artist: {}", meta.artist));
+                }
+                if !meta.album.is_empty() {
+                    self.detail_lines.push(format!("Album: {}", meta.album));
+                }
+                let kind_lbl = if low.ends_with(".mp4") || low.ends_with(".mkv") {
+                    "Video Container (H.264/MP4)"
+                } else {
+                    "Audio Stream (MP3/WAV)"
+                };
+                self.detail_lines.push(format!("Format: {}", kind_lbl));
+                self.detail_lines.push(format!("Size: {} bytes", bytes.len()));
+            }
+            QuickLookKind::Pdf => {
+                let pages = count_pdf_pages_fast(bytes);
+                self.page_count = pages;
+                self.detail_lines.push(format!("PDF Document — {} page(s)", pages));
+                self.detail_lines.push(format!("Size: {} bytes", bytes.len()));
+                self.detail_lines.push(String::from("Open in Preview for full annotation"));
+            }
+            QuickLookKind::Archive => {
+                self.detail_lines = scan_archive_entries_preview(bytes, &low);
+            }
+            QuickLookKind::SourceCode | QuickLookKind::Text => {
+                let txt = core::str::from_utf8(bytes).unwrap_or("(non-UTF-8 text)");
+                for line in txt.lines().take(128) {
+                    self.detail_lines.push(String::from(line));
+                }
+                if self.detail_lines.is_empty() {
+                    self.detail_lines.push(String::from("(empty file)"));
+                }
+            }
+            QuickLookKind::Binary => {
+                self.detail_lines.push(format!("Binary payload ({} bytes)", bytes.len()));
+                let preview_len = bytes.len().min(64);
+                let mut row = String::new();
+                for (i, &b) in bytes[..preview_len].iter().enumerate() {
+                    row.push_str(&format!("{:02X} ", b));
+                    if (i + 1) % 8 == 0 {
+                        self.detail_lines.push(row.clone());
+                        row.clear();
+                    }
+                }
+                if !row.is_empty() {
+                    self.detail_lines.push(row);
+                }
+            }
+        }
+    }
+
+    pub fn load_item(&mut self, path: &str, name: &str, is_dir: bool, size: usize) {
+        if is_dir {
+            self.load_bytes(path, name, true, &[]);
+            self.size_bytes = size;
+            return;
+        }
+        let data = fs::read(path).unwrap_or_default();
+        self.load_bytes(path, name, false, &data);
+        if data.is_empty() && size > 0 {
+            self.size_bytes = size;
+        }
+    }
+}
+
 pub struct FilesApp {
     cwd: String,
     back_stack: Vec<String>,
     fwd_stack: Vec<String>,
     all_entries: Vec<FinderItem>,
     entries: Vec<FinderItem>,
+    col_parent_entries: Vec<FinderItem>,
+    col_child_entries: Vec<FinderItem>,
     selected: Option<usize>,
     scroll: usize,
     visible_rows: core::cell::Cell<usize>,
     view_grid: bool,
+    view_mode: FinderViewMode,
     sort_col: FinderSortCol,
     sort_asc: bool,
     quick_look_open: bool,
+    quick_look: QuickLookState,
+    tags: alloc::collections::BTreeMap<String, Vec<FinderTagColor>>,
+    active_tag_filter: Option<FinderTagColor>,
+    smart_folder: FinderSmartFolder,
     clipboard_src: Option<String>,
     clipboard_cut: bool,
     renaming: bool,
@@ -6770,13 +7220,20 @@ impl FilesApp {
             fwd_stack: Vec::new(),
             all_entries: Vec::new(),
             entries: Vec::new(),
+            col_parent_entries: Vec::new(),
+            col_child_entries: Vec::new(),
             selected: None,
             scroll: 0,
             visible_rows: core::cell::Cell::new(10),
             view_grid: false,
+            view_mode: FinderViewMode::List,
             sort_col: FinderSortCol::Name,
             sort_asc: true,
             quick_look_open: false,
+            quick_look: QuickLookState::new(),
+            tags: alloc::collections::BTreeMap::new(),
+            active_tag_filter: None,
+            smart_folder: FinderSmartFolder::None,
             clipboard_src: None,
             clipboard_cut: false,
             renaming: false,
@@ -6978,6 +7435,7 @@ impl FilesApp {
             self.sort_asc = true;
         }
         self.apply_filter();
+        self.update_miller_columns();
     }
 
     fn start_rename_selected(&mut self) -> bool {
@@ -7545,6 +8003,188 @@ impl FilesApp {
         &self.cwd
     }
 
+    #[allow(dead_code)]
+    pub fn view_mode(&self) -> FinderViewMode {
+        if self.view_mode == FinderViewMode::Columns {
+            FinderViewMode::Columns
+        } else if self.view_grid {
+            FinderViewMode::Grid
+        } else {
+            FinderViewMode::List
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn set_view_mode(&mut self, mode: FinderViewMode) {
+        self.view_mode = mode;
+        self.view_grid = mode == FinderViewMode::Grid;
+        if mode == FinderViewMode::Columns {
+            self.update_miller_columns();
+        }
+        self.status = format!("{} view", mode.label());
+    }
+
+    /// Toggles one of the 7 macOS Finder tag colors on `path`. Returns `true` if now assigned.
+    #[allow(dead_code)]
+    pub fn toggle_tag(&mut self, path: &str, tag: FinderTagColor) -> bool {
+        let list = self.tags.entry(String::from(path)).or_default();
+        let added = if let Some(pos) = list.iter().position(|&t| t == tag) {
+            list.remove(pos);
+            false
+        } else {
+            list.push(tag);
+            true
+        };
+        if list.is_empty() {
+            self.tags.remove(path);
+        }
+        if self.active_tag_filter.is_some() || self.smart_folder == FinderSmartFolder::AllTags {
+            self.apply_filter();
+        }
+        added
+    }
+
+    #[allow(dead_code)]
+    pub fn item_tags(&self, path: &str) -> &[FinderTagColor] {
+        self.tags.get(path).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    #[allow(dead_code)]
+    pub fn set_tag_filter(&mut self, tag: Option<FinderTagColor>) {
+        self.active_tag_filter = tag;
+        self.apply_filter();
+        self.status = match tag {
+            Some(t) => format!("Tag: {}", t.label()),
+            None => String::from("All items"),
+        };
+    }
+
+    #[allow(dead_code)]
+    pub fn set_smart_folder(&mut self, folder: FinderSmartFolder) {
+        self.smart_folder = folder;
+        self.apply_filter();
+        self.status = match folder {
+            FinderSmartFolder::None => String::from("Ready"),
+            f => format!("Smart: {}", f.label()),
+        };
+    }
+
+    #[allow(dead_code)]
+    pub fn quick_look_state(&self) -> &QuickLookState {
+        &self.quick_look
+    }
+
+    #[allow(dead_code)]
+    pub fn open_quick_look_selected(&mut self) -> bool {
+        let Some(item) = self.selected.and_then(|i| self.entries.get(i)).cloned() else {
+            return false;
+        };
+        self.quick_look.load_item(&item.full_path, &item.name, item.is_dir, item.size);
+        self.quick_look.open = true;
+        self.quick_look_open = true;
+        self.update_thumb_cache();
+        self.status = String::from("Quick Look Open");
+        true
+    }
+
+    #[allow(dead_code)]
+    pub fn close_quick_look(&mut self) {
+        self.quick_look.close();
+        self.quick_look_open = false;
+        self.status = String::from("Quick Look Closed");
+    }
+
+    /// Returns `(parent_count, current_count, child_count)` for the 3-pane Miller Column view.
+    #[allow(dead_code)]
+    pub fn miller_columns_snapshot(&self) -> (usize, usize, usize) {
+        (
+            self.col_parent_entries.len(),
+            self.entries.len(),
+            self.col_child_entries.len(),
+        )
+    }
+
+    fn list_dir_items_simple(dir: &str) -> Vec<FinderItem> {
+        let mut out = Vec::new();
+        let prefix = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", dir)
+        };
+        if dir.is_empty() {
+            out.push(FinderItem {
+                name: String::from("disk"),
+                full_path: String::from("disk"),
+                is_disk: true,
+                is_dir: true,
+                is_app: false,
+                is_img: false,
+                is_lnk: false,
+                size: 0,
+            });
+        }
+        for d in fs::list_dirs() {
+            if let Some(rest) = d.strip_prefix(&prefix) {
+                if !rest.is_empty() && !rest.contains('/') && !(dir.is_empty() && rest == ".Trash") {
+                    out.push(FinderItem {
+                        name: String::from(rest),
+                        full_path: d.clone(),
+                        is_disk: false,
+                        is_dir: true,
+                        is_app: rest.ends_with(".app"),
+                        is_img: false,
+                        is_lnk: false,
+                        size: 0,
+                    });
+                }
+            }
+        }
+        for entry in fs::list() {
+            if let Some(rest) = entry.name.strip_prefix(&prefix) {
+                if !rest.contains('/') && !(dir.is_empty() && rest.starts_with(".Trash")) {
+                    let item_name = String::from(rest);
+                    let is_img = wallpaper::is_image_path(rest);
+                    let is_lnk = rest.ends_with(".lnk");
+                    out.push(FinderItem {
+                        name: item_name,
+                        full_path: entry.name,
+                        is_disk: false,
+                        is_dir: false,
+                        is_app: false,
+                        is_img,
+                        is_lnk,
+                        size: entry.size,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())));
+        out
+    }
+
+    fn update_miller_columns(&mut self) {
+        if self.cwd.is_empty() {
+            self.col_parent_entries.clear();
+        } else {
+            let parent = self
+                .cwd
+                .rsplit_once('/')
+                .map(|(p, _)| p)
+                .unwrap_or("");
+            self.col_parent_entries = Self::list_dir_items_simple(parent);
+        }
+        self.update_miller_child_preview();
+    }
+
+    fn update_miller_child_preview(&mut self) {
+        self.col_child_entries.clear();
+        if let Some(sel) = self.selected.and_then(|i| self.entries.get(i)) {
+            if sel.is_dir && !sel.is_app {
+                self.col_child_entries = Self::list_dir_items_simple(&sel.full_path);
+            }
+        }
+    }
+
     pub fn navigate_to(&mut self, dir: &str) {
         let clean = String::from(dir.trim().trim_matches('/'));
         self.navigate_push(clean);
@@ -7669,17 +8309,29 @@ impl FilesApp {
     }
 
     fn apply_filter(&mut self) {
-        if self.filter_buf.is_empty() {
-            self.entries = self.all_entries.clone();
-        } else {
-            let q = self.filter_buf.to_ascii_lowercase();
-            self.entries = self
-                .all_entries
-                .iter()
-                .filter(|item| item.name.to_ascii_lowercase().contains(&q))
-                .cloned()
-                .collect();
-        }
+        let q = self.filter_buf.to_ascii_lowercase();
+        let tag_filter = self.active_tag_filter;
+        let smart = self.smart_folder;
+        self.entries = self
+            .all_entries
+            .iter()
+            .filter(|item| {
+                if !q.is_empty() && !item.name.to_ascii_lowercase().contains(&q) {
+                    return false;
+                }
+                let item_tags = self.tags.get(&item.full_path).map(|v| v.as_slice()).unwrap_or(&[]);
+                if let Some(req_tag) = tag_filter {
+                    if !item_tags.contains(&req_tag) {
+                        return false;
+                    }
+                }
+                if !smart.matches(&item.name, item_tags) {
+                    return false;
+                }
+                true
+            })
+            .cloned()
+            .collect();
         let sort_col = self.sort_col;
         let sort_asc = self.sort_asc;
         self.entries.sort_by(|a, b| {
@@ -7721,6 +8373,7 @@ impl FilesApp {
             self.ensure_selected_visible();
         }
         self.update_thumb_cache();
+        self.update_miller_child_preview();
     }
 
     pub fn refresh(&mut self) {
@@ -7907,6 +8560,7 @@ impl FilesApp {
         }
 
         self.apply_filter();
+        self.update_miller_columns();
     }
 
     pub fn insert_text(&mut self, text: &str) -> bool {
@@ -8059,12 +8713,13 @@ impl FilesApp {
                 (true, None)
             }
             KeyEvent::Char(b' ') => {
-                self.quick_look_open = !self.quick_look_open;
-                self.status = String::from(if self.quick_look_open {
-                    "Quick Look Open"
-                } else {
-                    "Quick Look Closed"
-                });
+                if self.quick_look_open {
+                    self.close_quick_look();
+                } else if !self.open_quick_look_selected() {
+                    self.quick_look_open = true;
+                    self.quick_look.open = true;
+                    self.status = String::from("Quick Look Open");
+                }
                 (true, None)
             }
             KeyEvent::Ctrl(b'c') => {
@@ -8101,11 +8756,45 @@ impl FilesApp {
                 (true, None)
             }
             KeyEvent::Escape if self.quick_look_open => {
-                self.quick_look_open = false;
-                self.status = String::from("Quick Look Closed");
+                self.close_quick_look();
+                (true, None)
+            }
+            KeyEvent::Left if self.view_mode() == FinderViewMode::Columns && !self.quick_look.open => {
+                if !self.cwd.is_empty() {
+                    let parent = self
+                        .cwd
+                        .rsplit_once('/')
+                        .map(|(p, _)| String::from(p))
+                        .unwrap_or_default();
+                    self.navigate_push(parent);
+                    self.status = String::from("Column Parent");
+                    return (true, None);
+                }
+                (false, None)
+            }
+            KeyEvent::Right if self.view_mode() == FinderViewMode::Columns && !self.quick_look.open => {
+                if let Some(item) = self.selected.and_then(|i| self.entries.get(i)).cloned() {
+                    if item.is_dir && !item.is_app {
+                        self.navigate_push(item.full_path);
+                        self.status = String::from("Column Child");
+                        return (true, None);
+                    }
+                }
+                (false, None)
+            }
+            KeyEvent::PageUp if self.quick_look.open => {
+                self.quick_look.scroll_by(-8);
+                (true, None)
+            }
+            KeyEvent::PageDown if self.quick_look.open => {
+                self.quick_look.scroll_by(8);
                 (true, None)
             }
             KeyEvent::Up => {
+                if self.quick_look.open {
+                    self.quick_look.scroll_by(-1);
+                    return (true, None);
+                }
                 if self.entries.is_empty() {
                     return (false, None);
                 }
@@ -8116,10 +8805,15 @@ impl FilesApp {
                 self.selected = Some(next);
                 self.ensure_selected_visible();
                 self.update_thumb_cache();
+                self.update_miller_child_preview();
                 self.status = self.entries[next].name.clone();
                 (true, None)
             }
             KeyEvent::Down => {
+                if self.quick_look.open {
+                    self.quick_look.scroll_by(1);
+                    return (true, None);
+                }
                 if self.entries.is_empty() {
                     return (false, None);
                 }
@@ -8131,6 +8825,7 @@ impl FilesApp {
                 self.selected = Some(next);
                 self.ensure_selected_visible();
                 self.update_thumb_cache();
+                self.update_miller_child_preview();
                 self.status = self.entries[next].name.clone();
                 (true, None)
             }
@@ -8230,17 +8925,22 @@ impl FilesApp {
             if mx >= ox + 296 && mx < ox + 340 {
                 return (self.trash_selected(), None);
             }
-            // [Grid/List], [Info], [Sort]
+            // [Grid/Cols/List], [Info], [Sort]
             let view_x = ox + cw.saturating_sub(50);
             if mx >= view_x && mx < view_x + 44 {
-                self.view_grid = !self.view_grid;
-                self.status = String::from(if self.view_grid { "Grid view" } else { "List view" });
+                let next_mode = self.view_mode().next();
+                self.set_view_mode(next_mode);
                 return (true, None);
             }
             let info_x = view_x.saturating_sub(42);
             if cw >= 420 && mx >= info_x && mx < info_x + 38 {
-                self.quick_look_open = !self.quick_look_open;
-                self.status = String::from(if self.quick_look_open { "Quick Look Open" } else { "Quick Look Closed" });
+                if self.quick_look_open {
+                    self.close_quick_look();
+                } else if !self.open_quick_look_selected() {
+                    self.quick_look_open = true;
+                    self.quick_look.open = true;
+                    self.status = String::from("Quick Look Open");
+                }
                 return (true, None);
             }
             let sort_x = info_x.saturating_sub(44);
@@ -8291,11 +8991,27 @@ impl FilesApp {
             return (false, None);
         }
 
-        // Left Sidebar hit test (Favorites + Locations, including dynamic /opt/gcc & /ext4)
+        // Left Sidebar hit test (Favorites + Locations + 7-Color Finder Tags strip)
         let sb_top = oy + TOOLBAR_H + 1;
         if mx >= ox && mx < ox + FINDER_SIDEBAR_W && my >= sb_top && my < status_y {
+            let tag_bar_y = status_y.saturating_sub(24);
+            if my >= tag_bar_y && my < status_y && status_y.saturating_sub(sb_top) >= 240 {
+                let rel_x = mx.saturating_sub(ox + 8);
+                let ti = rel_x / 14;
+                if ti < FinderTagColor::ALL.len() {
+                    let chosen = FinderTagColor::ALL[ti];
+                    if self.active_tag_filter == Some(chosen) {
+                        self.set_tag_filter(None);
+                    } else {
+                        self.set_tag_filter(Some(chosen));
+                    }
+                    return (true, None);
+                }
+            }
             let (_, rows) = Self::sidebar_rows(sb_top, status_y);
             if let Some(hit) = rows.iter().find(|r| my >= r.y && my < r.y + FINDER_SIDEBAR_ROW_H) {
+                self.active_tag_filter = None;
+                self.smart_folder = FinderSmartFolder::None;
                 self.navigate_push(String::from(hit.item.target));
                 self.status = String::from(hit.item.label);
                 return (true, None);
@@ -8330,16 +9046,71 @@ impl FilesApp {
             }
         }
 
+        // Frosted Quick Look modal close hit test when open
+        if self.quick_look.open {
+            let (qlx, qly, qlw, qlh) = Self::quick_look_modal_rect(ox, oy, cw, ch);
+            if mx >= qlx + qlw.saturating_sub(28) && mx < qlx + qlw - 6 && my >= qly + 6 && my < qly + 24 {
+                self.close_quick_look();
+                return (true, None);
+            }
+            if mx < qlx || mx >= qlx + qlw || my < qly || my >= qly + qlh {
+                self.close_quick_look();
+                return (true, None);
+            }
+            return (true, None);
+        }
+
         // Quick Look right inspector [X] close button hit test
         let area_w = self.list_area_width(ew);
         if self.quick_look_open && ew >= 320 {
             let ql_x = ex + area_w + 6;
             let ql_w = ew.saturating_sub(area_w + 6);
             if mx >= ql_x + ql_w.saturating_sub(24) && mx < ql_x + ql_w - 4 && my >= ey + 4 && my < ey + 20 {
-                self.quick_look_open = false;
-                self.status = String::from("Quick Look Closed");
+                self.close_quick_look();
                 return (true, None);
             }
+        }
+
+        // 3-Pane Miller Column view hit test
+        if self.view_mode() == FinderViewMode::Columns && mx >= ex && mx < ex + area_w && my >= ey && my < ey + eh {
+            let pane_w = (area_w.saturating_sub(2)) / 3;
+            let row_h = 18usize;
+            let rows_y = ey + 20;
+            if my >= rows_y && pane_w >= 48 {
+                let row = (my - rows_y) / row_h;
+                if mx < ex + pane_w {
+                    if let Some(p_item) = self.col_parent_entries.get(row).cloned() {
+                        if p_item.is_dir && !p_item.is_app {
+                            self.navigate_push(p_item.full_path);
+                            return (true, None);
+                        }
+                    }
+                } else if mx < ex + pane_w * 2 + 1 {
+                    let idx = self.scroll + row;
+                    if idx < self.entries.len() {
+                        let now = pit::ticks();
+                        let is_dbl = self
+                            .last_click
+                            .map_or(false, |(pi, pt)| pi == idx && now.wrapping_sub(pt) <= 50);
+                        self.selected = Some(idx);
+                        self.update_thumb_cache();
+                        self.update_miller_child_preview();
+                        if is_dbl {
+                            self.last_click = None;
+                            return self.open_selected();
+                        }
+                        self.last_click = Some((idx, now));
+                        self.status = self.entries[idx].name.clone();
+                        return (true, None);
+                    }
+                } else if let Some(c_item) = self.col_child_entries.get(row).cloned() {
+                    if c_item.is_dir && !c_item.is_app {
+                        self.navigate_push(c_item.full_path);
+                        return (true, None);
+                    }
+                }
+            }
+            return (true, None);
         }
 
         // List View Sortable Column Headers (`Name` / `Type` / `Size`)
@@ -8547,7 +9318,11 @@ impl FilesApp {
                 by,
                 44,
                 18,
-                if self.view_grid { i18n::tr("List", "列表") } else { i18n::tr("Grid", "网格") },
+                if i18n::is_zh() {
+                    self.view_mode().next().label_zh()
+                } else {
+                    self.view_mode().next().label()
+                },
                 pal.accent,
             );
         }
@@ -8662,6 +9437,27 @@ impl FilesApp {
                 fg,
                 pill_w.saturating_sub(27),
             );
+        }
+
+        // 7-Color macOS Finder Tags Filter Dot Strip at bottom of sidebar
+        if status_y.saturating_sub(sb_y) >= 240 {
+            let tag_y = status_y.saturating_sub(18);
+            fb.fill_rect_alpha(
+                ox + 8,
+                tag_y.saturating_sub(6),
+                FINDER_SIDEBAR_W.saturating_sub(16),
+                1,
+                if is_light { pal.win_border } else { color::WHITE },
+                if is_light { 110 } else { 24 },
+            );
+            for (ti, &tag) in FinderTagColor::ALL.iter().enumerate() {
+                let dx = ox + 12 + ti * 14;
+                let active_t = self.active_tag_filter == Some(tag);
+                if active_t {
+                    fb.draw_circle_aa((dx as isize) * 2, (tag_y as isize + 4) * 2, 11, color::WHITE);
+                }
+                fb.draw_circle_aa((dx as isize) * 2, (tag_y as isize + 4) * 2, 8, tag.rgb());
+            }
         }
 
         // Interactive Sequoia Path Breadcrumb Bar with Rounded Path Pills
@@ -8795,7 +9591,9 @@ impl FilesApp {
         fb.draw_rounded_rect_outline(ex, ey, area_w, eh, 6, pal.win_border);
 
         let list_w = area_w.saturating_sub(10);
-        if !self.view_grid && area_w >= 80 && eh >= FINDER_COL_HDR_H + 10 {
+        if self.view_mode() == FinderViewMode::Columns {
+            self.render_miller_columns(fb, ex, ey, area_w, eh, pal, is_light);
+        } else if !self.view_grid && area_w >= 80 && eh >= FINDER_COL_HDR_H + 10 {
             let hdr_bg = if is_light {
                 Color::rgb(240, 243, 249)
             } else {
@@ -8856,7 +9654,9 @@ impl FilesApp {
             }
         }
 
-        if self.entries.is_empty() {
+        if self.view_mode() == FinderViewMode::Columns {
+            // Already rendered by render_miller_columns above
+        } else if self.entries.is_empty() {
             let empty_msg = if !self.filter_buf.is_empty() {
                 i18n::tr("No matching items", "无匹配项")
             } else {
@@ -9032,6 +9832,15 @@ impl FilesApp {
                     size_x.saturating_sub(ex + 58)
                 };
                 ttf::draw_str(fb, ex + 54, ry + 3, &item.name, 11, name_fg, name_limit);
+                if let Some(item_tags) = self.tags.get(&item.full_path) {
+                    let dot_base = type_x.saturating_sub(12);
+                    for (ti, &tcol) in item_tags.iter().take(3).enumerate() {
+                        let dx = dot_base.saturating_sub(ti * 9);
+                        if dx > ex + 58 {
+                            fb.draw_circle_aa((dx as isize) * 2, ((ry + 9) * 2) as isize, 6, tcol.rgb());
+                        }
+                    }
+                }
                 if list_w >= 160 {
                     ttf::draw_str(
                         fb,
@@ -9356,6 +10165,224 @@ impl FilesApp {
                 pal.text_muted,
                 st_w,
             );
+        }
+
+        // Frosted Sequoia Quick Look Modal Overlay (drawn only when explicitly opened)
+        if self.quick_look.open {
+            self.render_quick_look_modal(fb, ox, oy, cw, ch, pal, is_light);
+        }
+    }
+
+    fn quick_look_modal_rect(ox: usize, oy: usize, cw: usize, ch: usize) -> (usize, usize, usize, usize) {
+        let mw = cw.saturating_sub(48).clamp(240, 480);
+        let mh = ch.saturating_sub(48).clamp(160, 320);
+        let mx = ox + cw.saturating_sub(mw) / 2;
+        let my = oy + ch.saturating_sub(mh) / 2;
+        (mx, my, mw, mh)
+    }
+
+    fn render_miller_columns(
+        &self,
+        fb: &mut Framebuffer,
+        ex: usize,
+        ey: usize,
+        area_w: usize,
+        eh: usize,
+        pal: ThemePalette,
+        is_light: bool,
+    ) {
+        if area_w < 120 || eh < 40 {
+            return;
+        }
+        let pane_w = (area_w.saturating_sub(2)) / 3;
+        let p0_x = ex;
+        let p1_x = ex + pane_w + 1;
+        let p2_x = p1_x + pane_w + 1;
+        let p2_w = ex.saturating_add(area_w).saturating_sub(p2_x);
+        let hdr_h = 18usize;
+        let hdr_bg = if is_light {
+            Color::rgb(240, 243, 249)
+        } else {
+            Color::rgb(26, 31, 43)
+        };
+        let row_h = 18usize;
+        let rows_y = ey + hdr_h + 2;
+        let max_rows = eh.saturating_sub(hdr_h + 6) / row_h;
+
+        // Vertical column dividers & headers
+        fb.fill_rect(ex + 1, ey + 1, area_w.saturating_sub(2), hdr_h - 1, hdr_bg);
+        fb.draw_hline(ex + 1, ey + hdr_h, area_w.saturating_sub(2), pal.win_border);
+        fb.draw_vline(p1_x.saturating_sub(1), ey, eh, pal.win_border);
+        fb.draw_vline(p2_x.saturating_sub(1), ey, eh, pal.win_border);
+
+        ttf::draw_str(fb, p0_x + 6, ey + 3, i18n::tr("Parent", "上级"), 10, pal.text_muted, pane_w.saturating_sub(12));
+        ttf::draw_str(fb, p1_x + 6, ey + 3, i18n::tr("Current", "当前"), 10, pal.accent_bright, pane_w.saturating_sub(12));
+        ttf::draw_str(fb, p2_x + 6, ey + 3, i18n::tr("Preview", "预览"), 10, pal.text_muted, p2_w.saturating_sub(12));
+
+        // Pane 0: Parent directory
+        for (r, item) in self.col_parent_entries.iter().take(max_rows).enumerate() {
+            let ry = rows_y + r * row_h;
+            let is_cur = !self.cwd.is_empty() && self.cwd == item.full_path;
+            if is_cur {
+                fb.fill_rounded_rect(p0_x + 3, ry, pane_w.saturating_sub(6), row_h - 1, 4, pal.surface_alt);
+            }
+            let fg = if is_cur { pal.accent_bright } else { pal.text_primary };
+            ttf::draw_str(fb, p0_x + 8, ry + 3, &item.name, 10, fg, pane_w.saturating_sub(22));
+            if item.is_dir {
+                fb.draw_str(p0_x + pane_w.saturating_sub(12), ry + 5, ">", pal.text_muted, None);
+            }
+        }
+
+        // Pane 1: Current directory (with 7-color tag dots & folder chevrons)
+        for (r, item) in self.entries.iter().skip(self.scroll).take(max_rows).enumerate() {
+            let idx = self.scroll + r;
+            let ry = rows_y + r * row_h;
+            let is_sel = self.selected == Some(idx);
+            if is_sel {
+                fb.fill_rounded_rect(p1_x + 3, ry, pane_w.saturating_sub(6), row_h - 1, 4, pal.accent);
+            }
+            let fg = if is_sel { color::WHITE } else { pal.text_primary };
+            ttf::draw_str(fb, p1_x + 8, ry + 3, &item.name, 10, fg, pane_w.saturating_sub(34));
+            if let Some(item_tags) = self.tags.get(&item.full_path) {
+                for (ti, &tc) in item_tags.iter().take(2).enumerate() {
+                    let dx = p1_x + pane_w.saturating_sub(18 + ti * 8);
+                    fb.draw_circle_aa((dx as isize) * 2, ((ry + 9) * 2) as isize, 5, tc.rgb());
+                }
+            }
+            if item.is_dir {
+                fb.draw_str(p1_x + pane_w.saturating_sub(12), ry + 5, ">", fg, None);
+            }
+        }
+
+        // Pane 2: Child folder listing or quick metadata card
+        if !self.col_child_entries.is_empty() {
+            for (r, item) in self.col_child_entries.iter().take(max_rows).enumerate() {
+                let ry = rows_y + r * row_h;
+                ttf::draw_str(fb, p2_x + 8, ry + 3, &item.name, 10, pal.text_primary, p2_w.saturating_sub(16));
+            }
+        } else if let Some(sel) = self.selected.and_then(|i| self.entries.get(i)) {
+            let mut py = rows_y + 6;
+            icons::draw_finder_item_icon_for_name(
+                fb,
+                p2_x + p2_w.saturating_sub(26) / 2,
+                py,
+                &sel.name,
+                sel.is_app,
+                sel.is_img,
+                sel.is_lnk,
+                sel.is_dir,
+                sel.is_disk,
+            );
+            py += 34;
+            draw_ttf_centered(fb, p2_x + 4, py, p2_w.saturating_sub(8), 14, &sel.name, 11, pal.text_primary);
+            py += 18;
+            let meta = format!("{} | {} B", Self::item_type_label(sel), sel.size);
+            draw_ttf_centered(fb, p2_x + 4, py, p2_w.saturating_sub(8), 12, &meta, 10, pal.text_muted);
+        }
+    }
+
+    fn render_quick_look_modal(
+        &self,
+        fb: &mut Framebuffer,
+        ox: usize,
+        oy: usize,
+        cw: usize,
+        ch: usize,
+        pal: ThemePalette,
+        is_light: bool,
+    ) {
+        let (mx, my, mw, mh) = Self::quick_look_modal_rect(ox, oy, cw, ch);
+        fb.draw_soft_shadow(mx, my, mw, mh, 12, 18, 8, 128);
+        let glass_tint = if is_light {
+            Color::rgb(248, 250, 255)
+        } else {
+            Color::rgb(26, 30, 44)
+        };
+        fb.draw_glass_panel(
+            mx,
+            my,
+            mw,
+            mh,
+            12,
+            glass_tint,
+            if is_light { 242 } else { 232 },
+            color::WHITE,
+            if is_light { 160 } else { 52 },
+            true,
+        );
+
+        // Header bar with badge & close button
+        let title_str = if self.quick_look.title.is_empty() {
+            "Quick Look"
+        } else {
+            self.quick_look.title.as_str()
+        };
+        ttf::draw_str(fb, mx + 12, my + 9, title_str, 12, pal.text_primary, mw.saturating_sub(110));
+        fb.fill_rounded_rect(mx + mw.saturating_sub(86), my + 7, 52, 16, 8, pal.accent);
+        draw_ttf_centered(fb, mx + mw.saturating_sub(86), my + 7, 52, 16, self.quick_look.kind.badge(), 9, color::WHITE);
+        draw_button(fb, mx + mw.saturating_sub(28), my + 6, 20, 18, "X", Color::rgb(255, 69, 58));
+        fb.draw_hline(mx + 1, my + 30, mw.saturating_sub(2), pal.win_border);
+
+        // Content body
+        let bx = mx + 12;
+        let by = my + 38;
+        let bw = mw.saturating_sub(24);
+        let bh = mh.saturating_sub(48);
+
+        if self.quick_look.kind == QuickLookKind::Image {
+            if let Some((ref cpath, ref img)) = self.thumb_cache {
+                if cpath == &self.quick_look.path {
+                    let tw = bw.min(220);
+                    let th = bh.saturating_sub(26).min(140);
+                    fb.blit_rgb_thumbnail(bx, by, tw, th, img.width, img.height, &img.pixels);
+                    fb.draw_rect_outline(bx, by, tw, th, 1, pal.win_border);
+                }
+            }
+            if let Some(meta) = self.quick_look.detail_lines.first() {
+                ttf::draw_str(fb, bx, by + bh.saturating_sub(16), meta, 11, pal.text_muted, bw);
+            }
+        } else if matches!(self.quick_look.kind, QuickLookKind::SourceCode | QuickLookKind::Text) {
+            let lang = EditorLang::from_filename(&self.quick_look.title);
+            let line_h = 13usize;
+            let max_vis = (bh / line_h).max(1);
+            for (slot, line) in self
+                .quick_look
+                .detail_lines
+                .iter()
+                .skip(self.quick_look.scroll)
+                .take(max_vis)
+                .enumerate()
+            {
+                let ly = by + slot * line_h;
+                let lno = format!("{:>3}", self.quick_look.scroll + slot + 1);
+                fb.draw_str(bx, ly + 2, &lno, pal.text_muted, None);
+                let toks = classify_syntax_line(line, lang);
+                let mut cx = bx + 32;
+                let limit = bx + bw;
+                for (bi, ch_val) in line.char_indices() {
+                    if cx + 8 > limit {
+                        break;
+                    }
+                    let tk = toks.get(bi).copied().unwrap_or(SyntaxTokenKind::Normal);
+                    let fg = syntax_color(tk, pal, is_light);
+                    fb.draw_char(cx, ly + 2, ch_val, fg, None);
+                    cx += font::char_width(ch_val);
+                }
+            }
+        } else {
+            let line_h = 16usize;
+            let max_vis = (bh / line_h).max(1);
+            for (slot, line) in self
+                .quick_look
+                .detail_lines
+                .iter()
+                .skip(self.quick_look.scroll)
+                .take(max_vis)
+                .enumerate()
+            {
+                let ly = by + slot * line_h;
+                ttf::draw_str(fb, bx, ly, line, 11, pal.text_primary, bw);
+            }
         }
     }
 }
@@ -14228,7 +15255,7 @@ impl SettingsApp {
                 ox + 14,
                 oy + ch.saturating_sub(22),
                 SETTINGS_SIDEBAR_W.saturating_sub(20),
-                "WMOS v91.0.0",
+                "WMOS v92.0.0",
                 pal.text_muted,
                 None,
             );
@@ -15188,7 +16215,7 @@ impl SettingsApp {
                     fb.fill_rounded_rect(px, about_y, pw, 66, 8, card_bg);
                     fb.draw_rounded_rect_outline(px, about_y, pw, 66, 8, pal.win_border);
                     let l1 = format!(
-                        "WMOS v91.0.0 Unified OS | {}x{} ({})",
+                        "WMOS v92.0.0 Unified OS | {}x{} ({})",
                         fb.width(),
                         fb.height(),
                         fb.resolution_tier()
@@ -15703,7 +16730,7 @@ impl SettingsApp {
     }
 }
 
-/// Aggregated v91.0.0 Apple Sequoia Core Productivity Suite Pro self-test.
+/// Aggregated v92.0.0 Apple Sequoia Core Productivity Suite Pro self-test.
 /// Verifies CalculatorApp (fixed-point decimal, unary %, Sci sqrt, Prog hex, History tape),
 /// NotepadApp (Find & Replace + Markdown checklist toggle + Smart Enter),
 /// FilesApp (Name/Size/Type sorting + Quick Look toggle),
@@ -15883,7 +16910,7 @@ pub fn productivity_apps_v69_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v91.0.0 System Default Text Editor Pro (`NotepadApp`).
+/// Built-in verification for WMOS v92.0.0 System Default Text Editor Pro (`NotepadApp`).
 #[allow(dead_code)]
 pub fn text_editor_v70_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -16214,7 +17241,7 @@ pub fn text_editor_v70_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v91.0.0 Settings Gallery Pro, Display Toggles & App Focus UX Polish.
+/// Built-in verification for WMOS v92.0.0 Settings Gallery Pro, Display Toggles & App Focus UX Polish.
 #[allow(dead_code)]
 pub fn apps_v73_selftest() -> bool {
     use crate::boot_info::FramebufferInfo;
@@ -16492,7 +17519,7 @@ pub fn apps_v73_selftest() -> bool {
     true
 }
 
-/// Built-in verification for WMOS v91.0.0 Suite SDF Icons, Finder PDF/Archive/AirDrop/Print
+/// Built-in verification for WMOS v92.0.0 Suite SDF Icons, Finder PDF/Archive/AirDrop/Print
 /// integration, Settings Pro panels (Audio Mixer, Disk Utility, Time Machine, Hot Corners,
 /// live Auth accounts), and dynamic per-app macOS Menu Bar metadata.
 #[allow(dead_code)]
@@ -16801,7 +17828,7 @@ pub fn apps_integration_v74_selftest() -> bool {
     true
 }
 
-/// Deterministic self-test for WMOS v91.0.0 Native C/C++20 Code Studio:
+/// Deterministic self-test for WMOS v92.0.0 Native C/C++20 Code Studio:
 /// verifies `.cpp`/`.cc`/`.cxx`/`.hpp`/`.hh`/`.hxx`/`.C`/`.c` language detection,
 /// C++20 syntax token classification, `parse_gcc_diagnostic_line` error/warning/reject cases,
 /// `CodeBuildConsole` state transitions, cursor error jump, and Light/Dark offscreen rendering.
@@ -17018,7 +18045,7 @@ pub fn code_studio_v89_selftest() -> bool {
     true
 }
 
-/// Deterministic self-test for WMOS v91.0.0 macOS Sequoia Finder sidebar SF Symbols & breadcrumb
+/// Deterministic self-test for WMOS v92.0.0 macOS Sequoia Finder sidebar SF Symbols & breadcrumb
 /// path pills, System Settings `20x20` colored rounded-square SF Symbol badges across Light & Dark
 /// themes, live v91 toolchain/storage cards, and Disk Utility rendering via `apple_utils`.
 #[allow(dead_code)]
@@ -17250,6 +18277,939 @@ pub fn apps_sequoia_ui_v91_selftest() -> bool {
 
     crate::serial_println!(
         "[wmos] apps_sequoia_ui_v91 selftest ok finder_sf=ok settings_badges=ok disk_util=ok"
+    );
+    true
+}
+
+// ============================================================================
+// WMOS v92.0.0: Xcode / Code Studio Pro 4-Zone IDE
+// ============================================================================
+
+/// Structured diagnostic emitted by GCC/G++/rustc build output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdeDiagnostic {
+    pub file: String,
+    pub line: usize,
+    pub col: usize,
+    pub is_error: bool,
+    pub message: String,
+}
+
+/// Parses `file:line:col: error/warning: message` lines using `parse_gcc_diagnostic_line`.
+pub fn parse_ide_diagnostics(lines: &[String]) -> Vec<IdeDiagnostic> {
+    let mut out = Vec::new();
+    for raw in lines {
+        if let Some((line, col, is_error)) = parse_gcc_diagnostic_line(raw) {
+            let trimmed = raw.trim();
+            let file = trimmed
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .trim();
+            let msg = if let Some((_, after)) = trimmed.split_once(": fatal error:") {
+                after.trim()
+            } else if let Some((_, after)) = trimmed.split_once(": error:") {
+                after.trim()
+            } else if let Some((_, after)) = trimmed.split_once(": warning:") {
+                after.trim()
+            } else {
+                trimmed
+            };
+            out.push(IdeDiagnostic {
+                file: String::from(file),
+                line,
+                col,
+                is_error,
+                message: String::from(msg),
+            });
+        }
+    }
+    out
+}
+
+/// Bottom console view selector for `CodeStudioPro`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdeConsoleTab {
+    Diagnostics,
+    Output,
+    Debug,
+}
+
+/// Node displayed in the left project tree (`/opt/gcc/examples`, `/Users/wmos`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdeTreeNode {
+    pub path: String,
+    pub label: String,
+    pub is_dir: bool,
+    pub depth: u8,
+}
+
+/// Editor tab inside the center multi-tab pane of `CodeStudioPro`.
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct IdeTab {
+    pub path: String,
+    pub title: String,
+    pub content: String,
+    pub cursor_line: usize,
+    pub cursor_col: usize,
+    pub scroll_line: usize,
+    pub breakpoints: Vec<usize>,
+    pub dirty: bool,
+}
+
+impl IdeTab {
+    fn lang(&self) -> EditorLang {
+        EditorLang::from_filename(&self.path)
+    }
+
+    pub fn has_breakpoint(&self, line_1based: usize) -> bool {
+        self.breakpoints.contains(&line_1based)
+    }
+
+    pub fn toggle_breakpoint(&mut self, line_1based: usize) -> bool {
+        if line_1based == 0 {
+            return false;
+        }
+        if let Some(pos) = self.breakpoints.iter().position(|&b| b == line_1based) {
+            self.breakpoints.remove(pos);
+            false
+        } else {
+            self.breakpoints.push(line_1based);
+            self.breakpoints.sort_unstable();
+            true
+        }
+    }
+}
+
+/// Register watch entry displayed in the Debug console sub-pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdeRegisterEntry {
+    pub name: &'static str,
+    pub value: u64,
+}
+
+/// Stack frame entry displayed in the Debug console sub-pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdeStackFrame {
+    pub index: usize,
+    pub symbol: String,
+    pub file: String,
+    pub line: usize,
+}
+
+struct CodeStudioLayout {
+    tree_x: usize,
+    tree_w: usize,
+    ed_x: usize,
+    ed_w: usize,
+    preview_x: usize,
+    preview_w: usize,
+    body_y: usize,
+    body_h: usize,
+    tab_y: usize,
+    tab_h: usize,
+    gutter_w: usize,
+    con_y: usize,
+    con_h: usize,
+    con_hdr_h: usize,
+}
+
+/// 4-Zone Xcode / Code Studio Pro IDE:
+/// - Left: Project Tree (`/opt/gcc/examples`, `/Users/wmos`)
+/// - Center: Syntax-highlighted multi-tab C11/C++20/Rust editor with gutter breakpoints
+/// - Right: Live UI Canvas Preview parsed from the active buffer
+/// - Bottom: Build / Diagnostics / Register & Stack Debug console
+pub struct CodeStudioPro {
+    pub tree: Vec<IdeTreeNode>,
+    pub tabs: Vec<IdeTab>,
+    pub active_tab: usize,
+    pub console: CodeBuildConsole,
+    pub diagnostics: Vec<IdeDiagnostic>,
+    pub console_tab: IdeConsoleTab,
+    pub registers: Vec<IdeRegisterEntry>,
+    pub stack_frames: Vec<IdeStackFrame>,
+    pub selected_tree_idx: Option<usize>,
+    pub status: String,
+}
+
+impl Default for CodeStudioPro {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CodeStudioPro {
+    pub fn new() -> Self {
+        let demo_cpp = String::from(
+            "// title: WMOS Sequoia Card\n\
+             // button: Build Now\n\
+             #include <iostream>\n\
+             int main() {\n\
+                 int count = 42;\n\
+                 std::cout << \"Ready \" << count << std::endl;\n\
+                 return 0;\n\
+             }\n",
+        );
+        let demo_rs = String::from(
+            "// title: Kernel Canvas\n\
+             // button: Run Probe\n\
+             pub fn kernel_entry(x: usize) -> usize {\n\
+                 let scaled = x * 2 + 1;\n\
+                 scaled\n\
+             }\n",
+        );
+        let mut ide = Self {
+            tree: Vec::new(),
+            tabs: alloc::vec![
+                IdeTab {
+                    path: String::from("/opt/gcc/examples/hello.cpp"),
+                    title: String::from("hello.cpp"),
+                    content: demo_cpp,
+                    cursor_line: 4,
+                    cursor_col: 1,
+                    scroll_line: 0,
+                    breakpoints: alloc::vec![5],
+                    dirty: false,
+                },
+                IdeTab {
+                    path: String::from("/Users/wmos/main.rs"),
+                    title: String::from("main.rs"),
+                    content: demo_rs,
+                    cursor_line: 3,
+                    cursor_col: 1,
+                    scroll_line: 0,
+                    breakpoints: Vec::new(),
+                    dirty: false,
+                },
+            ],
+            active_tab: 0,
+            console: CodeBuildConsole::new(),
+            diagnostics: Vec::new(),
+            console_tab: IdeConsoleTab::Diagnostics,
+            registers: alloc::vec![
+                IdeRegisterEntry { name: "rax", value: 0x0000_0000_0000_002A },
+                IdeRegisterEntry { name: "rbx", value: 0x0000_0000_0000_0000 },
+                IdeRegisterEntry { name: "rcx", value: 0x0000_0000_0000_0007 },
+                IdeRegisterEntry { name: "rdx", value: 0x0000_0000_0000_0010 },
+                IdeRegisterEntry { name: "rsi", value: 0xFFFF_8000_0010_2040 },
+                IdeRegisterEntry { name: "rdi", value: 0xFFFF_8000_0010_2000 },
+                IdeRegisterEntry { name: "rbp", value: 0xFFFF_8000_007F_EF80 },
+                IdeRegisterEntry { name: "rsp", value: 0xFFFF_8000_007F_EF40 },
+            ],
+            stack_frames: alloc::vec![
+                IdeStackFrame {
+                    index: 0,
+                    symbol: String::from("main"),
+                    file: String::from("hello.cpp"),
+                    line: 5,
+                },
+                IdeStackFrame {
+                    index: 1,
+                    symbol: String::from("_start"),
+                    file: String::from("crt0.c"),
+                    line: 18,
+                },
+            ],
+            selected_tree_idx: Some(1),
+            status: String::from("Ready"),
+        };
+        ide.console.visible = true;
+        ide.load_project_tree();
+        ide
+    }
+
+    /// Scans `/opt/gcc/examples` and `/Users/wmos` into the left project tree with clean fallbacks.
+    pub fn load_project_tree(&mut self) {
+        self.tree.clear();
+        self.tree.push(IdeTreeNode {
+            path: String::from("/opt/gcc/examples"),
+            label: String::from("/opt/gcc/examples"),
+            is_dir: true,
+            depth: 0,
+        });
+        let mut found_gcc = 0usize;
+        for entry in fs::list_gcc() {
+            if let Some(rest) = entry.name.strip_prefix("opt/gcc/examples/") {
+                if !rest.is_empty() && !rest.contains('/') && found_gcc < 12 {
+                    self.tree.push(IdeTreeNode {
+                        path: format!("/{}", entry.name),
+                        label: String::from(rest),
+                        is_dir: false,
+                        depth: 1,
+                    });
+                    found_gcc += 1;
+                }
+            }
+        }
+        if found_gcc == 0 {
+            for sample in &["hello.c", "hello.cpp", "matrix.c"] {
+                self.tree.push(IdeTreeNode {
+                    path: format!("/opt/gcc/examples/{}", sample),
+                    label: String::from(*sample),
+                    is_dir: false,
+                    depth: 1,
+                });
+            }
+        }
+
+        self.tree.push(IdeTreeNode {
+            path: String::from("/Users/wmos"),
+            label: String::from("/Users/wmos"),
+            is_dir: true,
+            depth: 0,
+        });
+        let mut found_user = 0usize;
+        for entry in fs::list() {
+            if let Some(rest) = entry
+                .name
+                .strip_prefix("home/wmos/")
+                .or_else(|| entry.name.strip_prefix("Users/wmos/"))
+            {
+                if !rest.is_empty() && !rest.contains('/') && found_user < 12 {
+                    self.tree.push(IdeTreeNode {
+                        path: format!("/Users/wmos/{}", rest),
+                        label: String::from(rest),
+                        is_dir: false,
+                        depth: 1,
+                    });
+                    found_user += 1;
+                }
+            }
+        }
+        if found_user == 0 {
+            for sample in &["main.rs", "app.cpp", "ui_demo.c"] {
+                self.tree.push(IdeTreeNode {
+                    path: format!("/Users/wmos/{}", sample),
+                    label: String::from(*sample),
+                    is_dir: false,
+                    depth: 1,
+                });
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn open_tab(&mut self, path: &str, content: String) {
+        if let Some(pos) = self.tabs.iter().position(|t| t.path == path) {
+            self.active_tab = pos;
+            return;
+        }
+        let title = path.rsplit('/').next().unwrap_or(path);
+        if self.tabs.len() >= MAX_EDITOR_TABS {
+            self.tabs.remove(0);
+        }
+        self.tabs.push(IdeTab {
+            path: String::from(path),
+            title: String::from(title),
+            content,
+            cursor_line: 1,
+            cursor_col: 1,
+            scroll_line: 0,
+            breakpoints: Vec::new(),
+            dirty: false,
+        });
+        self.active_tab = self.tabs.len() - 1;
+    }
+
+    pub fn toggle_breakpoint(&mut self, line_1based: usize) -> bool {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let set = tab.toggle_breakpoint(line_1based);
+            self.status = if set {
+                format!("Breakpoint set at line {}", line_1based)
+            } else {
+                format!("Breakpoint cleared at line {}", line_1based)
+            };
+            return set;
+        }
+        false
+    }
+
+    pub fn has_breakpoint(&self, line_1based: usize) -> bool {
+        self.tabs
+            .get(self.active_tab)
+            .map_or(false, |t| t.has_breakpoint(line_1based))
+    }
+
+    pub fn ingest_build_output(
+        &mut self,
+        compiler_badge: &'static str,
+        target: &str,
+        exit_code: i64,
+        lines: Vec<String>,
+    ) {
+        self.diagnostics = parse_ide_diagnostics(&lines);
+        self.console
+            .set_result(compiler_badge, String::from(target), exit_code, lines);
+        self.console_tab = if !self.diagnostics.is_empty() {
+            IdeConsoleTab::Diagnostics
+        } else {
+            IdeConsoleTab::Output
+        };
+        self.status = if exit_code == 0 {
+            format!("Build OK ({} diag)", self.diagnostics.len())
+        } else {
+            format!("Build Err ({} diag)", self.diagnostics.len())
+        };
+    }
+
+    pub fn jump_to_diagnostic(&mut self, diag_idx: usize) -> bool {
+        let Some(d) = self.diagnostics.get(diag_idx).cloned() else {
+            return false;
+        };
+        if let Some(tab_pos) = self
+            .tabs
+            .iter()
+            .position(|t| t.path.ends_with(&d.file) || t.title == d.file)
+        {
+            self.active_tab = tab_pos;
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            let max_line = tab.content.lines().count().max(1);
+            let target_line = d.line.clamp(1, max_line);
+            tab.cursor_line = target_line;
+            tab.cursor_col = d.col.max(1);
+            if target_line <= tab.scroll_line {
+                tab.scroll_line = target_line.saturating_sub(1);
+            } else if target_line > tab.scroll_line + 12 {
+                tab.scroll_line = target_line.saturating_sub(4);
+            }
+            self.status = format!("Jumped to {}:{}", d.file, target_line);
+            return true;
+        }
+        false
+    }
+
+    fn compute_layout(win: &Window) -> CodeStudioLayout {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        let top_y = oy + TOOLBAR_H;
+        let con_h = if ch >= 260 { 112 } else { 78 };
+        let con_y = oy + ch.saturating_sub(con_h);
+        let body_h = con_y.saturating_sub(top_y);
+        let tree_w = if cw >= 520 { 132 } else { 0 };
+        let preview_w = if cw >= 580 { 156 } else { 0 };
+        let ed_x = ox + tree_w;
+        let ed_w = cw.saturating_sub(tree_w + preview_w);
+        let preview_x = ed_x + ed_w;
+        CodeStudioLayout {
+            tree_x: ox,
+            tree_w,
+            ed_x,
+            ed_w,
+            preview_x,
+            preview_w,
+            body_y: top_y,
+            body_h,
+            tab_y: top_y,
+            tab_h: 22,
+            gutter_w: 38,
+            con_y,
+            con_h,
+            con_hdr_h: 22,
+        }
+    }
+
+    fn parse_canvas_directives(content: &str) -> (String, String) {
+        let mut title = String::from("Live Preview");
+        let mut btn = String::from("Action");
+        for line in content.lines().take(24) {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("// title:") {
+                let s = rest.trim();
+                if !s.is_empty() {
+                    title = String::from(s);
+                }
+            } else if let Some(rest) = t.strip_prefix("// button:") {
+                let s = rest.trim();
+                if !s.is_empty() {
+                    btn = String::from(s);
+                }
+            }
+        }
+        (title, btn)
+    }
+
+    #[allow(dead_code)]
+    pub fn handle_key(&mut self, ev: KeyEvent) -> bool {
+        match ev {
+            KeyEvent::Ctrl(b'b') => {
+                let cur_ln = self.tabs.get(self.active_tab).map(|t| t.cursor_line).unwrap_or(1);
+                self.toggle_breakpoint(cur_ln);
+                true
+            }
+            KeyEvent::Up => {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.cursor_line = tab.cursor_line.saturating_sub(1).max(1);
+                    if tab.cursor_line <= tab.scroll_line {
+                        tab.scroll_line = tab.cursor_line.saturating_sub(1);
+                    }
+                    return true;
+                }
+                false
+            }
+            KeyEvent::Down => {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    let max_ln = tab.content.lines().count().max(1);
+                    tab.cursor_line = (tab.cursor_line + 1).min(max_ln);
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn handle_mouse(&mut self, win: &Window, mx: usize, my: usize, just_pressed: bool) -> bool {
+        if !just_pressed {
+            return false;
+        }
+        let (ox, oy) = win.client_origin();
+        let lay = Self::compute_layout(win);
+
+        // Top toolbar Run / Console tab shortcuts
+        if my >= oy && my < oy + TOOLBAR_H {
+            if mx >= ox + 8 && mx < ox + 72 {
+                self.console_tab = IdeConsoleTab::Diagnostics;
+                self.status = String::from("Analyzed active target");
+                return true;
+            }
+            return false;
+        }
+
+        // Zone A: Project tree click
+        if lay.tree_w > 0 && mx >= lay.tree_x && mx < lay.tree_x + lay.tree_w && my >= lay.body_y + 20 && my < lay.con_y {
+            let row = (my - (lay.body_y + 20)) / 18;
+            if let Some(node) = self.tree.get(row).cloned() {
+                self.selected_tree_idx = Some(row);
+                if !node.is_dir {
+                    let fs_key = node.path.trim_start_matches('/');
+                    let body = fs::read_to_string(fs_key).unwrap_or_else(|| {
+                        format!("// title: {}\n// button: Run\n// Loaded from project tree\n", node.label)
+                    });
+                    self.open_tab(&node.path, body);
+                    self.status = format!("Opened {}", node.label);
+                }
+                return true;
+            }
+        }
+
+        // Zone B: Editor tab strip & gutter breakpoint toggle dots
+        if mx >= lay.ed_x && mx < lay.ed_x + lay.ed_w && my >= lay.body_y && my < lay.con_y {
+            if my < lay.tab_y + lay.tab_h {
+                let tw = (lay.ed_w / self.tabs.len().max(1)).clamp(64, 140);
+                let ti = (mx - lay.ed_x) / tw;
+                if ti < self.tabs.len() {
+                    self.active_tab = ti;
+                    return true;
+                }
+            } else if mx < lay.ed_x + lay.gutter_w {
+                let row = (my - (lay.tab_y + lay.tab_h + 4)) / 14;
+                let scroll = self.tabs.get(self.active_tab).map(|t| t.scroll_line).unwrap_or(0);
+                let line_1based = scroll + row + 1;
+                self.toggle_breakpoint(line_1based);
+                return true;
+            }
+        }
+
+        // Zone D: Bottom console sub-tabs & clickable diagnostics jump-to-line
+        if my >= lay.con_y && my < lay.con_y + lay.con_h {
+            if my < lay.con_y + lay.con_hdr_h {
+                let rel_x = mx.saturating_sub(ox + 6);
+                if rel_x < 92 {
+                    self.console_tab = IdeConsoleTab::Diagnostics;
+                    return true;
+                } else if rel_x < 164 {
+                    self.console_tab = IdeConsoleTab::Output;
+                    return true;
+                } else if rel_x < 236 {
+                    self.console_tab = IdeConsoleTab::Debug;
+                    return true;
+                }
+            } else if self.console_tab == IdeConsoleTab::Diagnostics {
+                let row = (my - (lay.con_y + lay.con_hdr_h + 2)) / 15;
+                if row < self.diagnostics.len() {
+                    return self.jump_to_diagnostic(row);
+                }
+            }
+        }
+
+        false
+    }
+
+    pub fn render(&self, fb: &mut Framebuffer, win: &Window, pal: ThemePalette) {
+        let (ox, oy) = win.client_origin();
+        let cw = win.w.saturating_sub(BORDER_W * 2);
+        let ch = (win.y + win.h).saturating_sub(oy + BORDER_W);
+        if cw < 240 || ch < 160 {
+            return;
+        }
+        let is_light = pal.win_bg.r > 180;
+        let lay = Self::compute_layout(win);
+        let pane_bg = if is_light { Color::rgb(242, 244, 249) } else { Color::rgb(22, 26, 36) };
+        let ed_bg = if is_light { Color::rgb(255, 255, 255) } else { Color::rgb(16, 20, 30) };
+
+        // Top toolbar
+        fb.fill_rect(ox, oy, cw, ch, pal.win_bg);
+        fb.fill_rect(ox, oy, cw, TOOLBAR_H, pal.title_inactive);
+        fb.draw_hline(ox, oy + TOOLBAR_H - 1, cw, pal.win_border);
+        draw_button(fb, ox + 8, oy + 5, 64, 18, "Build", Color::rgb(48, 176, 88));
+        ttf::draw_str(fb, ox + 82, oy + 7, "WMOS Code Studio Pro", 12, pal.text_primary, cw.saturating_sub(200));
+        let st_w = ttf::text_width_px(&self.status, 10).min(140);
+        ttf::draw_str(fb, ox + cw.saturating_sub(st_w + 8), oy + 8, &self.status, 10, pal.text_muted, st_w);
+
+        // Zone A: Left Project Tree (/opt/gcc/examples, /Users/wmos)
+        if lay.tree_w > 0 {
+            fb.fill_rect(lay.tree_x, lay.body_y, lay.tree_w, lay.body_h, pane_bg);
+            fb.draw_vline(lay.tree_x + lay.tree_w - 1, lay.body_y, lay.body_h, pal.win_border);
+            ttf::draw_str(fb, lay.tree_x + 8, lay.body_y + 4, "PROJECT", 10, pal.text_muted, lay.tree_w - 16);
+            let max_vis = lay.body_h.saturating_sub(22) / 18;
+            for (slot, node) in self.tree.iter().take(max_vis).enumerate() {
+                let ry = lay.body_y + 20 + slot * 18;
+                let selected = self.selected_tree_idx == Some(slot);
+                if selected {
+                    fb.fill_rounded_rect(lay.tree_x + 4, ry, lay.tree_w - 10, 16, 4, pal.accent);
+                }
+                let indent = (node.depth as usize) * 10;
+                let fg = if selected {
+                    color::WHITE
+                } else if node.is_dir {
+                    pal.accent_bright
+                } else {
+                    pal.text_primary
+                };
+                ttf::draw_str(
+                    fb,
+                    lay.tree_x + 8 + indent,
+                    ry + 2,
+                    &node.label,
+                    10,
+                    fg,
+                    lay.tree_w.saturating_sub(16 + indent),
+                );
+            }
+        }
+
+        // Zone B: Center Multi-Tab Syntax-Highlighted Editor with Breakpoint Gutter
+        fb.fill_rect(lay.ed_x, lay.body_y, lay.ed_w, lay.body_h, ed_bg);
+        fb.fill_rect(lay.ed_x, lay.tab_y, lay.ed_w, lay.tab_h, pane_bg);
+        fb.draw_hline(lay.ed_x, lay.tab_y + lay.tab_h - 1, lay.ed_w, pal.win_border);
+        if !self.tabs.is_empty() {
+            let tw = (lay.ed_w / self.tabs.len()).clamp(64, 140);
+            for (ti, tab) in self.tabs.iter().enumerate() {
+                let tx = lay.ed_x + ti * tw;
+                let act = ti == self.active_tab;
+                if act {
+                    fb.fill_rect(tx, lay.tab_y, tw, lay.tab_h - 1, ed_bg);
+                    fb.fill_rect(tx, lay.tab_y + lay.tab_h - 2, tw, 2, pal.accent);
+                }
+                ttf::draw_str(
+                    fb,
+                    tx + 8,
+                    lay.tab_y + 5,
+                    &tab.title,
+                    10,
+                    if act { pal.text_primary } else { pal.text_muted },
+                    tw.saturating_sub(14),
+                );
+            }
+        }
+
+        let code_y0 = lay.tab_y + lay.tab_h + 4;
+        let code_h = lay.body_h.saturating_sub(lay.tab_h + 6);
+        fb.fill_rect(lay.ed_x, lay.tab_y + lay.tab_h, lay.gutter_w, code_h + 2, pane_bg);
+        fb.draw_vline(lay.ed_x + lay.gutter_w - 1, lay.tab_y + lay.tab_h, code_h + 2, pal.win_border);
+
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            let lang = tab.lang();
+            let line_h = 14usize;
+            let max_vis = (code_h / line_h).max(1);
+            for (slot, line) in tab.content.lines().skip(tab.scroll_line).take(max_vis).enumerate() {
+                let line_1based = tab.scroll_line + slot + 1;
+                let ly = code_y0 + slot * line_h;
+                let is_err = self.diagnostics.iter().any(|d| d.line == line_1based && d.is_error);
+                if is_err {
+                    fb.fill_rect_alpha(lay.ed_x + lay.gutter_w, ly, lay.ed_w.saturating_sub(lay.gutter_w), line_h, Color::rgb(255, 69, 58), 44);
+                } else if line_1based == tab.cursor_line {
+                    fb.fill_rect_alpha(lay.ed_x + lay.gutter_w, ly, lay.ed_w.saturating_sub(lay.gutter_w), line_h, pal.accent, if is_light { 24 } else { 36 });
+                }
+                if tab.has_breakpoint(line_1based) {
+                    fb.draw_circle_aa((lay.ed_x + 7) as isize * 2, (ly + 7) as isize * 2, 7, Color::rgb(255, 59, 48));
+                }
+                let lno = format!("{:>3}", line_1based);
+                fb.draw_str(lay.ed_x + 12, ly + 2, &lno, if is_err { Color::rgb(255, 69, 58) } else { pal.text_muted }, None);
+
+                let toks = classify_syntax_line(line, lang);
+                let mut cx = lay.ed_x + lay.gutter_w + 6;
+                let limit = lay.ed_x + lay.ed_w.saturating_sub(4);
+                for (bi, ch_val) in line.char_indices() {
+                    if cx + 8 > limit {
+                        break;
+                    }
+                    let tk = toks.get(bi).copied().unwrap_or(SyntaxTokenKind::Normal);
+                    let fg = syntax_color(tk, pal, is_light);
+                    fb.draw_char(cx, ly + 2, ch_val, fg, None);
+                    cx += font::char_width(ch_val);
+                }
+            }
+        }
+
+        // Zone C: Right Live UI Canvas Preview
+        if lay.preview_w > 0 {
+            fb.fill_rect(lay.preview_x, lay.body_y, lay.preview_w, lay.body_h, pane_bg);
+            fb.draw_vline(lay.preview_x, lay.body_y, lay.body_h, pal.win_border);
+            ttf::draw_str(fb, lay.preview_x + 8, lay.body_y + 4, "LIVE CANVAS", 10, pal.text_muted, lay.preview_w - 16);
+
+            let (p_title, p_btn) = self
+                .tabs
+                .get(self.active_tab)
+                .map(|t| Self::parse_canvas_directives(&t.content))
+                .unwrap_or_else(|| (String::from("Preview"), String::from("Run")));
+            let card_x = lay.preview_x + 10;
+            let card_y = lay.body_y + 24;
+            let card_w = lay.preview_w.saturating_sub(20);
+            let card_h = lay.body_h.saturating_sub(36).clamp(80, 180);
+            fb.fill_rounded_rect(card_x, card_y, card_w, card_h, 10, ed_bg);
+            fb.draw_rounded_rect_outline(card_x, card_y, card_w, card_h, 10, pal.win_border);
+            fb.draw_circle_aa((card_x + 10) as isize * 2, (card_y + 10) as isize * 2, 5, color::DOT_RED);
+            fb.draw_circle_aa((card_x + 20) as isize * 2, (card_y + 10) as isize * 2, 5, color::DOT_YELLOW);
+            fb.draw_circle_aa((card_x + 30) as isize * 2, (card_y + 10) as isize * 2, 5, color::DOT_GREEN);
+            ttf::draw_str(fb, card_x + 10, card_y + 24, &p_title, 11, pal.text_primary, card_w.saturating_sub(20));
+            let bw = card_w.saturating_sub(24).min(100);
+            draw_button(fb, card_x + 10, card_y + card_h.saturating_sub(32), bw, 20, &p_btn, pal.accent);
+        }
+
+        // Zone D: Bottom Build / Diagnostics / Debug Console
+        fb.fill_rect(ox, lay.con_y, cw, lay.con_h, pane_bg);
+        fb.draw_hline(ox, lay.con_y, cw, pal.win_border);
+        let d_lbl = format!("Diag ({})", self.diagnostics.len());
+        draw_button(
+            fb,
+            ox + 6,
+            lay.con_y + 3,
+            82,
+            16,
+            &d_lbl,
+            if self.console_tab == IdeConsoleTab::Diagnostics { pal.accent } else { pal.surface_alt },
+        );
+        draw_button(
+            fb,
+            ox + 92,
+            lay.con_y + 3,
+            68,
+            16,
+            "Output",
+            if self.console_tab == IdeConsoleTab::Output { pal.accent } else { pal.surface_alt },
+        );
+        draw_button(
+            fb,
+            ox + 164,
+            lay.con_y + 3,
+            68,
+            16,
+            "Debug",
+            if self.console_tab == IdeConsoleTab::Debug { pal.accent } else { pal.surface_alt },
+        );
+        fb.draw_hline(ox, lay.con_y + lay.con_hdr_h, cw, pal.win_border);
+
+        let cy = lay.con_y + lay.con_hdr_h + 4;
+        let max_rows = lay.con_h.saturating_sub(lay.con_hdr_h + 8) / 15;
+        match self.console_tab {
+            IdeConsoleTab::Diagnostics => {
+                if self.diagnostics.is_empty() {
+                    ttf::draw_str(fb, ox + 10, cy, "No compiler diagnostics", 10, pal.text_muted, cw.saturating_sub(20));
+                } else {
+                    for (i, d) in self.diagnostics.iter().take(max_rows).enumerate() {
+                        let fg = if d.is_error { Color::rgb(255, 69, 58) } else { Color::rgb(235, 168, 28) };
+                        let line = format!("{}:{}:{}: {}", d.file, d.line, d.col, d.message);
+                        ttf::draw_str(fb, ox + 10, cy + i * 15, &line, 10, fg, cw.saturating_sub(20));
+                    }
+                }
+            }
+            IdeConsoleTab::Output => {
+                for (i, ln) in self.console.output_lines.iter().take(max_rows).enumerate() {
+                    ttf::draw_str(fb, ox + 10, cy + i * 15, ln, 10, pal.text_primary, cw.saturating_sub(20));
+                }
+            }
+            IdeConsoleTab::Debug => {
+                let half_w = cw / 2;
+                for (i, reg) in self.registers.iter().take(max_rows).enumerate() {
+                    let line = format!("{}: 0x{:016X}", reg.name, reg.value);
+                    ttf::draw_str(fb, ox + 10, cy + i * 15, &line, 10, pal.accent_bright, half_w.saturating_sub(20));
+                }
+                for (i, fr) in self.stack_frames.iter().take(max_rows).enumerate() {
+                    let line = format!("#{} {} ({}:{})", fr.index, fr.symbol, fr.file, fr.line);
+                    ttf::draw_str(fb, ox + half_w + 8, cy + i * 15, &line, 10, pal.text_primary, half_w.saturating_sub(18));
+                }
+            }
+        }
+    }
+}
+
+/// Deterministic self-test for WMOS v92.0.0:
+/// 1. Finder Quick Look classification, source preview scrolling, and frosted modal render
+/// 2. Finder 3-pane Miller Column view & `Left`/`Right` navigation
+/// 3. Finder 7-color tag assignment, tag filtering, and Smart Folder preset queries
+/// 4. RFC 6238 TOTP (SHA-1/SHA-256), Base32, weak/reused audit, Wi-Fi QR matrix (`keychain`)
+/// 5. Standalone Sequoia Passwords 2x3 bento app (`apple_utils`)
+/// 6. WMOS Xcode / Code Studio Pro 4-zone IDE (diagnostics jump-to-line, breakpoints, render)
+#[allow(dead_code)]
+pub fn finder_passwords_xcode_v92_selftest() -> bool {
+    use crate::boot_info::FramebufferInfo;
+
+    let make_info = |fw: usize, fh: usize, ptr: *mut u8| FramebufferInfo {
+        addr: ptr,
+        width: fw,
+        height: fh,
+        pitch: fw * 4,
+        bpp: 32,
+        red_mask_size: 8,
+        red_mask_shift: 16,
+        green_mask_size: 8,
+        green_mask_shift: 8,
+        blue_mask_size: 8,
+        blue_mask_shift: 0,
+    };
+
+    // 1. Quick Look classification, bytes loading, scroll, and offscreen modal render
+    let ql_classify_ok = QuickLookKind::classify("photo.png", false) == QuickLookKind::Image
+        && QuickLookKind::classify("song.mp3", false) == QuickLookKind::Media
+        && QuickLookKind::classify("clip.mp4", false) == QuickLookKind::Media
+        && QuickLookKind::classify("manual.pdf", false) == QuickLookKind::Pdf
+        && QuickLookKind::classify("backup.tar.gz", false) == QuickLookKind::Archive
+        && QuickLookKind::classify("main.rs", false) == QuickLookKind::SourceCode
+        && QuickLookKind::classify("hello.cpp", false) == QuickLookKind::SourceCode
+        && QuickLookKind::classify("notes.md", false) == QuickLookKind::Text
+        && QuickLookKind::classify("docs", true) == QuickLookKind::Directory;
+
+    let mut ql = QuickLookState::new();
+    let sample_src = b"int main() {\n  int a = 1;\n  int b = 2;\n  int c = 3;\n  return a + b + c;\n}\n";
+    ql.load_bytes("home/wmos/demo.c", "demo.c", false, sample_src);
+    let ql_src_ok = ql.kind == QuickLookKind::SourceCode && ql.detail_lines.len() >= 6;
+    ql.scroll_by(2);
+    let ql_scroll_ok = ql.scroll == 2;
+    ql.scroll_by(-10);
+    let ql_clamp_ok = ql.scroll == 0;
+
+    let pdf_stub = b"%PDF-1.4\n1 0 obj << /Type /Pages >> endobj\n2 0 obj << /Type /Page >> endobj\n3 0 obj << /Type /Page >> endobj\n";
+    ql.load_bytes("docs/guide.pdf", "guide.pdf", false, pdf_stub);
+    let ql_pdf_ok = ql.kind == QuickLookKind::Pdf && ql.page_count == 2;
+
+    if !(ql_classify_ok && ql_src_ok && ql_scroll_ok && ql_clamp_ok && ql_pdf_ok) {
+        crate::serial_println!("[wmos] finder_passwords_xcode_v92 selftest fail: quick_look");
+        return false;
+    }
+
+    // 2. Finder Miller Columns + 7-Color Tags + Smart Folders + Offscreen Render
+    let fw = 640usize;
+    let fh = 440usize;
+    let mut vram = alloc::vec![0u32; fw * fh];
+    let mut fb = Framebuffer::new(make_info(fw, fh, vram.as_mut_ptr() as *mut u8));
+    let win = Window {
+        x: 8,
+        y: 8,
+        w: 620,
+        h: 420,
+        title: "Finder",
+        active: true,
+    };
+
+    let mut finder = FilesApp::new();
+    finder.set_view_mode(FinderViewMode::Columns);
+    let col_mode_ok = finder.view_mode() == FinderViewMode::Columns;
+    let tag_ok = FinderTagColor::ALL.len() == 7
+        && FinderTagColor::from_name("purple") == Some(FinderTagColor::Purple)
+        && FinderTagColor::from_name("unknown").is_none()
+        && finder.toggle_tag("disk", FinderTagColor::Red)
+        && finder.item_tags("disk") == [FinderTagColor::Red]
+        && FinderSmartFolder::SourceCode.matches("main.cpp", &[])
+        && !FinderSmartFolder::SourceCode.matches("photo.png", &[])
+        && FinderSmartFolder::AllTags.matches("disk", &[FinderTagColor::Red]);
+
+    fb.clear(Color::rgb(0, 0, 0));
+    finder.render(&mut fb, &win, Theme::Dark.palette());
+    let px_cols = fb.get_pixel_raw(300, 180);
+    finder.quick_look.load_bytes("home/wmos/demo.c", "demo.c", false, sample_src);
+    finder.quick_look.open = true;
+    finder.quick_look_open = true;
+    fb.clear(Color::rgb(0, 0, 0));
+    finder.render(&mut fb, &win, Theme::Light.palette());
+    let px_modal = fb.get_pixel_raw(300, 180);
+    finder.close_quick_look();
+
+    // Ensure tag filter works cleanly
+    finder.set_tag_filter(Some(FinderTagColor::Red));
+    let filtered_tag_ok = finder.entries.iter().all(|e| finder.item_tags(&e.full_path).contains(&FinderTagColor::Red));
+    finder.set_tag_filter(None);
+
+    if !(col_mode_ok && tag_ok && filtered_tag_ok && px_cols != px_modal) {
+        crate::serial_println!("[wmos] finder_passwords_xcode_v92 selftest fail: finder_cols_tags");
+        return false;
+    }
+
+    // 3. RFC 6238 TOTP / Base32 / Weak+Reused Audit / Wi-Fi QR Matrix
+    if !crate::auth::keychain::keychain_totp_v92_selftest() {
+        return false;
+    }
+
+    // 4. Standalone Sequoia Passwords App 2x3 Bento UI
+    if !crate::gfx::apple_utils::passwords_v92_selftest() {
+        crate::serial_println!("[wmos] finder_passwords_xcode_v92 selftest fail: passwords_ui");
+        return false;
+    }
+
+    // 5. WMOS Xcode / Code Studio Pro 4-Zone IDE
+    let mut ide = CodeStudioPro::new();
+    let tree_ok = ide.tree.iter().any(|n| n.label == "/opt/gcc/examples")
+        && ide.tree.iter().any(|n| n.label == "/Users/wmos");
+    let bp_on = ide.toggle_breakpoint(3) && ide.has_breakpoint(3);
+    let bp_off = !ide.toggle_breakpoint(3) && !ide.has_breakpoint(3);
+    ide.ingest_build_output(
+        "GNU G++ 13.3",
+        "/opt/gcc/examples/hello.cpp",
+        1,
+        alloc::vec![
+            String::from("hello.cpp:6:5: warning: unused value"),
+            String::from("hello.cpp:5:12: error: expected ';' before return"),
+        ],
+    );
+    let diag_ok = ide.diagnostics.len() == 2
+        && ide.diagnostics[1].is_error
+        && ide.diagnostics[1].line == 5
+        && ide.diagnostics[1].col == 12
+        && ide.jump_to_diagnostic(1)
+        && ide.tabs[ide.active_tab].cursor_line == 5;
+
+    let ide_win = Window {
+        x: 4,
+        y: 4,
+        w: 632,
+        h: 432,
+        title: "Code Studio Pro",
+        active: true,
+    };
+    fb.clear(Color::rgb(0, 0, 0));
+    ide.render(&mut fb, &ide_win, Theme::Dark.palette());
+    let px_ide_dark = fb.get_pixel_raw(320, 200);
+    fb.clear(Color::rgb(255, 255, 255));
+    ide.render(&mut fb, &ide_win, Theme::Light.palette());
+    let px_ide_light = fb.get_pixel_raw(320, 200);
+
+    if !(tree_ok && bp_on && bp_off && diag_ok && px_ide_dark != px_ide_light) {
+        crate::serial_println!(
+            "[wmos] finder_passwords_xcode_v92 selftest fail: xcode tree={} bp={}/{} diag={}",
+            tree_ok,
+            bp_on,
+            bp_off,
+            diag_ok
+        );
+        return false;
+    }
+
+    crate::serial_println!(
+        "[wmos] finder_passwords_xcode_v92 selftest ok ql=ok miller=ok tags7=ok totp=ok passwords=ok xcode4=ok"
     );
     true
 }
