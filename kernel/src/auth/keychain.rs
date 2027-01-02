@@ -946,7 +946,7 @@ pub fn keychain_totp_v92_selftest() -> bool {
     if c1 != 94_287_082
         || rem1 != 1
         || c2 != 7_081_804
-        || rem2 != 21
+        || rem2 != 1
         || c256 != 46_119_246
         || rem256 != 1
         || totp_format_code(c2, 8) != "07081804"

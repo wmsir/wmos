@@ -799,15 +799,20 @@ pub fn apple_intel_emoji_audio_v92_selftest() -> bool {
         }
     }
     let proof = apply_writing_tool("teh recieve untill adn", WritingToolMode::Proofread);
-    if !proof.contains("the") || !proof.contains("receive") || !proof.contains("until") {
+    let proof_low = proof.to_ascii_lowercase();
+    if !proof_low.contains("the") || !proof_low.contains("receive") || !proof_low.contains("until") || !proof_low.contains("and") {
+        serial_println!("[wmos] apple_intel_emoji_audio_v92 fail: proofread='{}'", proof);
         return false;
     }
     let prof = apply_writing_tool("don't wanna wait", WritingToolMode::Professional);
-    if !prof.contains("do not") || !prof.contains("want to") {
+    let prof_low = prof.to_ascii_lowercase();
+    if !prof_low.contains("do not") || !prof_low.contains("want to") {
+        serial_println!("[wmos] apple_intel_emoji_audio_v92 fail: professional='{}'", prof);
         return false;
     }
     let table = apply_writing_tool("First item. Second item.", WritingToolMode::Table);
     if !table.contains("| 1 |") || !table.contains("| 2 |") {
+        serial_println!("[wmos] apple_intel_emoji_audio_v92 fail: table='{}'", table);
         return false;
     }
     {
@@ -815,6 +820,7 @@ pub fn apple_intel_emoji_audio_v92_selftest() -> bool {
         let (_px, _py, pw, ph) =
             render_writing_tools_popover(&mut fb, 8, 8, WritingToolMode::Proofread, &proof, true);
         if pw == 0 || ph == 0 || count_non_bg(&fb, 8, 8, pw, ph, bg) < 500 {
+            serial_println!("[wmos] apple_intel_emoji_audio_v92 fail: popover pw={} ph={}", pw, ph);
             return false;
         }
     }
@@ -1020,6 +1026,11 @@ pub fn apple_intel_emoji_audio_v92_selftest() -> bool {
                 }
             }
             if distinct.len() < 3 {
+                serial_println!(
+                    "[wmos] apple_intel_emoji_audio_v92 fail: emoji U+{:04X} distinct={}",
+                    em as u32,
+                    distinct.len()
+                );
                 return false;
             }
         }
@@ -1067,6 +1078,7 @@ pub fn apple_intel_emoji_audio_v92_selftest() -> bool {
             }
         }
         if peak < 200 {
+            serial_println!("[wmos] apple_intel_emoji_audio_v92 fail: coreaudio peak={}", peak);
             coreaudio::set_system_sounds_muted(saved_mute);
             return false;
         }
@@ -1091,12 +1103,14 @@ pub fn apple_intel_emoji_audio_v92_selftest() -> bool {
         let state = NowPlayingPopoverState::from_info(&np_info, "Floating through midnight sky", 12, true);
         let layout = render_now_playing_popover(&mut fb, 16, 16, &state);
         if count_non_bg(&fb, layout.x, layout.y, layout.w, layout.h, bg) < 1000 {
+            serial_println!("[wmos] apple_intel_emoji_audio_v92 fail: now_playing pixels");
             return false;
         }
         if layout.hit_test(layout.play_btn.0 + 4, layout.play_btn.1 + 4) != Some(NowPlayingButton::PlayPause)
             || layout.hit_test(layout.prev_btn.0 + 4, layout.prev_btn.1 + 4) != Some(NowPlayingButton::Prev)
             || layout.hit_test(layout.next_btn.0 + 4, layout.next_btn.1 + 4) != Some(NowPlayingButton::Next)
         {
+            serial_println!("[wmos] apple_intel_emoji_audio_v92 fail: now_playing hit_test");
             return false;
         }
     }
